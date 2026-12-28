@@ -40,6 +40,7 @@ from app.bot.typography import create_bot
 from app.config import Settings, get_settings
 from app.db.session import create_engine, create_session_factory
 from app.domain.billing import BillingCatalog
+from app.domain.horoscope import ASTROLOGY_READING_SCHEMA_VERSION
 from app.domain.products import ProductCatalog, ProductCode
 from app.logging import configure_logging
 from app.observability.errors import LoggingErrorReporter, NoOpErrorReporter
@@ -74,7 +75,11 @@ from app.services.oracle_memory_quality_service import QualityManagedOracleMemor
 from app.services.oracle_product_analytics import OracleProductAnalytics
 from app.services.oracle_release_controls import OracleReleaseControls
 from app.services.payment_completion_service import PaymentCompletionService
-from app.services.persona_reading import PersonaReadingUseCase, SymbolDrawer
+from app.services.persona_reading import (
+    READING_RESULT_SCHEMA_VERSION,
+    PersonaReadingUseCase,
+    SymbolDrawer,
+)
 from app.services.persona_registry import PersonaRegistryService
 from app.services.preview_entitlement import PreviewEntitlementService
 from app.services.reading_followup import ReadingFollowUpService
@@ -269,6 +274,7 @@ def create_dispatcher(
         CreditsService(sessions),
         reading_service,
         settings.reading_full_price_credits,
+        expected_schema=READING_RESULT_SCHEMA_VERSION,
     )
     # Only the tarot persona has a deterministic symbol set; the others reason in words.
     drawers: dict[str, SymbolDrawer] = {TAROT_FLOW.persona_code: TarotSymbolDrawer()}
@@ -310,7 +316,13 @@ def create_dispatcher(
         entitlements=preview_entitlements,
     )
     dispatcher["horoscope_renderer"] = HoroscopeRenderer()
-    dispatcher["horoscope_monetized"] = monetized_readings
+    dispatcher["horoscope_monetized"] = MonetizedReadingService(
+        sessions,
+        CreditsService(sessions),
+        reading_service,
+        settings.reading_full_price_credits,
+        expected_schema=ASTROLOGY_READING_SCHEMA_VERSION,
+    )
     dispatcher["reading_full_price_label"] = reading_full_price_label
     dispatcher["reading_followups"] = ReadingFollowUpService(
         sessions,

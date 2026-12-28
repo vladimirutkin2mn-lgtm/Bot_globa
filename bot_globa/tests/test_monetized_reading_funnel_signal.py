@@ -96,16 +96,14 @@ class StubMonetizedReadingService(MonetizedReadingService):
     async def _state(self, reading_id: UUID, user_id: UUID) -> Reading | None:
         return cast("Reading", self.state)
 
-    async def _validated_result(
-        self,
-        reading_id: UUID,
-        user_id: UUID,
-    ) -> ReadingResult | None:
+    async def _validated_result(self, state: Reading) -> ReadingResult | None:
         return cast("ReadingResult", object())
 
 
 def preview_state() -> object:
     return SimpleNamespace(
+        id=uuid4(),
+        user_id=uuid4(),
         status=ReadingStatus.PREVIEW_READY.value,
         access_level=ReadingAccess.PREVIEW.value,
     )
