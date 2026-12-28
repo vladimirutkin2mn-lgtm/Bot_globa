@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 
 from aiogram import Bot, F, Router
+from aiogram.enums import ChatType
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
@@ -217,6 +218,8 @@ async def complete_stars_payment(
             ),
         )
     except TelegramStarsStateError:
+        if message.chat.type != ChatType.PRIVATE:
+            return
         await show_screen(
             message,
             Scene.CHECKOUT_UNAVAILABLE,
@@ -224,6 +227,8 @@ async def complete_stars_payment(
             "повторно платить не нужно.",
             state=state,
         )
+        return
+    if message.chat.type != ChatType.PRIVATE:
         return
     if completed.outcome not in {"completed", "already_completed"}:
         await show_screen(
