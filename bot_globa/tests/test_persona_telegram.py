@@ -1,9 +1,13 @@
 """Telegram presentation coverage shared by every persona reading flow."""
 
+from dataclasses import replace
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
+from xml.etree import ElementTree
 
 import pytest
 
+from app.bot import persona_handlers
 from app.bot.keyboards import main_menu_keyboard, more_menu_keyboard
 from app.bot.persona_flow import PersonaFlow
 from app.bot.persona_flows import (
@@ -13,11 +17,16 @@ from app.bot.persona_flows import (
     TAROT_FLOW,
 )
 from app.bot.reading_renderer import (
+    TARGET_CHUNK,
     TELEGRAM_LIMIT,
+    chunk_sections,
     render_full,
     render_micro_preview,
     render_preview,
 )
+from app.bot.reading_story_context import target_story_keyboard
+from app.bot.scene_media import Scene
+from app.bot.typography import quote
 from app.domain.reading_result import (
     ReadingResult,
     ReadingSafetyAssessment,
@@ -26,6 +35,7 @@ from app.domain.reading_result import (
     ShareCardPayload,
 )
 from app.services.persona_reading import PersonaPreviewOutcome
+from app.services.preview_entitlement import ReadingPreviewVisibility
 from app.services.reading_generation import (
     ReadingGenerationResult,
     ReadingGenerationStatus,
@@ -37,7 +47,9 @@ SCENARIO = "A pause makes trade-offs clearer."
 SCENARIO_CONDITION = "Write down the reversible parts."
 
 
-def _outcome(*, with_symbols: bool, long: bool = False) -> PersonaPreviewOutcome:
+def _outcome(
+    *, with_symbols: bool, long: bool = False, patterns: list[str] | None = None
+) -> PersonaPreviewOutcome:
     reading_id = uuid4()
     # Rendering does not choose a layout, so the fixture pins one explicitly rather than
     # relying on a default the drawer deliberately no longer has.
@@ -57,7 +69,7 @@ def _outcome(*, with_symbols: bool, long: bool = False) -> PersonaPreviewOutcome
             )
             for context in contexts
         ],
-        patterns=[pattern],
+        patterns=patterns if patterns is not None else [pattern],
         possible_scenarios=[
             ReadingScenario(
                 scenario=SCENARIO,
@@ -163,6 +175,47 @@ def test_renderer_keeps_large_valid_preview_below_telegram_limit() -> None:
 
     assert chunks
     assert all(len(chunk) <= TELEGRAM_LIMIT for chunk in chunks)
+
+
+@pytest.mark.parametrize("from_story", [False, True])
+async def test_long_paid_result_delivers_all_patterns_then_one_keyboard(from_story: bool) -> None:
+    patterns = [str(i) + "а" * 1389 for i in range(3)]
+    outcome = replace(
+        _outcome(with_symbols=False, patterns=patterns), visibility=ReadingPreviewVisibility.FULL
+    )
+    chunks = render_full(outcome, LOVE_ORACLE_FLOW.copy)
+    assert all(0 < len(chunk) <= TARGET_CHUNK for chunk in chunks)
+    assert all(sum(chunk.count(f"• {pattern}") for chunk in chunks) == 1 for pattern in patterns)
+    assert "A bounded practical step." in chunks[-1]
+
+    message = AsyncMock()
+    bundle = AsyncMock()
+    bundle.memory.should_offer_consent.return_value = False
+    story_id = uuid4() if from_story else None
+    markup = target_story_keyboard(
+        LOVE_ORACLE_FLOW.full_result_keyboard(outcome.reading_id), story_id, outcome.reading_id
+    )
+    handlers = persona_handlers.PersonaReadingHandlers(LOVE_ORACLE_FLOW)
+    with (
+        patch.object(persona_handlers, "answer_scene", AsyncMock()) as first,
+        patch.object(persona_handlers, "forget_screen", AsyncMock()),
+    ):
+        await handlers._deliver(
+            message, AsyncMock(), outcome, bundle, uuid4(), continuation_story_id=story_id
+        )
+    first.assert_awaited_once_with(message, Scene.FULL_READING, chunks[0], reply_markup=None)
+    calls = message.answer.await_args_list
+    assert [call.args[0] for call in calls] == list(chunks[1:])
+    assert [call.kwargs["reply_markup"] for call in calls] == [None] * (len(chunks) - 2) + [markup]
+
+
+def test_oversized_section_preserves_formatting_escapes_and_emoji() -> None:
+    text = "я" * (TARGET_CHUNK - 17) + "👩🏽‍💻" + "<&>🔮" * 800
+    chunks = chunk_sections((f"<b><i>{quote(text)}</i></b>",))
+    assert all(0 < len(chunk.encode("utf-16-le")) // 2 <= TARGET_CHUNK for chunk in chunks)
+    assert all(chunk.startswith("<b><i>") and chunk.endswith("</i></b>") for chunk in chunks)
+    assert any("👩🏽‍💻" in chunk for chunk in chunks)
+    assert "".join("".join(ElementTree.fromstring(chunk).itertext()) for chunk in chunks) == text
 
 
 @pytest.mark.parametrize("flow", MVP_READING_FLOWS, ids=lambda flow: flow.persona_code)

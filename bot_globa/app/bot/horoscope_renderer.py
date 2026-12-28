@@ -98,7 +98,7 @@ class RenderedHoroscope:
     renderer_version: str = HOROSCOPE_RENDERER_VERSION
 
     def chunks(self) -> tuple[str, ...]:
-        """Split into Telegram-sized messages without breaking a paragraph."""
+        """Prefer paragraph breaks and retain even oversized lines in full."""
         return chunk_text(self.text)
 
 
