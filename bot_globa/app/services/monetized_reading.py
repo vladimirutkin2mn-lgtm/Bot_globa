@@ -1,17 +1,15 @@
 """Financial orchestration for unlocking an already generated oracle reading."""
 
 import asyncio
-import json
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
 from uuid import UUID
 
-from pydantic import ValidationError
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.reading_models import Reading
+from app.domain.horoscope import AstrologyReadingResult
 from app.domain.reading import ReadingAccess, ReadingStatus
 from app.domain.reading_result import ReadingResult
 from app.services.credits_service import CreditsService, RefundOutcome, SpendOutcome
@@ -20,6 +18,7 @@ from app.services.numa_reading_funnel_signal import (
     clear_reading_funnel_signal,
     record_reading_funnel_signal,
 )
+from app.services.stored_reading_result import owned_reading_query, validate_stored_reading
 
 
 class PaidReadingStore(Protocol):
@@ -49,7 +48,7 @@ class MonetizedReadingStatus(StrEnum):
 @dataclass(frozen=True, slots=True)
 class MonetizedReadingResult:
     status: MonetizedReadingStatus
-    result: ReadingResult | None = None
+    result: ReadingResult | AstrologyReadingResult | None = None
     balance: int | None = None
     newly_unlocked: bool = False
 
@@ -63,6 +62,8 @@ class MonetizedReadingService:
         credits: CreditsService,
         readings: PaidReadingStore,
         price_credits: int,
+        *,
+        expected_schema: str | None = None,
     ) -> None:
         if price_credits < 1:
             raise ValueError("reading price must be positive")
@@ -70,6 +71,7 @@ class MonetizedReadingService:
         self._credits = credits
         self._readings = readings
         self._price = price_credits
+        self._expected_schema = expected_schema
 
     @property
     def price_credits(self) -> int:
@@ -88,7 +90,7 @@ class MonetizedReadingService:
         }:
             return MonetizedReadingResult(MonetizedReadingStatus.NOT_READY)
 
-        result = await self._validated_result(reading_id, user_id)
+        result = await self._validated_result(state)
         if result is None:
             return MonetizedReadingResult(MonetizedReadingStatus.CORRUPTED_RESULT)
         if state.access_level == ReadingAccess.FULL.value:
@@ -129,11 +131,7 @@ class MonetizedReadingService:
             finally:
                 raise
         except Exception:
-            return await self._refund_result(
-                user_id,
-                reading_id,
-                spent.transaction_id,
-            )
+            return await self._refund_result(state, spent.transaction_id)
         record_reading_funnel_signal(
             ReadingFunnelOutcome.FULL_UNLOCKED,
             reading_id,
@@ -147,36 +145,38 @@ class MonetizedReadingService:
 
     async def _state(self, reading_id: UUID, user_id: UUID) -> Reading | None:
         async with self._sessions() as session:
-            reading: Reading | None = await session.scalar(
-                select(Reading).where(Reading.id == reading_id, Reading.user_id == user_id)
-            )
+            reading: Reading | None = await session.scalar(owned_reading_query(reading_id, user_id))
             return reading
 
-    async def _validated_result(self, reading_id: UUID, user_id: UUID) -> ReadingResult | None:
+    async def _validated_result(
+        self,
+        state: Reading,
+    ) -> ReadingResult | AstrologyReadingResult | None:
+        if self._expected_schema is not None and state.schema_version != self._expected_schema:
+            return None
         try:
-            payload = await self._readings.load_result(reading_id, user_id)
-            if payload is None:
-                return None
-            return ReadingResult.model_validate_json(
-                json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            payload = await self._readings.load_result(state.id, state.user_id)
+            return validate_stored_reading(
+                payload, schema_version=state.schema_version, topic=state.topic
             )
-        except (ValidationError, ValueError, TypeError):
+        except (ValueError, TypeError):
             return None
 
     async def _refund_result(
         self,
-        user_id: UUID,
-        reading_id: UUID,
+        state: Reading,
         spend_id: UUID,
     ) -> MonetizedReadingResult:
         refund = await self._credits.refund_reading_if_not_full(
-            user_id,
-            reading_id,
+            state.user_id,
+            state.id,
             spend_id,
             self._price,
         )
         if refund is RefundOutcome.ACCESS_ALREADY_GRANTED:
-            result = await self._validated_result(reading_id, user_id)
+            result = await self._validated_result(state)
+            if result is None:
+                return MonetizedReadingResult(MonetizedReadingStatus.CORRUPTED_RESULT)
             return MonetizedReadingResult(MonetizedReadingStatus.FULL_COMPLETED, result)
         if refund is RefundOutcome.REFUNDED:
             status = MonetizedReadingStatus.TECHNICAL_FAILURE_REFUNDED

@@ -20,7 +20,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.reading_followups import ReadingFollowUp
 from app.db.reading_models import Reading, ReadingPrivateContent
-from app.domain.horoscope import AstrologyReadingResult
 from app.domain.reading import ReadingAccess, ReadingStatus
 from app.domain.reading_followup import (
     ReadingFollowUpAnswer,
@@ -30,7 +29,6 @@ from app.domain.reading_followup import (
     allowed_reading_refs,
     validate_reading_followup_semantics,
 )
-from app.domain.reading_result import ReadingResult
 from app.prompts.reading_followup import (
     ReadingFollowUpPromptNotFoundError,
     ReadingFollowUpPromptSet,
@@ -53,11 +51,10 @@ from app.services.sensitive_content import (
     SensitiveContentCipher,
     SensitiveContentError,
 )
+from app.services.stored_reading_result import owned_reading_query, validate_stored_reading
 
 logger = logging.getLogger(__name__)
 
-READING_RESULT_SCHEMA = "reading-result-v1"
-ASTROLOGY_RESULT_SCHEMA = "astrology-reading-result-v1"
 MAX_SESSION_FOLLOW_UPS = 3
 SESSION_WINDOW = timedelta(hours=24)
 
@@ -399,24 +396,22 @@ class ReadingFollowUpService:
         user_id: UUID,
     ) -> ReadingFollowUpResult | None:
         async with self._sessions() as session:
-            reading = await session.scalar(
-                select(Reading).where(Reading.id == reading_id, Reading.user_id == user_id)
-            )
+            reading = await session.scalar(owned_reading_query(reading_id, user_id))
             if reading is None or not self._eligible(reading):
                 return None
             private = await session.get(ReadingPrivateContent, reading_id)
             if private is None or private.result_ciphertext is None:
                 return None
-            stored = self._cipher.decrypt_json(
-                ContentPurpose.READING_RESULT,
-                private.result_ciphertext,
-            )
-            payload = json.dumps(stored, ensure_ascii=False, separators=(",", ":"))
-            if reading.schema_version == ASTROLOGY_RESULT_SCHEMA:
-                return AstrologyReadingResult.model_validate_json(payload)
-            if reading.schema_version == READING_RESULT_SCHEMA:
-                return ReadingResult.model_validate_json(payload)
-            return None
+            try:
+                stored = self._cipher.decrypt_json(
+                    ContentPurpose.READING_RESULT,
+                    private.result_ciphertext,
+                )
+                return validate_stored_reading(
+                    stored, schema_version=reading.schema_version, topic=reading.topic
+                )
+            except (ValueError, TypeError):
+                return None
 
     async def _complete(
         self,
