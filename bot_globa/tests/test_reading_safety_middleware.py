@@ -10,10 +10,22 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from aiogram.types import CallbackQuery, Chat, Message, User
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import AnswerCallbackQuery
+from aiogram.types import CallbackQuery, Chat, Message, SuccessfulPayment, User
 
 from app.bot.reading_safety_middleware import ReadingSafetyHandoffMiddleware, mvp_safety_intakes
+from app.bot.reading_story_link_handlers import ReadingStoryLinkStates
 from app.bot.safety_intake import SafetyIntake
+from app.bot.states import (
+    HoroscopeStates,
+    IntakeStates,
+    MemoryStates,
+    OnboardingStates,
+    ReadingFollowUpStates,
+    ReadingStoryStates,
+    TarotStates,
+)
 
 PRIVATE_MARKER = "private-question-must-not-leak"
 
@@ -217,3 +229,139 @@ async def test_a_skip_callback_never_leaks_across_personas() -> None:
     keyboard = message_answer.await_args.kwargs["reply_markup"]
     callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
     assert callbacks == _menu_callbacks(first)
+
+
+@pytest.mark.parametrize(
+    "current",
+    [
+        None,
+        OnboardingStates.waiting_for_consent.state,
+        IntakeStates.waiting_for_conversation.state,
+        ReadingFollowUpStates.waiting_for_question.state,
+        HoroscopeStates.waiting_for_birth_place.state,
+        HoroscopeStates.waiting_for_birth_time.state,
+        HoroscopeStates.waiting_for_birth_date.state,
+        MemoryStates.waiting_for_correction.state,
+        ReadingStoryStates.waiting_for_title.state,
+        ReadingStoryLinkStates.waiting_for_title.state,
+        TarotStates.waiting_for_context.state,
+    ],
+)
+@pytest.mark.parametrize("question", ["Я не хочу жить", "Мне хочется умереть"])
+async def test_private_crisis_stops_before_consent_storage_or_followup(
+    current: str | None, question: str
+) -> None:
+    state = FakeState(current)
+    downstream = AsyncMock()
+    message = _message(f"{question}. {PRIVATE_MARKER}")
+    with patch.object(Message, "answer", AsyncMock()) as answer:
+        await ReadingSafetyHandoffMiddleware()(downstream, message, {"state": state})
+    downstream.assert_not_awaited()
+    assert state.cleared and not state.data
+    answer.assert_awaited_once()
+    assert answer.await_args is not None
+    assert "Сейчас важнее ваша безопасность" in answer.await_args.args[0]
+    assert PRIVATE_MARKER not in answer.await_args.args[0]
+
+
+@pytest.mark.parametrize(
+    ("current", "action"),
+    [
+        (OnboardingStates.waiting_for_consent.state, "oracle:consent:auto"),
+        (IntakeStates.waiting_for_conversation.state, "oracle:route:love"),
+        (None, "oracle:consent:tarot"),
+    ],
+)
+@pytest.mark.parametrize("expired", [False, True])
+async def test_legacy_question_rechecked_before_consent_or_route(
+    current: str | None, action: str, expired: bool
+) -> None:
+    state = FakeState(
+        current, {"personal_oracle_pending_question": f"Я не хочу жить. {PRIVATE_MARKER}"}
+    )
+    event = CallbackQuery(
+        id="test", from_user=_user(), chat_instance="test", data=action, message=_message("OK")
+    )
+    downstream = AsyncMock()
+    with (
+        patch.object(CallbackQuery, "answer", AsyncMock()) as ack,
+        patch.object(Message, "answer", AsyncMock()) as answer,
+    ):
+        if expired:
+            ack.side_effect = TelegramBadRequest(
+                method=AnswerCallbackQuery(callback_query_id=event.id), message="query is too old"
+            )
+        await ReadingSafetyHandoffMiddleware()(downstream, event, {"state": state})
+    downstream.assert_not_awaited()
+    assert state.cleared and not state.data
+    ack.assert_awaited_once()
+    answer.assert_awaited_once()
+    assert answer.await_args is not None
+    assert "Сейчас важнее ваша безопасность" in answer.await_args.args[0]
+    assert PRIVATE_MARKER not in answer.await_args.args[0]
+
+
+async def test_safe_pending_question_survives_consent() -> None:
+    pending = {"personal_oracle_pending_question": "Стоит ли менять работу?"}
+    state = FakeState(OnboardingStates.waiting_for_consent.state, pending.copy())
+    event = CallbackQuery(
+        id="test",
+        from_user=_user(),
+        chat_instance="test",
+        data="oracle:consent:love",
+        message=_message("OK"),
+    )
+    downstream = AsyncMock()
+    await ReadingSafetyHandoffMiddleware()(downstream, event, {"state": state})
+    downstream.assert_awaited_once()
+    assert not state.cleared and state.data == pending
+
+
+@pytest.mark.parametrize("chat_type", ["group", "supergroup"])
+async def test_private_entry_checks_ignore_group_text_and_old_buttons(chat_type: str) -> None:
+    state = AsyncMock(spec=FakeState)
+    state.get_state.return_value = IntakeStates.waiting_for_conversation.state
+    state.get_data.return_value = {"personal_oracle_pending_question": "Я не хочу жить"}
+    message = _message("Мне хочется умереть").model_copy(
+        update={"chat": Chat(id=-123, type=chat_type)}
+    )
+    event = CallbackQuery(
+        id="test",
+        from_user=_user(),
+        chat_instance="test",
+        data="oracle:route:work",
+        message=message,
+    )
+    downstream = AsyncMock()
+    middleware = ReadingSafetyHandoffMiddleware()
+    for update in (message, event):
+        await middleware(downstream, update, {"state": state})
+    assert downstream.await_count == 2
+    state.get_state.assert_not_awaited()
+    state.get_data.assert_not_awaited()
+    state.clear.assert_not_awaited()
+
+
+async def test_consent_draft_does_not_intercept_service_commands_or_receipts() -> None:
+    state = FakeState(
+        OnboardingStates.waiting_for_consent.state,
+        {"personal_oracle_pending_question": "Я не хочу жить"},
+    )
+    receipt = _message("").model_copy(
+        update={
+            "text": None,
+            "successful_payment": SuccessfulPayment(
+                currency="XTR",
+                total_amount=1,
+                invoice_payload="test",
+                telegram_payment_charge_id="test",
+                provider_payment_charge_id="test",
+            ),
+        }
+    )
+    middleware = ReadingSafetyHandoffMiddleware()
+    for message in (_message("/start"), _message("/paysupport"), _message("/pay"), receipt):
+        downstream = AsyncMock()
+        await middleware(downstream, message, {"state": state})
+        downstream.assert_awaited_once_with(message, {"state": state})
+    assert not state.cleared
