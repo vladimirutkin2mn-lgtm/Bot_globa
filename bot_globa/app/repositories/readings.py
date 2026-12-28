@@ -27,6 +27,12 @@ class ReadingSource:
     context: str | None
 
 
+def reading_source_expired(private: ReadingPrivateContent) -> bool:
+    """Enforce the deadline even before the next maintenance sweep."""
+    deadline = private.content_delete_after
+    return deadline is not None and deadline <= datetime.now(UTC)
+
+
 class SqlAlchemyReadingRepository:
     """Own all Reading SQL and encrypted content persistence in one boundary."""
 
@@ -128,7 +134,7 @@ class SqlAlchemyReadingRepository:
                 User.privacy_status == "active",
             )
         )
-        if row is None or row.question_ciphertext is None:
+        if row is None or row.question_ciphertext is None or reading_source_expired(row):
             return None
         question = self._cipher.decrypt_json(
             ContentPurpose.READING_QUESTION, row.question_ciphertext

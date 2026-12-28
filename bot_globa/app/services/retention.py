@@ -5,10 +5,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.db.models import Analysis, AnalysisPrivateContent
+from app.db.reading_models import Reading, ReadingPrivateContent
 
 
 @dataclass(frozen=True)
@@ -37,15 +39,38 @@ async def cleanup_expired_source(
                 )
                 .order_by(AnalysisPrivateContent.source_delete_after, Analysis.id)
                 .limit(batch_size)
-                .with_for_update(of=Analysis, skip_locked=True)
+                .with_for_update(of=(Analysis, AnalysisPrivateContent), skip_locked=True)
             )
         ).all()
     )
+    # Share one batch budget with legacy sources. Lock the parent and its private row
+    # in the same order as account deletion, without fetching any encrypted answers.
+    sources = (
+        await session.scalars(
+            select(ReadingPrivateContent)
+            .select_from(Reading)
+            .join(ReadingPrivateContent, ReadingPrivateContent.reading_id == Reading.id)
+            .options(load_only(ReadingPrivateContent.reading_id))
+            .where(
+                ReadingPrivateContent.content_delete_after <= cutoff,
+                or_(
+                    ReadingPrivateContent.question_ciphertext.is_not(None),
+                    ReadingPrivateContent.context_ciphertext.is_not(None),
+                ),
+            )
+            .order_by(ReadingPrivateContent.content_delete_after, Reading.id)
+            .limit(batch_size - len(analyses))
+            .with_for_update(of=(Reading, ReadingPrivateContent), skip_locked=True)
+        )
+    ).all()
+    examined = len(analyses) + len(sources)
     if after_lock is not None:
-        await after_lock(tuple(analysis.id for analysis in analyses))
+        await after_lock(
+            tuple(analysis.id for analysis in analyses) + tuple(row.reading_id for row in sources)
+        )
     if dry_run:
         await session.rollback()
-        return RetentionResult(len(analyses), 0)
+        return RetentionResult(examined, 0)
     cleared = 0
     for analysis in analyses:
         private = await session.get(AnalysisPrivateContent, analysis.id, with_for_update=True)
@@ -64,5 +89,10 @@ async def cleanup_expired_source(
             analysis.status, analysis.deleted_at = "deleted", cutoff
             analysis.report_access = "none"
         cleared += 1
+    for source in sources:
+        # Only explicit deletion tombstones the result and revokes access.
+        source.question_ciphertext = source.context_ciphertext = None
+        source.question_format_version = source.context_format_version = None
+        source.content_delete_after = None
     await session.commit()
-    return RetentionResult(len(analyses), cleared)
+    return RetentionResult(examined, cleared + len(sources))

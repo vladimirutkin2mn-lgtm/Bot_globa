@@ -1,11 +1,16 @@
 """PostgreSQL coverage for the independent encrypted Reading domain."""
 
+import asyncio
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
+
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.db.models import User
+from app.db.models import Analysis, AnalysisPrivateContent, User
 from app.db.reading_models import Persona, Reading, ReadingPrivateContent, ReadingSymbol
+from app.deployment import DeploymentSettings
 from app.domain.reading import (
     InvalidReadingTransitionError,
     ReadingDraftRequest,
@@ -13,9 +18,13 @@ from app.domain.reading import (
     ReadingSymbolInput,
     SymbolOrientation,
 )
+from app.domain.reading_generation import ReadingGenerationClaimStatus
+from app.repositories.reading_generation import SqlAlchemyReadingGenerationStore
 from app.services.credits_service import CreditsService
 from app.services.reading_service import PersonaUnavailableError, ReadingService
+from app.services.retention import RetentionResult, cleanup_expired_source
 from app.services.sensitive_content import AESGCMSensitiveContentCipher
+from app.workers.maintenance import run_once
 
 pytestmark = pytest.mark.postgres
 
@@ -215,3 +224,97 @@ async def test_duplicate_symbol_positions_are_rejected_atomically(
         private = await session.get(ReadingPrivateContent, reading.id)
         assert stored is not None and stored.status == ReadingStatus.GENERATING.value
         assert private is not None and private.result_ciphertext is None
+
+
+async def test_reading_expiry_blocks_reuse_and_sweeps_only_due_sources(
+    payment_db: async_sessionmaker[AsyncSession],
+) -> None:
+    owner, _, _ = await _seed(payment_db)
+    cipher = AESGCMSensitiveContentCipher("test-retention-reading")
+    service = ReadingService(payment_db, cipher)
+    expired = await service.create_draft(owner.id, _request())
+    current = await service.create_draft(owner.id, _request())
+    cutoff = datetime.now(UTC)
+    async with payment_db.begin() as session:
+        private = await session.get(ReadingPrivateContent, expired.id)
+        assert private is not None
+        private.content_delete_after = cutoff
+
+    # A late sweep must not let a retry use the original question in the meantime.
+    assert await service.load_source(expired.id, owner.id) is None
+    store = SqlAlchemyReadingGenerationStore(payment_db, cipher)
+    claim = await store.claim_preview(expired.id, owner.id)
+    assert claim.status is ReadingGenerationClaimStatus.NOT_READY
+    async with payment_db() as session:
+        assert await cleanup_expired_source(session, now=cutoff, dry_run=True) == RetentionResult(
+            1, 0
+        )
+        private = await session.get(ReadingPrivateContent, expired.id)
+        assert private is not None and private.question_ciphertext and private.context_ciphertext
+    async with payment_db() as session:
+        assert await cleanup_expired_source(session, now=cutoff) == RetentionResult(1, 1)
+    async with payment_db() as session:
+        private = await session.get(ReadingPrivateContent, expired.id)
+        assert private is not None and private.question_ciphertext is None
+        assert private.context_ciphertext is None
+        assert private.question_format_version is None and private.context_format_version is None
+        assert private.content_delete_after is None
+        assert await cleanup_expired_source(session, now=cutoff) == RetentionResult(0, 0)
+    assert await service.load_source(current.id, owner.id) is not None
+
+
+async def test_concurrent_reading_sweeps_partition_the_batch(
+    payment_db: async_sessionmaker[AsyncSession],
+) -> None:
+    owner, _, _ = await _seed(payment_db)
+    service = ReadingService(payment_db, AESGCMSensitiveContentCipher("test-retention-race"))
+    drafts = [await service.create_draft(owner.id, _request()) for _ in range(2)]
+    cutoff = datetime.now(UTC) + timedelta(days=31)
+
+    async def second_worker(first_ids: tuple[UUID, ...]) -> None:
+        assert len(first_ids) == 1
+        async with payment_db() as session:
+            result = await cleanup_expired_source(session, now=cutoff, batch_size=2)
+            assert result == RetentionResult(1, 1)
+            locked = await session.get(ReadingPrivateContent, first_ids[0])
+            assert locked is not None and locked.question_ciphertext is not None
+
+    async with asyncio.timeout(10), payment_db() as session:
+        result = await cleanup_expired_source(
+            session, now=cutoff, batch_size=1, after_lock=second_worker
+        )
+        assert result == RetentionResult(1, 1)
+    for draft in drafts:
+        assert await service.load_source(draft.id, owner.id) is None
+
+
+async def test_maintenance_shares_one_budget_and_skips_busy_readings(
+    payment_db: async_sessionmaker[AsyncSession],
+) -> None:
+    owner, _, _ = await _seed(payment_db)
+    service = ReadingService(payment_db, AESGCMSensitiveContentCipher("mixed-retention-test"))
+    draft = await service.create_draft(owner.id, _request())
+    async with payment_db.begin() as session:
+        legacy = Analysis(user_id=owner.id, status="draft", intake_step="complete")
+        session.add(legacy)
+        await session.flush()
+        source = await session.get(ReadingPrivateContent, draft.id)
+        assert source is not None
+        source.content_delete_after = datetime.now(UTC)
+        session.add(
+            AnalysisPrivateContent(
+                analysis_id=legacy.id,
+                source_ciphertext=b"expired",
+                source_delete_after=datetime.now(UTC),
+            )
+        )
+    config = DeploymentSettings(maintenance_batch_size=1)
+    assert (await run_once(payment_db, config)).retention == RetentionResult(1, 1)
+    async with asyncio.timeout(10), payment_db.begin() as session:
+        old = await session.get(Analysis, legacy.id)
+        assert old is not None and old.status == "deleted"
+        await session.get(Reading, draft.id, with_for_update=True)
+        source = await session.get(ReadingPrivateContent, draft.id)
+        assert source is not None and source.question_ciphertext is not None
+        assert (await run_once(payment_db, config)).retention == RetentionResult(0, 0)
+    assert (await run_once(payment_db, config)).retention == RetentionResult(1, 1)

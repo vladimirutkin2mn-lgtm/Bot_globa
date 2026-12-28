@@ -9,6 +9,26 @@ not automatically expire. Analysis deletion clears all content in every state. A
 removes Telegram/profile identity, analysis content and active checkout secrets while retaining an
 identity-free internal UUID.
 
+## Reading source expiry
+
+`RAW_CONTENT_RETENTION_DAYS` sets a deadline at draft creation. Once it passes,
+generation retries and memory extraction cannot read the original question or context, even
+if maintenance is late. The maintenance worker and `app.cli.retention_cleanup` share one
+bounded batch across legacy analyses first and then readings. They clear expired reading
+questions, contexts, their format versions and the deadline. A row with no deadline is
+skipped. The full deletion marker stays reserved for explicit deletion.
+
+Expiry preserves the encrypted result, cards, history, story links, paid access and ledger.
+It does not redact saved answers, erase separately consented memories or delete Telegram
+messages. A stored preview can still be unlocked and a paid reading reopened.
+
+**Before rollout**, count overdue rows with a source in `reading_private_content` and check
+the worker schedule and batch capacity. The first maintenance cycle can irreversibly erase
+previously overdue sources. A code rollback cannot recover them. Rehearse
+`python -m app.cli.retention_cleanup --dry-run --batch-size 100` on staging with the new
+code. The counts cover one combined batch. Verify that the overdue
+count falls and that a synthetic paid result still opens without another debit.
+
 ## Birth-place lookup leaves the service perimeter
 
 The astrologer is the only flow that sends user-supplied text to a third party. Everything

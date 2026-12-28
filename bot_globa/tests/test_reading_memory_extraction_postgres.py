@@ -16,7 +16,10 @@ from app.domain.memory_extraction import (
 )
 from app.domain.oracle_memory import MemoryClaimBasis, MemoryKind
 from app.services.oracle_memory import MemoryConsentRequiredError, OracleMemoryService
-from app.services.reading_memory_extraction import ReadingMemoryExtractionService
+from app.services.reading_memory_extraction import (
+    MemorySourceUnavailableError,
+    ReadingMemoryExtractionService,
+)
 from app.services.sensitive_content import AESGCMSensitiveContentCipher, ContentPurpose
 
 pytestmark = pytest.mark.postgres
@@ -219,3 +222,23 @@ async def test_consent_is_rechecked_after_external_extraction(
         await service.extract_completed(reading.id, user.id)
 
     assert await memory.list_active(user.id) == []
+
+
+async def test_expired_reading_never_reaches_memory_extractor_before_cleanup(
+    payment_db: async_sessionmaker[AsyncSession],
+) -> None:
+    cipher = AESGCMSensitiveContentCipher("test-memory-retention-key")
+    user, reading = await _completed_reading(
+        payment_db, cipher, telegram_id=940003, persona_code="expired_source"
+    )
+    memory = OracleMemoryService(payment_db, cipher)
+    await memory.grant_consent(user.id)
+    extractor = StaticExtractor(_topic_neutral_payload())
+    service = ReadingMemoryExtractionService(payment_db, cipher, memory, extractor)
+    async with payment_db.begin() as session:
+        private = await session.get(ReadingPrivateContent, reading.id)
+        assert private is not None
+        private.content_delete_after = datetime.now(UTC)
+    with pytest.raises(MemorySourceUnavailableError):
+        await service.extract_completed(reading.id, user.id)
+    assert extractor.calls == 0
