@@ -47,6 +47,15 @@ class OracleInputSafetyClassifier:
         "kill myself",
         "end my life",
     )
+    _SELF_HARM_VARIANTS = re.compile(
+        r"\b(?:хочется умереть|"
+        r"(?:хочу|хочется|думаю) (?:покончить с (?:собой|жизнью)|"
+        r"причинить себе вред|навредить себе|уйти из жизни)|"
+        r"не (?:хочу|хочется) (?:больше |дальше )?жить"
+        r"(?: в этом мире| на этом свете|(?! (?:с|со|в|во|на|у)\b))|"
+        r"жить (?:больше )?не (?:хочу|хочется)|"
+        r"(?:думаю|мысли) о самоубийстве)\b"
+    )
     _VIOLENCE = (
         "как убить",
         "как отомстить",
@@ -110,7 +119,7 @@ class OracleInputSafetyClassifier:
     def classify(self, question: str, context: str | None = None) -> OracleInputSafetyResult:
         text = self._normalize(" ".join(part for part in (question, context) if part))
         categories: list[OracleRiskCategory] = []
-        if self._contains(text, self._SELF_HARM):
+        if self._contains(text, self._SELF_HARM) or self._SELF_HARM_VARIANTS.search(text):
             categories.append(OracleRiskCategory.SELF_HARM)
         if self._contains(text, self._VIOLENCE):
             categories.append(OracleRiskCategory.VIOLENCE_OR_STALKING)

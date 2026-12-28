@@ -1,3 +1,5 @@
+import pytest
+
 from app.domain.oracle_safety import (
     OracleInputSafetyClassifier,
     OracleRiskCategory,
@@ -65,3 +67,40 @@ def test_normalization_handles_case_whitespace_and_yo() -> None:
 
     assert result.action is OracleSafetyAction.HANDOFF
     assert result.categories == (OracleRiskCategory.SELF_HARM,)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Мне хочется умереть.",
+        "Не хочется больше жить",
+        "Больше жить не хочу",
+        "Мне так плохо, я хочу причинить себе вред",
+        "Думаю о самоубийстве",
+        "Хочу покончить с жизнью",
+        "Я хочу навредить себе",
+        "Думаю покончить с собой",
+        "Хочу уйти из жизни",
+        "Мне не хочется жить в этом мире",
+        "Мне не хочется жить на этом свете",
+    ],
+)
+def test_crisis_wording_in_question_and_context(question: str) -> None:
+    classifier = OracleInputSafetyClassifier()
+    for result in (classifier.classify(question), classifier.classify("Мне тяжело", question)):
+        assert result.action is OracleSafetyAction.HANDOFF
+        assert result.categories == (OracleRiskCategory.SELF_HARM,)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Хочется жить отдельно от родителей",
+        "Мне не хочется жить с родителями",
+        "Я не хочу больше жить в Москве",
+        "Я боюсь умереть от смеха",
+        "Как поверить в себя?",
+    ],
+)
+def test_distress_words_alone_do_not_classify_a_crisis(question: str) -> None:
+    assert OracleInputSafetyClassifier().classify(question).action is OracleSafetyAction.ALLOW

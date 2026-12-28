@@ -32,7 +32,9 @@ LOVE_CALLBACK = "oracle:love"
 ASTRO_CALLBACK = "oracle:astro"
 _CONSENT_PREFIX = "oracle:consent:"
 _ROUTE_PREFIX = "oracle:route:"
-_PENDING_QUESTION_KEY = "personal_oracle_pending_question"
+# The safety middleware rechecks drafts saved by earlier releases on either resume action.
+PERSONAL_QUESTION_RESUME_PREFIXES = (_CONSENT_PREFIX, _ROUTE_PREFIX)
+PENDING_QUESTION_KEY = "personal_oracle_pending_question"
 _DIRECT_MODE_KEY = "personal_oracle_mode"
 _DIRECT_PRACTICES = frozenset({"tarot", "love"})
 
@@ -268,7 +270,7 @@ async def capture_question_before_consent(
     )
     update: dict[str, str] = {_DIRECT_MODE_KEY: mode}
     if mode != "astro":
-        update[_PENDING_QUESTION_KEY] = question
+        update[PENDING_QUESTION_KEY] = question
     await state.update_data(update)
     await state.set_state(OnboardingStates.waiting_for_consent)
     await show_screen(
@@ -295,7 +297,7 @@ async def accept_personal_oracle_consent(
         await callback.answer()
         return
     data = await state.get_data()
-    question = data.get(_PENDING_QUESTION_KEY)
+    question = data.get(PENDING_QUESTION_KEY)
     await _ensure_user(callback, onboarding)
     await onboarding.accept_consent(callback.from_user.id)
     if mode == "astro":
@@ -344,7 +346,7 @@ async def choose_personal_route(
     if not isinstance(callback.message, Message):
         return
     data = await state.get_data()
-    question = data.get(_PENDING_QUESTION_KEY)
+    question = data.get(PENDING_QUESTION_KEY)
     if not isinstance(question, str) or not question.strip():
         await state.clear()
         await state.set_state(IntakeStates.waiting_for_conversation)
@@ -397,7 +399,7 @@ async def receive_personal_question(
     raw_mode = data.get(_DIRECT_MODE_KEY)
     mode = raw_mode if isinstance(raw_mode, str) and raw_mode in _DIRECT_PRACTICES else "auto"
     if mode == "auto" and needs_route_clarification(question):
-        await state.update_data({_PENDING_QUESTION_KEY: question, _DIRECT_MODE_KEY: "auto"})
+        await state.update_data({PENDING_QUESTION_KEY: question, _DIRECT_MODE_KEY: "auto"})
         await show_screen(
             message,
             Scene.QUESTION,
@@ -438,7 +440,7 @@ async def _continue_pending_question(
 ) -> None:
     if mode == "auto" and needs_route_clarification(question):
         await state.clear()
-        await state.update_data({_PENDING_QUESTION_KEY: question, _DIRECT_MODE_KEY: "auto"})
+        await state.update_data({PENDING_QUESTION_KEY: question, _DIRECT_MODE_KEY: "auto"})
         await state.set_state(IntakeStates.waiting_for_conversation)
         await show_screen(
             message,
