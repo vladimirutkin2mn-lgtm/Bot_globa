@@ -52,7 +52,9 @@ are outside this cleanup.
 ## Processing outside the service
 
 The configured language model receives the prompt for each generation. For follow-ups
-this includes the question and validated reading. With an external provider, that text
+this includes the question and validated reading. A one-question opt-in also includes
+up to two previous turns from that same paid session in the generation and any repair.
+This does not enable long-term memory. With an external provider, that text
 leaves the service. Encryption at rest and local expiry apply to our database.
 
 ### Birth-place lookup

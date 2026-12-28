@@ -9,7 +9,7 @@ provider I/O, and every terminal write is fenced by the claim ID that reserved i
 import json
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from uuid import UUID, uuid4
@@ -18,8 +18,10 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.db.models import User
 from app.db.reading_followups import ReadingFollowUp
 from app.db.reading_models import Reading, ReadingPrivateContent
+from app.domain.oracle_safety import OracleInputSafetyClassifier
 from app.domain.reading import ReadingAccess, ReadingStatus
 from app.domain.reading_followup import (
     SESSION_WINDOW,
@@ -47,10 +49,10 @@ from app.providers.llm.base import (
     LLMTransientError,
     LLMUnexpectedError,
 )
+from app.services.reading_session_context import ReadingSessionContext, SessionTurn
 from app.services.sensitive_content import (
     ContentPurpose,
     SensitiveContentCipher,
-    SensitiveContentError,
 )
 from app.services.stored_reading_result import owned_reading_query, validate_stored_reading
 
@@ -62,6 +64,7 @@ MAX_SESSION_FOLLOW_UPS = 3
 class ReadingFollowUpStatus(StrEnum):
     READY = "ready"
     PROCESSING = "processing"
+    SESSION_CHANGED = "session_changed"
     SUPERSEDED = "superseded"
     COMPLETED = "completed"
     EXPIRED = "expired"
@@ -94,6 +97,7 @@ class ReadingFollowUpResultView:
 class _ReserveOutcome(StrEnum):
     CLAIMED = "claimed"
     PROCESSING = "processing"
+    SESSION_CHANGED = "session_changed"
     COMPLETED = "completed"
     EXPIRED = "expired"
     NOT_ELIGIBLE = "not_eligible"
@@ -103,6 +107,7 @@ class _ReserveOutcome(StrEnum):
 class _Reservation:
     outcome: _ReserveOutcome
     claim_id: UUID | None = None
+    context_json: str = field(default="[]", repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +141,7 @@ class ReadingFollowUpService:
     ) -> None:
         self._sessions = sessions
         self._cipher = cipher
+        self._context = ReadingSessionContext(cipher)
         self._llm = llm
         self._analytics = analytics
         self._provider = provider
@@ -148,8 +154,16 @@ class ReadingFollowUpService:
 
     async def inspect(self, reading_id: UUID, user_id: UUID) -> ReadingFollowUpResultView:
         async with self._sessions() as session:
+            # A damaged underlying reading can block a new answer without voiding
+            # the owner's existing replay or the remaining paid question count.
             reading = await session.scalar(
-                select(Reading).where(Reading.id == reading_id, Reading.user_id == user_id)
+                select(Reading)
+                .join(User, User.id == Reading.user_id)
+                .where(
+                    Reading.id == reading_id,
+                    Reading.user_id == user_id,
+                    User.privacy_status == "active",
+                )
             )
             if not self._eligible(reading):
                 return ReadingFollowUpResultView(ReadingFollowUpStatus.NOT_ELIGIBLE)
@@ -158,6 +172,8 @@ class ReadingFollowUpService:
             row = await session.scalar(
                 select(ReadingFollowUp).where(ReadingFollowUp.reading_id == reading_id)
             )
+            if row is not None and row.user_id != user_id:
+                return ReadingFollowUpResultView(ReadingFollowUpStatus.NOT_ELIGIBLE)
             now = datetime.now(UTC)
             used = self._used_questions(row, now)
             remaining = max(MAX_SESSION_FOLLOW_UPS - used, 0)
@@ -167,7 +183,26 @@ class ReadingFollowUpService:
                     remaining_questions=remaining,
                     session_expires_at=expires_at,
                 )
-            if row is None or row.status == "available" or self._expired_reservation(row, now):
+            if (
+                row is not None
+                and row.status == "reserved"
+                and not self._expired_reservation(row, now)
+            ):
+                return ReadingFollowUpResultView(
+                    ReadingFollowUpStatus.PROCESSING,
+                    remaining_questions=remaining,
+                    session_expires_at=expires_at,
+                )
+            try:
+                completed = self._context.completed(row) if row else []
+            except (ValueError, TypeError):
+                logger.warning("reading_followup_history_corrupted reading_id=%s", reading_id)
+                return ReadingFollowUpResultView(
+                    ReadingFollowUpStatus.CORRUPTED_HISTORY,
+                    remaining_questions=remaining,
+                    session_expires_at=expires_at,
+                )
+            if not completed:
                 status = (
                     ReadingFollowUpStatus.READY
                     if remaining > 0
@@ -178,42 +213,42 @@ class ReadingFollowUpService:
                     remaining_questions=remaining,
                     session_expires_at=expires_at,
                 )
-            if row.status == "reserved":
-                return ReadingFollowUpResultView(
-                    ReadingFollowUpStatus.PROCESSING,
-                    remaining_questions=remaining,
-                    session_expires_at=expires_at,
-                )
-            try:
-                return ReadingFollowUpResultView(
-                    ReadingFollowUpStatus.COMPLETED,
-                    self._view(row),
-                    idempotent=True,
-                    remaining_questions=remaining,
-                    session_expires_at=expires_at,
-                )
-            except (SensitiveContentError, ValidationError, ValueError, TypeError):
-                logger.warning("reading_followup_history_corrupted reading_id=%s", reading_id)
-                return ReadingFollowUpResultView(
-                    ReadingFollowUpStatus.CORRUPTED_HISTORY,
-                    remaining_questions=remaining,
-                    session_expires_at=expires_at,
-                )
+            return ReadingFollowUpResultView(
+                ReadingFollowUpStatus.COMPLETED,
+                self._view(reading_id, completed[-1]),
+                idempotent=True,
+                remaining_questions=remaining,
+                session_expires_at=expires_at,
+            )
 
     async def ask(
         self,
         reading_id: UUID,
         user_id: UUID,
         question: str,
+        *,
+        include_session_context: bool = False,
+        expected_completed_at: datetime | None = None,
     ) -> ReadingFollowUpResultView:
         try:
             parsed = ReadingFollowUpQuestionInput(question=question)
         except ValidationError:
             return ReadingFollowUpResultView(ReadingFollowUpStatus.INVALID_QUESTION)
-        if len(parsed.question) > self._max_question_characters:
+        if (
+            len(parsed.question) > self._max_question_characters
+            or not OracleInputSafetyClassifier().classify(parsed.question).may_reach_persona_prompt
+        ):
             return ReadingFollowUpResultView(ReadingFollowUpStatus.INVALID_QUESTION)
 
-        reservation = await self._reserve(reading_id, user_id, parsed.question)
+        reservation = await self._reserve(
+            reading_id,
+            user_id,
+            parsed.question,
+            include_session_context=include_session_context,
+            expected_completed_at=expected_completed_at,
+        )
+        if reservation.outcome is _ReserveOutcome.SESSION_CHANGED:
+            return ReadingFollowUpResultView(ReadingFollowUpStatus.SESSION_CHANGED)
         if reservation.outcome is _ReserveOutcome.NOT_ELIGIBLE:
             return ReadingFollowUpResultView(ReadingFollowUpStatus.NOT_ELIGIBLE)
         if reservation.outcome is _ReserveOutcome.EXPIRED:
@@ -229,7 +264,7 @@ class ReadingFollowUpService:
         completions: list[LLMCompletion] = []
         attempts = 0
         try:
-            result = await self._load_result(reading_id, user_id)
+            result = await self._load_result(reading_id, user_id, claim_id)
             if result is None:
                 if not await self._release(
                     reading_id, claim_id, "reading_not_eligible", 0, completions
@@ -239,13 +274,16 @@ class ReadingFollowUpService:
             prompts = self._prompt_loader(self._prompt_version)
             reading_json = json.dumps(result.model_dump(mode="json"), ensure_ascii=False)
             allowed = ",".join(sorted(allowed_reading_refs(result)))
+            variables = {
+                "question": parsed.question,
+                "question_json": json.dumps(parsed.question, ensure_ascii=False),
+                "session_context_json": reservation.context_json,
+                "reading_json": reading_json,
+                "allowed_reading_refs": allowed,
+            }
             request = LLMRequest(
                 prompts.system,
-                prompts.request.format(
-                    question=parsed.question,
-                    reading_json=reading_json,
-                    allowed_reading_refs=allowed,
-                ),
+                prompts.request.format(**variables),
                 ReadingFollowUpAnswer.model_json_schema(),
                 (str(reading_id),),
                 (),
@@ -259,15 +297,25 @@ class ReadingFollowUpService:
             except (ValidationError, ValueError, ReadingFollowUpSemanticError) as error:
                 if self._max_repairs == 0:
                     raise
+                if await self._load_result(reading_id, user_id, claim_id) is None:
+                    # Never return another claim's answer to a superseded request.
+                    if not await self._release(
+                        reading_id, claim_id, "claim_expired", attempts, completions
+                    ):
+                        return ReadingFollowUpResultView(ReadingFollowUpStatus.SUPERSEDED)
+                    return ReadingFollowUpResultView(
+                        ReadingFollowUpStatus.FAILED_RELEASED, failure_code="claim_expired"
+                    )
                 completion = await self._llm.generate_structured(
                     LLMRequest(
                         prompts.system,
                         prompts.repair.format(
-                            question=parsed.question,
-                            reading_json=reading_json,
-                            allowed_reading_refs=allowed,
+                            **variables,
                             validation_errors=",".join(self._safe_errors(error)),
                             prior_output=completion.payload[:20_000],
+                            prior_output_json=json.dumps(
+                                completion.payload[:20_000], ensure_ascii=False
+                            ),
                         ),
                         request.schema,
                         request.message_ids,
@@ -280,7 +328,14 @@ class ReadingFollowUpService:
                 completions.append(completion)
                 answer = self._validate(completion.payload, result)
             metadata = self._metadata(completions, attempts)
-            completed = await self._complete(reading_id, user_id, claim_id, answer, metadata)
+            completed = await self._complete(
+                reading_id,
+                user_id,
+                claim_id,
+                answer,
+                metadata,
+                keep_context=include_session_context,
+            )
             if completed.status is not ReadingFollowUpStatus.COMPLETED:
                 return completed
             await self._track(
@@ -331,17 +386,19 @@ class ReadingFollowUpService:
             failure_code=code,
         )
 
-    async def _reserve(self, reading_id: UUID, user_id: UUID, question: str) -> _Reservation:
-        encrypted_question = self._cipher.encrypt_json(
-            ContentPurpose.READING_FOLLOW_UP_QUESTION,
-            {"question": question},
-        )
+    async def _reserve(
+        self,
+        reading_id: UUID,
+        user_id: UUID,
+        question: str,
+        *,
+        include_session_context: bool = False,
+        expected_completed_at: datetime | None = None,
+    ) -> _Reservation:
         claim_id = uuid4()
         async with self._sessions.begin() as session:
             reading = await session.scalar(
-                select(Reading)
-                .where(Reading.id == reading_id, Reading.user_id == user_id)
-                .with_for_update()
+                owned_reading_query(reading_id, user_id).with_for_update(of=Reading)
             )
             if not self._eligible(reading):
                 return _Reservation(_ReserveOutcome.NOT_ELIGIBLE)
@@ -350,6 +407,8 @@ class ReadingFollowUpService:
                 .where(ReadingFollowUp.reading_id == reading_id)
                 .with_for_update()
             )
+            if row is not None and row.user_id != user_id:
+                return _Reservation(_ReserveOutcome.NOT_ELIGIBLE)
             # Both clocks must be evaluated after waiting for the locks.
             now = datetime.now(UTC)
             if self._session_expires_at(reading) <= now:
@@ -363,6 +422,21 @@ class ReadingFollowUpService:
             used = self._used_questions(row, now)
             if used >= MAX_SESSION_FOLLOW_UPS:
                 return _Reservation(_ReserveOutcome.COMPLETED)
+            # Reserve and compare the exact turn the user saw under the same locks.
+            # Keep a rollback snapshot in the encrypted row, never in Telegram/FSM data.
+            previous: list[SessionTurn] = []
+            if row is not None and self._prompt_version == "reading_followup_v3":
+                try:
+                    previous = self._context.completed(row)
+                except (ValueError, TypeError):
+                    previous = []
+            if (include_session_context or expected_completed_at is not None) and (
+                not previous or previous[-1].completed_at != expected_completed_at
+            ):
+                return _Reservation(_ReserveOutcome.SESSION_CHANGED)
+            if include_session_context and any(not turn.safe_for_context() for turn in previous):
+                return _Reservation(_ReserveOutcome.SESSION_CHANGED)
+            encrypted_question = self._context.encode(reading_id, user_id, question, previous)
             lease_until = now + timedelta(seconds=self._lease_seconds)
             if row is None:
                 session.add(
@@ -388,16 +462,31 @@ class ReadingFollowUpService:
                 row.last_failure_code = None
                 row.completed_at = None
             await session.flush()
-            return _Reservation(_ReserveOutcome.CLAIMED, claim_id)
+            return _Reservation(
+                _ReserveOutcome.CLAIMED,
+                claim_id,
+                self._context.prompt_json(previous) if include_session_context else "[]",
+            )
 
     async def _load_result(
-        self,
-        reading_id: UUID,
-        user_id: UUID,
+        self, reading_id: UUID, user_id: UUID, claim_id: UUID
     ) -> ReadingFollowUpResult | None:
+        """Do not repeat private model input after deletion, timeout or another claim."""
         async with self._sessions() as session:
-            reading = await session.scalar(owned_reading_query(reading_id, user_id))
-            if reading is None or not self._eligible(reading):
+            reading = await session.scalar(
+                owned_reading_query(reading_id, user_id)
+                .join(ReadingFollowUp, ReadingFollowUp.reading_id == Reading.id)
+                .where(
+                    ReadingFollowUp.user_id == user_id,
+                    ReadingFollowUp.claim_id == claim_id,
+                    ReadingFollowUp.lease_until > datetime.now(UTC),
+                )
+            )
+            if (
+                reading is None
+                or not self._eligible(reading)
+                or self._session_expires_at(reading) <= datetime.now(UTC)
+            ):
                 return None
             private = await session.get(ReadingPrivateContent, reading_id)
             if private is None or private.result_ciphertext is None:
@@ -420,6 +509,8 @@ class ReadingFollowUpService:
         claim_id: UUID,
         answer: ReadingFollowUpAnswer,
         metadata: _Metadata,
+        *,
+        keep_context: bool,
     ) -> ReadingFollowUpResultView:
         encrypted_answer = self._cipher.encrypt_json(
             ContentPurpose.READING_FOLLOW_UP_ANSWER,
@@ -427,9 +518,7 @@ class ReadingFollowUpService:
         )
         async with self._sessions.begin() as session:
             reading = await session.scalar(
-                select(Reading)
-                .where(Reading.id == reading_id, Reading.user_id == user_id)
-                .with_for_update()
+                owned_reading_query(reading_id, user_id).with_for_update(of=Reading)
             )
             if not self._eligible(reading):
                 return ReadingFollowUpResultView(ReadingFollowUpStatus.NOT_ELIGIBLE)
@@ -438,18 +527,29 @@ class ReadingFollowUpService:
                 .where(ReadingFollowUp.reading_id == reading_id)
                 .with_for_update()
             )
-            if row is None or row.status != "reserved" or row.claim_id != claim_id:
+            if (
+                row is None
+                or row.user_id != user_id
+                or row.status != "reserved"
+                or row.claim_id != claim_id
+            ):
                 return ReadingFollowUpResultView(ReadingFollowUpStatus.SUPERSEDED)
             now = datetime.now(UTC)
             expires_at = self._session_expires_at(reading)
             if expires_at <= now:
-                self._restore_slot(row, "session_expired", metadata)
+                self._restore_slot(row, "session_expired", metadata, expired=True)
                 return ReadingFollowUpResultView(ReadingFollowUpStatus.EXPIRED)
             if self._expired_reservation(row, now):
                 self._restore_slot(row, "lease_expired", metadata)
                 return ReadingFollowUpResultView(
                     ReadingFollowUpStatus.FAILED_RELEASED, failure_code="lease_expired"
                 )
+            if (
+                not keep_context
+                or row.reservation_count >= MAX_SESSION_FOLLOW_UPS
+                or answer.safety.high_risk_detected
+            ):
+                self._context.discard_history(row)
             row.status = "completed"
             row.answer_ciphertext = encrypted_answer
             row.claim_id = None
@@ -460,7 +560,7 @@ class ReadingFollowUpService:
             # Capture only this claim's answer before the next question can replace it.
             return ReadingFollowUpResultView(
                 ReadingFollowUpStatus.COMPLETED,
-                self._view(row),
+                self._view(reading_id, self._context.completed(row)[-1]),
                 remaining_questions=max(MAX_SESSION_FOLLOW_UPS - row.reservation_count, 0),
                 session_expires_at=expires_at,
             )
@@ -486,44 +586,34 @@ class ReadingFollowUpService:
             self._restore_slot(row, code, metadata)
             return True
 
-    def _restore_slot(self, row: ReadingFollowUp, code: str, metadata: _Metadata) -> None:
-        row.status = "available"
+    def _restore_slot(
+        self,
+        row: ReadingFollowUp,
+        code: str,
+        metadata: _Metadata,
+        *,
+        expired: bool = False,
+    ) -> None:
+        if expired or not self._context.restore(row):
+            row.status = "available"
+            row.question_ciphertext = None
+            row.answer_ciphertext = None
+            row.completed_at = None
         row.claim_id = None
         row.lease_until = None
-        row.question_ciphertext = None
-        row.answer_ciphertext = None
-        row.completed_at = None
         row.last_failure_code = code
         row.reservation_count = max(row.reservation_count - 1, 0)
         self._apply_metadata(row, metadata)
 
-    def _view(self, row: ReadingFollowUp) -> ReadingFollowUpView:
-        if (
-            row.question_ciphertext is None
-            or row.answer_ciphertext is None
-            or row.completed_at is None
-        ):
-            raise ValueError("reading followup content missing")
-        question_payload = self._cipher.decrypt_json(
-            ContentPurpose.READING_FOLLOW_UP_QUESTION,
-            row.question_ciphertext,
-        )
-        answer_payload = self._cipher.decrypt_json(
-            ContentPurpose.READING_FOLLOW_UP_ANSWER,
-            row.answer_ciphertext,
-        )
-        if not isinstance(question_payload, dict) or not isinstance(
-            question_payload.get("question"), str
-        ):
-            raise ValueError("reading followup question malformed")
-        answer = ReadingFollowUpAnswer.model_validate(answer_payload)
+    @staticmethod
+    def _view(reading_id: UUID, latest: SessionTurn) -> ReadingFollowUpView:
         return ReadingFollowUpView(
-            row.reading_id,
-            question_payload["question"],
-            answer.answer,
-            tuple(answer.limitations),
-            answer.safety.high_risk_detected,
-            row.completed_at,
+            reading_id,
+            latest.question,
+            latest.answer.answer,
+            tuple(latest.answer.limitations),
+            latest.answer.safety.high_risk_detected,
+            latest.completed_at,
         )
 
     @staticmethod

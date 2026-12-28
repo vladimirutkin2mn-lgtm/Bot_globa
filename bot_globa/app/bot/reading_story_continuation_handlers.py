@@ -12,13 +12,13 @@ from aiogram.types import CallbackQuery, Message
 
 from app.bot.horoscope_flow import HOROSCOPE_FLOW
 from app.bot.persona_flows import LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW, TAROT_FLOW
+from app.bot.reading_followup_handlers import show_followup_question
 from app.bot.reading_story_keyboards import (
     story_astrology_profile_keyboard,
     story_continuation_cancel_keyboard,
 )
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
-from app.bot.states import ReadingFollowUpStates
 from app.domain.reading_history import ReadingHistoryChoice
 from app.services.birth_profile import BirthProfileConsentRequiredError, BirthProfileService
 from app.services.onboarding import OnboardingService
@@ -33,12 +33,6 @@ _NOT_ONBOARDED = "Сначала отправьте /start."
 _STALE = "Эта история уже недоступна. Откройте «Мои разборы» заново."
 _EMPTY = "Сначала добавьте в историю хотя бы один готовый разбор."
 _PROCESSING = "По последнему разбору уже готовится уточнение. Откройте историю чуть позже."
-_INCLUDED_PROMPT = (
-    "{context}\n\n"
-    "Что изменилось с прошлого разбора?\n\n"
-    "Это уточнение входит в уже оплаченный 24-часовой сеанс: дополнительных списаний нет. "
-    "Осталось вопросов в сеансе: {remaining}."
-)
 _NEW_SESSION_PROMPT = (
     "{context}\n\n"
     "Что изменилось с прошлого разбора? Напишите одним сообщением.\n\n"
@@ -120,23 +114,17 @@ async def continue_story(
         )
         return
     if _has_included_followup(followup.status, followup.remaining_questions):
-        await state.clear()
-        await state.update_data(
-            {
-                "reading_id": str(anchor.reading_id),
-                STORY_CONTINUATION_ID_KEY: str(story.id),
-            }
-        )
-        await state.set_state(ReadingFollowUpStates.waiting_for_question)
-        await show_screen(
+        if user.privacy_status != "active":
+            await state.clear()
+            await callback.message.answer(_STALE)
+            return
+        await show_followup_question(
             callback.message,
-            Scene.FOLLOW_UP_QUESTION,
-            _INCLUDED_PROMPT.format(
-                context=context,
-                remaining=followup.remaining_questions,
-            ),
-            reply_markup=story_continuation_cancel_keyboard(story.id),
-            state=state,
+            state,
+            anchor.reading_id,
+            followup,
+            story_id=story.id,
+            story_context=context,
         )
         return
 

@@ -8,7 +8,8 @@ asked, answered or fenced.
 import logging
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from binascii import Error as Base64Error
-from uuid import UUID
+from datetime import datetime
+from uuid import UUID, uuid4
 
 from aiogram import F, Router
 from aiogram.enums import ChatType
@@ -37,6 +38,16 @@ from app.services.reading_followup import (
 logger = logging.getLogger(__name__)
 
 QUESTION_LIMIT = 1000
+CONTEXT_PREFIX = f"{FOLLOWUP_NAMESPACE}:context:"
+CHANGED = "Сеанс изменился. Откройте разбор снова. Вопрос не потрачен."
+WITHOUT_DIALOGUE = (
+    "Сейчас отвечу только по разбору. Чтобы я учла прошлые вопросы и ответы этого сеанса, "
+    "нажмите «Учесть диалог»."
+)
+WITH_DIALOGUE = (
+    "Только для этого ответа учту предыдущие уточнения и ответы из этого сеанса. "
+    "В долговременную память они не попадут."
+)
 REPLAY_PREFIX = f"{FOLLOWUP_NAMESPACE}:show:"
 REPLAY_UNAVAILABLE = "Этот ответ уже недоступен. Откройте полный разбор заново."
 DELIVERY_FAILED = (
@@ -45,8 +56,9 @@ DELIVERY_FAILED = (
 )
 
 PROMPT = (
-    "Задайте уточняющий вопрос по этому разбору. Сеанс действует 24 часа после полного "
-    "разбора, дополнительные списания не нужны.\n\nОсталось вопросов в сеансе: {remaining}."
+    "Что хотите уточнить? Напишите одним сообщением.\n\n"
+    "Осталось вопросов — {remaining}. Сеанс длится 24 часа с открытия полного разбора. "
+    "Доплачивать не нужно."
 )
 NOT_ELIGIBLE = "Сеанс с уточнениями доступен только для оплаченного полного разбора."
 SESSION_EXHAUSTED = "Сеанс завершён: 3 уточняющих вопроса уже использованы."
@@ -88,6 +100,7 @@ def create_reading_followup_router() -> Router:
         handlers.start,
         F.data.startswith(f"{FOLLOWUP_NAMESPACE}:ask:"),
     )
+    router.callback_query.register(handlers.toggle_context, F.data.startswith(CONTEXT_PREFIX))
     router.callback_query.register(
         handlers.replay,
         F.data.startswith(REPLAY_PREFIX),
@@ -170,14 +183,57 @@ class ReadingFollowUpHandlers:
                 state=state,
             )
             return
-        await state.set_state(ReadingFollowUpStates.waiting_for_question)
-        await state.update_data(reading_id=str(reading_id))
-        await show_screen(
-            callback.message,
-            Scene.FOLLOW_UP_QUESTION,
-            PROMPT.format(remaining=current.remaining_questions),
-            reply_markup=_with_replay(current, _cancel_keyboard()),
-            state=state,
+        await show_followup_question(callback.message, state, reading_id, current)
+
+    async def toggle_context(
+        self,
+        callback: CallbackQuery,
+        state: FSMContext,
+        onboarding: OnboardingService,
+        reading_followups: ReadingFollowUpService,
+    ) -> None:
+        message = callback.message
+        data = await state.get_data()
+        reading_id = _stored_reading_id(data.get("reading_id"))
+        if (
+            not isinstance(message, Message)
+            or message.chat.type != ChatType.PRIVATE
+            or message.chat.id != callback.from_user.id
+            or await state.get_state() != ReadingFollowUpStates.waiting_for_question.state
+            or reading_id is None
+            or data.get("context_action") != callback.data
+        ):
+            await callback.answer("Откройте актуальный вопрос.", show_alert=True)
+            return
+        await callback.answer()
+        user = await onboarding.current_user(callback.from_user.id)
+        if user is None or user.privacy_status != "active":
+            await state.clear()
+            await message.answer(UNAVAILABLE)
+            return
+        current = await reading_followups.inspect(reading_id, user.id)
+        story_id = continuation_story_id(data)
+        if (
+            current.status is not ReadingFollowUpStatus.COMPLETED
+            or current.view is None
+            or current.view.reading_id != reading_id
+            or current.view.safety_high_risk
+            or current.view.completed_at != _expected_time(data)
+            or current.remaining_questions <= 0
+        ):
+            await state.clear()
+            await message.answer(
+                SESSION_EXPIRED if current.status is ReadingFollowUpStatus.EXPIRED else CHANGED,
+                reply_markup=_return_keyboard(story_id),
+            )
+            return
+        await show_followup_question(
+            message,
+            state,
+            reading_id,
+            current,
+            story_id=story_id,
+            include=data.get("include_session_context") is not True,
         )
 
     async def replay(
@@ -245,30 +301,37 @@ class ReadingFollowUpHandlers:
         reading_followups: ReadingFollowUpService,
         billing_settings: Settings,
     ) -> None:
-        if message.from_user is None:
+        if (
+            message.from_user is None
+            or message.chat.type != ChatType.PRIVATE
+            or message.chat.id != message.from_user.id
+        ):
             return
         data = await state.get_data()
         story_id = continuation_story_id(data)
         question = _bounded_text(message)
         if question is None:
-            await show_screen(
-                message,
-                Scene.FOLLOW_UP_QUESTION,
-                INVALID,
-                reply_markup=_cancel_keyboard(story_id),
-                state=state,
-            )
+            await message.answer(INVALID)
             return
         reading_id = _stored_reading_id(data.get("reading_id"))
         user = await onboarding.current_user(message.from_user.id)
-        if reading_id is None or user is None:
+        if reading_id is None or user is None or user.privacy_status != "active":
             await state.clear()
             await message.answer(UNAVAILABLE, reply_markup=main_menu_keyboard())
             return
         await state.clear()
         await show_screen(message, Scene.FOLLOW_UP_GENERATING, WORKING, state=state)
         await show_thinking(message)
-        outcome = await reading_followups.ask(reading_id, user.id, question)
+        outcome = await reading_followups.ask(
+            reading_id,
+            user.id,
+            question,
+            include_session_context=data.get("include_session_context") is True,
+            expected_completed_at=_expected_time(data),
+        )
+        if outcome.status is ReadingFollowUpStatus.SESSION_CHANGED:
+            await message.answer(CHANGED, reply_markup=_retry_keyboard(reading_id, story_id))
+            return
         if outcome.status is ReadingFollowUpStatus.SUPERSEDED:
             # A newer attempt owns the screen and the answer.
             return
@@ -335,6 +398,62 @@ class ReadingFollowUpHandlers:
             outcome.status.value,
             outcome.failure_code,
         )
+
+
+async def show_followup_question(
+    message: Message,
+    state: FSMContext,
+    reading_id: UUID,
+    current: ReadingFollowUpResultView,
+    *,
+    story_id: UUID | None = None,
+    story_context: str = "",
+    include: bool = False,
+) -> None:
+    """Scope the choice to one question and to the answer the user saw."""
+    view = current.view
+    data: dict[str, str | bool] = {"reading_id": str(reading_id)}
+    if story_id is not None:
+        data[STORY_CONTINUATION_ID_KEY] = str(story_id)
+    keyboard = _cancel_keyboard(story_id)
+    text = PROMPT.format(remaining=current.remaining_questions)
+    if story_context:
+        text = f"{story_context}\n\n{text}"
+    if current.status is ReadingFollowUpStatus.COMPLETED and view is not None:
+        data["expected_completed_at"] = view.completed_at.isoformat()
+        if not view.safety_high_risk:
+            # A previous prompt for this same answer must not change the new choice.
+            token = CONTEXT_PREFIX + uuid4().hex
+            data["context_action"] = token
+            data["include_session_context"] = include
+            label = "Только по разбору" if include else "Учесть диалог"
+            text += "\n\n" + (WITH_DIALOGUE if include else WITHOUT_DIALOGUE)
+            keyboard = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [InlineKeyboardButton(text=label, callback_data=token)],
+                    *keyboard.inline_keyboard,
+                ]
+            )
+        keyboard = _with_replay(current, keyboard, story_id)
+    await state.set_data(data)
+    await state.set_state(ReadingFollowUpStates.waiting_for_question)
+    await show_screen(
+        message,
+        Scene.FOLLOW_UP_QUESTION,
+        text,
+        reply_markup=keyboard,
+        state=state,
+    )
+
+
+def _expected_time(data: dict[str, object]) -> datetime | None:
+    value = data.get("expected_completed_at")
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
 
 
 async def _send(
