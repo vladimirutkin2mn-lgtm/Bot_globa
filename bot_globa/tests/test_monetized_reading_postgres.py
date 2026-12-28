@@ -1,6 +1,7 @@
 """PostgreSQL financial invariants for paid oracle reading access."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from typing import cast
 
 import pytest
@@ -8,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.models import CreditTransaction, User
-from app.db.reading_models import Persona, Reading
+from app.db.reading_models import Persona, Reading, ReadingPrivateContent
 from app.domain.reading import ReadingDraftRequest, ReadingSymbolInput, SymbolOrientation
 from app.domain.reading_result import (
     ReadingResult,
@@ -19,7 +20,10 @@ from app.domain.reading_result import (
 )
 from app.services.credits_service import CreditsService
 from app.services.monetized_reading import MonetizedReadingService, MonetizedReadingStatus
+from app.services.reading_history import ReadingHistoryService
 from app.services.reading_service import ReadingService
+from app.services.reading_story import ReadingStoryService
+from app.services.retention import cleanup_expired_source
 from app.services.sensitive_content import AESGCMSensitiveContentCipher
 
 pytestmark = pytest.mark.postgres
@@ -220,3 +224,39 @@ async def test_technical_failure_refunds_reading_spend_exactly_once(
             .where(CreditTransaction.reverses_transaction_id == spend.id)
         )
         assert refunds == 1
+
+
+@pytest.mark.parametrize("paid_before_expiry", [True, False])
+async def test_reading_source_expiry_preserves_unlock_and_story(
+    payment_db: async_sessionmaker[AsyncSession], paid_before_expiry: bool
+) -> None:
+    user, readings, reading = await _ready_reading(payment_db, telegram_user_id=895091)
+    credits = CreditsService(payment_db)
+    await credits.grant(user.id, PRICE * 2, "reading-retention-grant")
+    monetized = MonetizedReadingService(payment_db, credits, readings, PRICE)
+    stories = ReadingStoryService(payment_db, AESGCMSensitiveContentCipher("story-retention-test"))
+    story = await stories.create(user.id, "Решение")
+    await stories.link_reading(user.id, story.id, reading.id)
+    if paid_before_expiry:
+        assert (await monetized.unlock_full(reading.id, user.id)).newly_unlocked
+    async with payment_db() as session:
+        private = await session.get(ReadingPrivateContent, reading.id)
+        assert private is not None and private.result_ciphertext is not None
+        original = private.result_ciphertext
+        cutoff = datetime.now(UTC) + timedelta(days=31)
+        assert (await cleanup_expired_source(session, now=cutoff)).cleared == 1
+
+    assert await readings.load_source(reading.id, user.id) is None
+    assert (await stories.get(user.id, story.id)).reading_ids == (reading.id,)
+    opened = await monetized.unlock_full(reading.id, user.id)
+    assert opened.newly_unlocked is not paid_before_expiry
+    assert opened.status is MonetizedReadingStatus.FULL_COMPLETED
+    assert opened.result == _result()
+    assert await ReadingHistoryService(payment_db).owns_full(user.id, reading.id)
+    assert await credits.balance(user.id) == PRICE
+    async with payment_db() as session:
+        private = await session.get(ReadingPrivateContent, reading.id)
+        assert private is not None and private.result_ciphertext == original
+        assert private.result_format_version == 1 and private.content_deleted_at is None
+    await readings.delete_owned(reading.id, user.id)
+    assert await readings.load_result(reading.id, user.id) is None
