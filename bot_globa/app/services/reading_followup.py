@@ -22,6 +22,7 @@ from app.db.reading_followups import ReadingFollowUp
 from app.db.reading_models import Reading, ReadingPrivateContent
 from app.domain.reading import ReadingAccess, ReadingStatus
 from app.domain.reading_followup import (
+    SESSION_WINDOW,
     ReadingFollowUpAnswer,
     ReadingFollowUpQuestionInput,
     ReadingFollowUpResult,
@@ -56,7 +57,6 @@ from app.services.stored_reading_result import owned_reading_query, validate_sto
 logger = logging.getLogger(__name__)
 
 MAX_SESSION_FOLLOW_UPS = 3
-SESSION_WINDOW = timedelta(hours=24)
 
 
 class ReadingFollowUpStatus(StrEnum):

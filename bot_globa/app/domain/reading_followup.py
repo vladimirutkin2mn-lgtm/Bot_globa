@@ -10,6 +10,7 @@ allowed references are derived from the actual result rather than from a fixed l
 """
 
 import re
+from datetime import timedelta
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -18,6 +19,7 @@ from app.domain.horoscope import AstrologyReadingResult
 from app.domain.reading_result import ReadingResult, ReadingSafetyAssessment
 
 ReadingFollowUpResult = ReadingResult | AstrologyReadingResult
+SESSION_WINDOW = timedelta(hours=24)
 
 _REFERENCE_PATTERN = (
     r"(title|opening|overview|practical_step|uncertainty_note|safety|"

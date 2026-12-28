@@ -14,7 +14,8 @@ identity-free internal UUID.
 `RAW_CONTENT_RETENTION_DAYS` sets a deadline at draft creation. Once it passes,
 generation retries and memory extraction cannot read the original question or context, even
 if maintenance is late. The maintenance worker and `app.cli.retention_cleanup` share one
-bounded batch across legacy analyses first and then readings. They clear expired reading
+bounded batch across legacy analyses, reading sources and follow-up sessions, in that
+order. They clear expired reading
 questions, contexts, their format versions and the deadline. A row with no deadline is
 skipped. The full deletion marker stays reserved for explicit deletion.
 
@@ -29,11 +30,32 @@ previously overdue sources. A code rollback cannot recover them. Rehearse
 code. The counts cover one combined batch. Verify that the overdue
 count falls and that a synthetic paid result still opens without another debit.
 
-## Birth-place lookup leaves the service perimeter
+## Paid follow-up expiry
 
-The astrologer is the only flow that sends user-supplied text to a third party. Everything
-else — questions, context, readings, memory, birth fields — stays inside the service and is
-encrypted at rest.
+The bot stops accepting questions and replaying answers 24 hours after full access
+opens. `readings.updated_at` records this transition. Reopening, linking a story and
+asking questions leave this timestamp unchanged. Keep future edits to the reading
+from extending this window. The source retention setting does not govern follow-ups.
+
+The first available maintenance batch after expiry clears both encrypted fields in
+`reading_followups`, including any saved dialogue. It invalidates unfinished claims,
+keeps the completed question count and preserves the paid reading and ledger.
+The empty row uses the existing `available` state. The expired reading still blocks
+new questions. Explicit reading or account deletion removes the row immediately.
+
+By default the worker runs every 300 seconds with a shared budget of 100 rows.
+Locks, a backlog or downtime can delay physical cleanup. The CLI dry run includes
+past-due follow-ups in the same counts. The first sweep also covers old sessions.
+Rolling back code cannot recover cleared text. Messages already sent to Telegram
+are outside this cleanup.
+
+## Processing outside the service
+
+The configured language model receives the prompt for each generation. For follow-ups
+this includes the question and validated reading. With an external provider, that text
+leaves the service. Encryption at rest and local expiry apply to our database.
+
+### Birth-place lookup
 
 What leaves, and only when `GEOCODING_PROVIDER=opencage`:
 
