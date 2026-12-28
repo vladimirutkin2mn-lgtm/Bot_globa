@@ -26,6 +26,10 @@ pytest \
   tests/test_telegram_stars_postgres.py::test_concurrent_pre_checkout_authorizes_one_charge_per_order \
   tests/test_telegram_stars_postgres.py::test_mismatched_successful_payment_enters_durable_manual_review \
   tests/test_reading_followup_postgres.py::test_concurrent_requests_make_one_llm_call_and_consume_once \
+  tests/test_reading_followup_postgres.py::test_abandoned_followup_retries_the_same_slot_once \
+  tests/test_reading_followup_postgres.py::test_late_answer_cannot_consume_or_replay_a_recovered_slot \
+  tests/test_reading_followup_postgres.py::test_expired_lease_cannot_extend_the_paid_day \
+  tests/test_reading_followup_postgres.py::test_session_expiring_during_generation_discards_the_unfinished_question \
   tests/test_reading_followup_postgres.py::test_technical_failure_releases_entitlement_for_retry \
   tests/test_reading_followup_postgres.py::test_soft_delete_purges_encrypted_followup_history \
   tests/test_reading_followup_postgres.py::test_an_answer_citing_a_section_the_reading_lacks_is_refused \

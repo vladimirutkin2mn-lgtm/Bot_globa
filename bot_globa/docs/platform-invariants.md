@@ -24,9 +24,10 @@ This document defines the production-sensitive behavior inherited from the Heart
 
 ## 3. Included follow-up
 
-- One eligible paid artifact has one follow-up entitlement.
-- Concurrent submissions consume the entitlement once and make at most one LLM call.
-- Replays return the original completed follow-up rather than accepting a different second question.
+- A legacy `Analysis` includes one follow-up. A paid `Reading` includes up to three questions within 24 hours of unlocking.
+- Concurrent submissions for the same slot start one generation. A live reservation blocks competing requests.
+- When a worker stops, its expired reservation frees exactly one slot within the original session. A late result cannot consume that slot or replay the replacement answer.
+- Once the limit is reached, retries return the last completed answer without a new generation.
 - A technical generation failure releases the entitlement for a safe retry.
 - Preview-only, deleted or unauthorized artifacts cannot use the follow-up.
 

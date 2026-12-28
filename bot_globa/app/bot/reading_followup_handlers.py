@@ -211,6 +211,9 @@ class ReadingFollowUpHandlers:
         await show_screen(message, Scene.FOLLOW_UP_GENERATING, WORKING, state=state)
         await show_thinking(message)
         outcome = await reading_followups.ask(reading_id, user.id, question)
+        if outcome.status is ReadingFollowUpStatus.SUPERSEDED:
+            # A newer attempt owns the screen and the answer.
+            return
         if outcome.status is ReadingFollowUpStatus.COMPLETED:
             await _send(
                 message,

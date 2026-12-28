@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 from collections.abc import AsyncIterator, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -73,6 +73,18 @@ class SequenceLLM:
         if isinstance(output, Exception):
             raise output
         return LLMCompletion(output, "fake", "fake-model", f"request-{self.calls}", 1, 2, 3)
+
+
+class PausedLLM(SequenceLLM):
+    def __init__(self, output: str | Exception) -> None:
+        super().__init__(output)
+        self.started = asyncio.Event()
+        self.resume = asyncio.Event()
+
+    async def generate_structured(self, request: LLMRequest) -> LLMCompletion:
+        self.started.set()
+        await self.resume.wait()
+        return await super().generate_structured(request)
 
 
 @pytest.fixture
@@ -212,6 +224,136 @@ async def test_concurrent_requests_make_one_llm_call_and_consume_once(
     assert row is not None
     assert row.status == "completed"
     assert row.claim_id is None
+
+
+async def _expire_lease(sessions: async_sessionmaker[AsyncSession], reading_id: UUID) -> None:
+    async with sessions.begin() as session:
+        row = await session.scalar(
+            select(ReadingFollowUp).where(ReadingFollowUp.reading_id == reading_id)
+        )
+        assert row is not None and row.status == "reserved"
+        row.lease_until = datetime.now(UTC) - timedelta(seconds=1)
+
+
+@pytest.mark.parametrize("answered", [0, 1, 2])
+async def test_abandoned_followup_retries_the_same_slot_once(
+    followup_db: async_sessionmaker[AsyncSession], answered: int
+) -> None:
+    user_id, reading_id = await paid_reading(followup_db)
+    followups = service(followup_db, SequenceLLM(*([answer_payload()] * answered)))
+    for _ in range(answered):
+        result = await followups.ask(reading_id, user_id, "Что здесь главное?")
+        assert result.status is ReadingFollowUpStatus.COMPLETED
+
+    # A worker dies immediately after committing the reservation. No failure handler runs.
+    interrupted = await followups._reserve(reading_id, user_id, "Какие есть варианты?")
+    assert interrupted.claim_id is not None
+    await _expire_lease(followup_db, reading_id)
+    llm = PausedLLM(answer_payload())
+    restarted = service(followup_db, llm)
+    stranger = await restarted.ask(reading_id, uuid4(), "Что можно изменить?")
+    assert stranger.status is ReadingFollowUpStatus.NOT_ELIGIBLE
+    for _ in range(2):
+        available = await restarted.inspect(reading_id, user_id)
+        assert available.status is ReadingFollowUpStatus.READY
+        assert available.remaining_questions == 3 - answered
+
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        retry = tasks.create_task(restarted.ask(reading_id, user_id, "Какие есть варианты?"))
+        await llm.started.wait()
+        competing = await restarted.ask(reading_id, user_id, "Что можно изменить?")
+        assert competing.status is ReadingFollowUpStatus.PROCESSING
+        llm.resume.set()
+    result = retry.result()
+    assert result.status is ReadingFollowUpStatus.COMPLETED
+    assert result.remaining_questions == 2 - answered
+    assert result.view is not None and result.view.question == "Какие есть варианты?"
+    if answered == 2:
+        replay = await restarted.ask(reading_id, user_id, "А четвёртый вопрос?")
+        assert replay.idempotent and replay.view == result.view
+    assert llm.calls == 1
+    async with followup_db() as session:
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(CreditTransaction)
+                .where(CreditTransaction.reading_id == reading_id)
+            )
+            == 1
+        )
+
+
+@pytest.mark.parametrize(("reclaimed", "failed"), [(False, False), (True, False), (True, True)])
+async def test_late_answer_cannot_consume_or_replay_a_recovered_slot(
+    followup_db: async_sessionmaker[AsyncSession], reclaimed: bool, failed: bool
+) -> None:
+    user_id, reading_id = await paid_reading(followup_db)
+    delayed = PausedLLM(LLMTimeoutError("late") if failed else answer_payload())
+    original = service(followup_db, delayed)
+    restarted = service(followup_db, SequenceLLM(answer_payload()))
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        late = tasks.create_task(original.ask(reading_id, user_id, "Старый вопрос?"))
+        await delayed.started.wait()
+        await _expire_lease(followup_db, reading_id)
+        if reclaimed:
+            replacement = await restarted.ask(reading_id, user_id, "Новый вопрос?")
+            assert replacement.status is ReadingFollowUpStatus.COMPLETED
+        delayed.resume.set()
+    assert late.result().view is None
+    current = await restarted.inspect(reading_id, user_id)
+    if reclaimed:
+        assert late.result().status is ReadingFollowUpStatus.SUPERSEDED
+        assert current.view is not None and current.view.question == "Новый вопрос?"
+        assert current.remaining_questions == 2
+    else:
+        assert late.result().status is ReadingFollowUpStatus.FAILED_RELEASED
+        assert current.status is ReadingFollowUpStatus.READY
+        assert current.remaining_questions == 3
+
+
+async def test_expired_lease_cannot_extend_the_paid_day(
+    followup_db: async_sessionmaker[AsyncSession],
+) -> None:
+    user_id, reading_id = await paid_reading(followup_db)
+    llm = SequenceLLM(answer_payload())
+    followups = service(followup_db, llm)
+    await followups._reserve(reading_id, user_id, "Как действовать?")
+    await _expire_lease(followup_db, reading_id)
+    async with followup_db.begin() as session:
+        reading = await session.get(Reading, reading_id)
+        assert reading is not None
+        reading.updated_at = datetime.now(UTC) - timedelta(hours=24)
+    assert (await followups.inspect(reading_id, user_id)).status is ReadingFollowUpStatus.EXPIRED
+    result = await followups.ask(reading_id, user_id, "Как действовать?")
+    assert result.status is ReadingFollowUpStatus.EXPIRED
+    assert llm.calls == 0
+
+
+async def test_session_expiring_during_generation_discards_the_unfinished_question(
+    followup_db: async_sessionmaker[AsyncSession],
+) -> None:
+    user_id, reading_id = await paid_reading(followup_db)
+    llm = PausedLLM(answer_payload())
+    followups = service(followup_db, llm)
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        pending = tasks.create_task(followups.ask(reading_id, user_id, "Что важно учесть?"))
+        await llm.started.wait()
+        async with followup_db.begin() as session:
+            reading = await session.get(Reading, reading_id)
+            assert reading is not None
+            reading.updated_at = datetime.now(UTC) - timedelta(hours=24)
+        llm.resume.set()
+    assert pending.result().status is ReadingFollowUpStatus.EXPIRED
+    assert pending.result().view is None
+    async with followup_db() as session:
+        row = await session.scalar(
+            select(ReadingFollowUp).where(ReadingFollowUp.reading_id == reading_id)
+        )
+        assert row is not None and row.status == "available"
+        assert row.claim_id is None and row.lease_until is None
+        assert row.question_ciphertext is None and row.answer_ciphertext is None
+        assert row.reservation_count == 0
+    assert (await followups.inspect(reading_id, user_id)).status is ReadingFollowUpStatus.EXPIRED
 
 
 async def test_technical_failure_releases_entitlement_for_retry(
