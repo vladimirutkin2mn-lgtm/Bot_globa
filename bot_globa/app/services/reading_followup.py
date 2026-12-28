@@ -33,11 +33,12 @@ from app.domain.reading_followup import (
     validate_reading_followup_semantics,
 )
 from app.prompts.reading_followup import (
+    KNOWN_READING_FOLLOWUP_PROMPT_VERSIONS,
     ReadingFollowUpPromptNotFoundError,
     ReadingFollowUpPromptSet,
     load_reading_followup_prompts,
 )
-from app.providers.analytics import AnalyticsClient
+from app.providers.analytics import AnalyticsClient, OracleProductEvent
 from app.providers.llm.base import (
     LLMAuthenticationError,
     LLMClient,
@@ -49,6 +50,7 @@ from app.providers.llm.base import (
     LLMTransientError,
     LLMUnexpectedError,
 )
+from app.services.oracle_product_analytics import OracleProductAnalytics
 from app.services.reading_session_context import ReadingSessionContext, SessionTurn
 from app.services.sensitive_content import (
     ContentPurpose,
@@ -143,7 +145,7 @@ class ReadingFollowUpService:
         self._cipher = cipher
         self._context = ReadingSessionContext(cipher)
         self._llm = llm
-        self._analytics = analytics
+        self._analytics = OracleProductAnalytics(analytics)
         self._provider = provider
         self._model = model
         self._prompt_version = prompt_version
@@ -303,8 +305,12 @@ class ReadingFollowUpService:
                         reading_id, claim_id, "claim_expired", attempts, completions
                     ):
                         return ReadingFollowUpResultView(ReadingFollowUpStatus.SUPERSEDED)
-                    return ReadingFollowUpResultView(
-                        ReadingFollowUpStatus.FAILED_RELEASED, failure_code="claim_expired"
+                    return await self._track_outcome(
+                        user_id,
+                        reading_id,
+                        ReadingFollowUpResultView(
+                            ReadingFollowUpStatus.FAILED_RELEASED, failure_code="claim_expired"
+                        ),
                     )
                 completion = await self._llm.generate_structured(
                     LLMRequest(
@@ -336,20 +342,7 @@ class ReadingFollowUpService:
                 metadata,
                 keep_context=include_session_context,
             )
-            if completed.status is not ReadingFollowUpStatus.COMPLETED:
-                return completed
-            await self._track(
-                user_id,
-                "reading_followup_completed",
-                {
-                    "reading_id": str(reading_id),
-                    "prompt_version": self._prompt_version,
-                    "attempt_count": str(attempts),
-                    "repair_used": str(attempts > 1).lower(),
-                    "remaining_questions": str(completed.remaining_questions),
-                },
-            )
-            return completed
+            return await self._track_outcome(user_id, reading_id, completed)
         except ReadingFollowUpPromptNotFoundError:
             code = "prompt_not_found"
         except (ValidationError, ValueError, ReadingFollowUpSemanticError):
@@ -370,20 +363,15 @@ class ReadingFollowUpService:
             code = "unexpected_pipeline_error"
         if not await self._release(reading_id, claim_id, code, attempts, completions):
             return ReadingFollowUpResultView(ReadingFollowUpStatus.SUPERSEDED)
-        await self._track(
-            user_id,
-            "reading_followup_failed_released",
-            {"reading_id": str(reading_id), "failure_code": code},
-        )
         logger.warning(
-            "reading_followup_failed reading_id=%s prompt_version=%s failure_code=%s",
+            "reading_followup_failed reading_id=%s failure_code=%s",
             reading_id,
-            self._prompt_version,
             code,
         )
-        return ReadingFollowUpResultView(
-            ReadingFollowUpStatus.FAILED_RELEASED,
-            failure_code=code,
+        return await self._track_outcome(
+            user_id,
+            reading_id,
+            ReadingFollowUpResultView(ReadingFollowUpStatus.FAILED_RELEASED, failure_code=code),
         )
 
     async def _reserve(
@@ -693,8 +681,28 @@ class ReadingFollowUpService:
         row.output_tokens = metadata.output_tokens
         row.latency_ms = metadata.latency_ms
 
-    async def _track(self, user_id: UUID, event: str, properties: dict[str, str]) -> None:
+    async def _track_outcome(
+        self, user_id: UUID, reading_id: UUID, result: ReadingFollowUpResultView
+    ) -> ReadingFollowUpResultView:
+        """Record only committed transitions. Telemetry cannot undo a saved answer or retry."""
+        if result.status is ReadingFollowUpStatus.COMPLETED and not result.idempotent:
+            event = OracleProductEvent.READING_FOLLOWUP_COMPLETED
+        elif result.status is ReadingFollowUpStatus.FAILED_RELEASED:
+            event = OracleProductEvent.READING_FOLLOWUP_FAILED
+        else:
+            return result
+        if self._prompt_version not in KNOWN_READING_FOLLOWUP_PROMPT_VERSIONS:
+            return result
         try:
-            await self._analytics.track(str(user_id), event, properties)
+            await self._analytics.track(
+                user_id,
+                event,
+                {
+                    "reading_id": reading_id,
+                    "followup_version": self._prompt_version,
+                    "failure_code": result.failure_code,
+                },
+            )
         except Exception:
-            logger.warning("reading_followup_analytics_failed event=%s", event)
+            logger.warning("reading_followup_analytics_failed event=%s", event.value)
+        return result

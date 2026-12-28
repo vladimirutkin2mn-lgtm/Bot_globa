@@ -83,6 +83,20 @@ Billing outbox rows for checkout, purchase and payment failure are projected int
 PostgreSQL trigger in the same transaction. A rolled-back billing transaction therefore cannot
 leave a committed analytics event. The trigger selects a fixed safe subset of payload fields.
 
+## Numa reading follow-ups
+
+With PostgreSQL analytics enabled, `reading_followup_completed` records a saved answer and
+`reading_followup_failed` records a technical failure that returned the question to the user.
+Each outcome counts at most once per reading, so a successful retry can put the same reading
+in both cohorts. Reopening an answer and stale requests produce no new transitions.
+The events cannot establish question volume, Telegram delivery, payment or a user's choice
+to include dialogue. They are best effort and earlier missing events are not backfilled.
+
+The existing reading-scoped contract contains the internal reading UUID, taxonomy version,
+known prompt version and, on failure, a fixed code. Keep questions, answers, provider errors
+and context choices out of the payload. Analytics failures must leave the saved answer and
+the remaining allowance intact.
+
 ## Forbidden analytics and error-reporting data
 
 Never add any of the following to analytics properties, correlation IDs, admin responses or error
