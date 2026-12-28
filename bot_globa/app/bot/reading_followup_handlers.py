@@ -6,14 +6,19 @@ asked, answered or fenced.
 """
 
 import logging
+from base64 import urlsafe_b64decode, urlsafe_b64encode
+from binascii import Error as Base64Error
 from uuid import UUID
 
 from aiogram import F, Router
+from aiogram.enums import ChatType
+from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.bot.keyboards import main_menu_keyboard
 from app.bot.persona_flow import FOLLOWUP_NAMESPACE, MENU_BUTTON, NOT_ONBOARDED
+from app.bot.reading_renderer import chunk_sections
 from app.bot.reading_story_context import STORY_CONTINUATION_ID_KEY, continuation_story_id
 from app.bot.safety_intake import SafetyIntake, state_name
 from app.bot.scene_media import Scene
@@ -26,11 +31,18 @@ from app.services.reading_followup import (
     ReadingFollowUpResultView,
     ReadingFollowUpService,
     ReadingFollowUpStatus,
+    ReadingFollowUpView,
 )
 
 logger = logging.getLogger(__name__)
 
 QUESTION_LIMIT = 1000
+REPLAY_PREFIX = f"{FOLLOWUP_NAMESPACE}:show:"
+REPLAY_UNAVAILABLE = "Этот ответ уже недоступен. Откройте полный разбор заново."
+DELIVERY_FAILED = (
+    "Ответ сохранён, но его не удалось отправить целиком. "
+    "Можно открыть его снова без списания и расхода вопроса."
+)
 
 PROMPT = (
     "Задайте уточняющий вопрос по этому разбору. Сеанс действует 24 часа после полного "
@@ -77,6 +89,10 @@ def create_reading_followup_router() -> Router:
         F.data.startswith(f"{FOLLOWUP_NAMESPACE}:ask:"),
     )
     router.callback_query.register(
+        handlers.replay,
+        F.data.startswith(REPLAY_PREFIX),
+    )
+    router.callback_query.register(
         handlers.cancel,
         F.data == f"{FOLLOWUP_NAMESPACE}:cancel",
     )
@@ -94,10 +110,14 @@ class ReadingFollowUpHandlers:
         reading_followups: ReadingFollowUpService,
     ) -> None:
         await callback.answer()
-        if not isinstance(callback.message, Message):
+        if (
+            not isinstance(callback.message, Message)
+            or callback.message.chat.type != ChatType.PRIVATE
+            or callback.message.chat.id != callback.from_user.id
+        ):
             return
         user = await onboarding.current_user(callback.from_user.id)
-        if user is None:
+        if user is None or user.privacy_status != "active":
             await state.clear()
             await callback.message.answer(NOT_ONBOARDED)
             return
@@ -106,6 +126,11 @@ class ReadingFollowUpHandlers:
             await callback.message.answer(UNAVAILABLE, reply_markup=main_menu_keyboard())
             return
         current = await reading_followups.inspect(reading_id, user.id)
+        if current.status is ReadingFollowUpStatus.NOT_ELIGIBLE:
+            await callback.message.answer(NOT_ELIGIBLE, reply_markup=main_menu_keyboard())
+            return
+        # Never leave a different reading waiting for input behind the new screen.
+        await state.clear()
         if current.status is ReadingFollowUpStatus.EXPIRED:
             await show_screen(
                 callback.message,
@@ -120,16 +145,7 @@ class ReadingFollowUpHandlers:
                 callback.message,
                 Scene.FOLLOW_UP_ALREADY_USED,
                 SESSION_EXHAUSTED,
-                reply_markup=main_menu_keyboard(),
-                state=state,
-            )
-            return
-        if current.status is ReadingFollowUpStatus.NOT_ELIGIBLE:
-            await show_screen(
-                callback.message,
-                Scene.FOLLOW_UP_ALREADY_USED,
-                NOT_ELIGIBLE,
-                reply_markup=main_menu_keyboard(),
+                reply_markup=_with_replay(current, main_menu_keyboard()),
                 state=state,
             )
             return
@@ -160,9 +176,51 @@ class ReadingFollowUpHandlers:
             callback.message,
             Scene.FOLLOW_UP_QUESTION,
             PROMPT.format(remaining=current.remaining_questions),
-            reply_markup=_cancel_keyboard(),
+            reply_markup=_with_replay(current, _cancel_keyboard()),
             state=state,
         )
+
+    async def replay(
+        self,
+        callback: CallbackQuery,
+        state: FSMContext,
+        onboarding: OnboardingService,
+        reading_followups: ReadingFollowUpService,
+    ) -> None:
+        await callback.answer()
+        message = callback.message
+        if (
+            not isinstance(message, Message)
+            or message.chat.type != ChatType.PRIVATE
+            or message.chat.id != callback.from_user.id
+        ):
+            return
+        target = _replay_target(callback.data)
+        user = await onboarding.current_user(callback.from_user.id)
+        if target is None or user is None or user.privacy_status != "active":
+            await message.answer(REPLAY_UNAVAILABLE)
+            return
+        reading_id, story_id = target
+        # The session stores only the latest answer. Never substitute it for an older one.
+        current = await reading_followups.inspect(reading_id, user.id)
+        if (
+            current.status is not ReadingFollowUpStatus.COMPLETED
+            or current.view is None
+            or _replay_callback(current.view, story_id) != callback.data
+        ):
+            await message.answer(REPLAY_UNAVAILABLE)
+            return
+        active_state = await state.get_state()
+        if active_state is not None:
+            data = await state.get_data()
+            if (
+                active_state != ReadingFollowUpStates.waiting_for_question.state
+                or _stored_reading_id(data.get("reading_id")) != reading_id
+            ):
+                await message.answer("Сначала завершите текущий шаг или отмените его.")
+                return
+            await state.clear()
+        await _send(message, state, current, subscriptions_enabled=False, story_id=story_id)
 
     async def cancel(self, callback: CallbackQuery, state: FSMContext) -> None:
         await callback.answer()
@@ -302,18 +360,63 @@ async def _send(
         sections.append("Сеанс завершён: все 3 уточняющих вопроса использованы.")
     if subscriptions_enabled:
         sections.append(SUBSCRIPTION_PROMO_TEXT)
-    await send_artifact(
-        message,
-        Scene.FOLLOW_UP_RESULT,
-        "\n\n".join(sections),
-        reply_markup=_followup_result_keyboard(
-            view.reading_id,
-            outcome.remaining_questions,
-            subscriptions_enabled=subscriptions_enabled,
-            story_id=story_id,
-        ),
-        state=state,
+    chunks = chunk_sections(tuple(sections))
+    keyboard = _followup_result_keyboard(
+        view.reading_id,
+        outcome.remaining_questions,
+        subscriptions_enabled=subscriptions_enabled,
+        story_id=story_id,
     )
+    try:
+        for index, chunk in enumerate(chunks):
+            markup = keyboard if index == len(chunks) - 1 else None
+            if index == 0:
+                await send_artifact(
+                    message, Scene.FOLLOW_UP_RESULT, chunk, reply_markup=markup, state=state
+                )
+            else:
+                await message.answer(chunk, reply_markup=markup)
+    except TelegramAPIError:
+        logger.warning("reading_followup_delivery_failed")
+        await show_screen(
+            message,
+            Scene.FOLLOW_UP_FAILED,
+            DELIVERY_FAILED,
+            reply_markup=_with_replay(outcome, _return_keyboard(story_id), story_id),
+            state=state,
+        )
+
+
+def _replay_callback(view: ReadingFollowUpView, story_id: UUID | None) -> str:
+    # 16-byte reading ID, optional 16-byte navigation target and 8-byte version.
+    # With the prefix this takes at most 63 of Telegram's 64 callback bytes.
+    version = round(view.completed_at.timestamp() * 1_000_000)
+    payload = view.reading_id.bytes + (story_id.bytes if story_id else b"") + version.to_bytes(8)
+    return REPLAY_PREFIX + urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+
+def _replay_target(data: str | None) -> tuple[UUID, UUID | None] | None:
+    if not data or not data.startswith(REPLAY_PREFIX):
+        return None
+    try:
+        payload = urlsafe_b64decode(data.removeprefix(REPLAY_PREFIX) + "==")
+    except (Base64Error, ValueError):
+        return None
+    if len(payload) not in (24, 40):
+        return None
+    story_id = UUID(bytes=payload[16:32]) if len(payload) == 40 else None
+    return UUID(bytes=payload[:16]), story_id
+
+
+def _with_replay(
+    outcome: ReadingFollowUpResultView, keyboard: InlineKeyboardMarkup, story_id: UUID | None = None
+) -> InlineKeyboardMarkup:
+    if outcome.status is not ReadingFollowUpStatus.COMPLETED or outcome.view is None:
+        return keyboard
+    button = InlineKeyboardButton(
+        text="Показать последний ответ", callback_data=_replay_callback(outcome.view, story_id)
+    )
+    return InlineKeyboardMarkup(inline_keyboard=[[button], *keyboard.inline_keyboard])
 
 
 def _handoff_keyboard() -> InlineKeyboardMarkup:
