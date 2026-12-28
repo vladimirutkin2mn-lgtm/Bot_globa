@@ -4,7 +4,8 @@ Persona-neutral behavior, persona-specific wording. Nothing here reads the priva
 text — only the already validated result and copy configured for the selected persona.
 """
 
-from collections.abc import Sequence
+import re
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 from app.bot.conversion_hooks import (
@@ -236,39 +237,78 @@ def render_reveal(
     )
 
 
-def chunk_text(text: str) -> tuple[str, ...]:
-    sections: list[str] = []
-    for paragraph in text.split("\n\n"):
-        if len(paragraph) <= TARGET_CHUNK:
-            sections.append(paragraph)
-            continue
-        current = ""
-        for line in paragraph.split("\n"):
-            candidate = line if not current else f"{current}\n{line}"
-            if len(candidate) <= TARGET_CHUNK:
-                current = candidate
+# Only the renderer emits tags. Model and user text has already passed through quote().
+# Keep escaped characters, flags and common emoji sequences intact at hard breaks.
+_TOKEN = re.compile(
+    r"</?[a-z-]+>|&(?:[a-z]+|#[0-9]+|#x[\da-fA-F]+);|\n\n|[\U0001f1e6-\U0001f1ff]{2}"
+    r"|.(?:[\u0300-\u036f\ufe0e\ufe0f\u20e3\U0001f3fb-\U0001f3ff]|\u200d[^<&]){0,32}",
+    re.DOTALL,
+)
+
+
+def _units(text: str) -> int:
+    # Include raw markup in the budget so the plain-text fallback also fits.
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _split_long_section(text: str) -> Iterator[str]:
+    """Prefer paragraphs, lines and words, then split even an unbroken line losslessly."""
+    start = 0
+    tags: tuple[str, ...] = ()
+    while start < len(text):
+        prefix = "".join(tags)
+        # Reserve the matching closing tag as soon as a tag opens.
+        size = 2 * len(prefix) + len(tags)
+        end, reopen = start, tags
+        priority = -1
+        for match in _TOKEN.finditer(text, start):
+            token = match[0]
+            if token.startswith("</"):
+                tags = tags[:-1]
+            elif token.startswith("<"):
+                tags = (*tags, token)
+                size += 2 * len(token) + 1
                 continue
-            if current:
-                sections.append(current)
-            current = line[:TARGET_CHUNK]
-        if current:
-            sections.append(current)
-    return chunk_sections(tuple(section for section in sections if section))
+            else:
+                size += _units(token)
+            if size > TARGET_CHUNK:
+                break
+
+            # A heading alone is a poor break when the next line spans a whole message.
+            rank = 0
+            if size >= TARGET_CHUNK // 2 and token.isspace():
+                rank = 1 + token.count("\n")
+            if rank >= priority or match.end() == len(text):
+                end, reopen, priority = match.end(), tags, rank
+
+        if end == start:
+            raise ValueError("reading markup exceeds the Telegram limit")
+        suffix = "".join(f"</{tag[1:]}" for tag in reversed(reopen))
+        if text[start:end].strip():
+            yield prefix + text[start:end] + suffix
+        start, tags = end, reopen
+
+
+def chunk_text(text: str) -> tuple[str, ...]:
+    return chunk_sections((text,))
 
 
 def chunk_sections(sections: tuple[str, ...]) -> tuple[str, ...]:
+    """Pack complete HTML sections, splitting oversized ones for fresh and saved results."""
     chunks: list[str] = []
     current = ""
     for section in sections:
-        if len(section) > TELEGRAM_LIMIT:
-            raise ValueError("reading section exceeds the Telegram limit")
-        candidate = section if not current else f"{current}\n\n{section}"
-        if len(candidate) <= TARGET_CHUNK:
-            current = candidate
+        if not section.strip():
             continue
-        if current:
+        candidate = section if not current else f"{current}\n\n{section}"
+        if _units(candidate) <= TARGET_CHUNK:
+            current = candidate
+        elif _units(section) <= TARGET_CHUNK:
             chunks.append(current)
-        current = section
+            current = section
+        else:
+            chunks.extend(_split_long_section(candidate))
+            current = chunks.pop()
     if current:
         chunks.append(current)
     if not chunks:
