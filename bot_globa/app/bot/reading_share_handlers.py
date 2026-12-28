@@ -1,6 +1,6 @@
 """Privacy-safe sharing for a paid personal reading.
 
-Only the dedicated anonymous `share_card` from a validated reading can leave the private
+Only the dedicated `share_card` from a validated reading can leave the private
 reading flow. Public URLs contain an aggregate acquisition marker only; reading ids stay
 inside owner-gated Telegram callbacks and never enter product analytics metadata.
 """
@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 from uuid import UUID
 
 from aiogram import Bot, F, Router
+from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
@@ -24,8 +25,10 @@ from app.bot.screen import show_screen
 from app.domain.horoscope import AstrologyReadingResult
 from app.domain.reading_result import ReadingResult, ShareCardPayload
 from app.providers.analytics import OracleProductEvent
+from app.services.horoscope_storage import InvalidStoredHoroscopeError, deserialize_horoscope
 from app.services.onboarding import OnboardingService, TelegramIdentity
 from app.services.oracle_product_analytics import OracleProductAnalytics
+from app.services.oracle_safety_boundary import OracleShareSanitizer
 from app.services.reading_history import ReadingHistoryService
 from app.services.reading_service import ReadingService
 
@@ -42,7 +45,7 @@ SHARE_CONFIRM_PREFIX = f"{SHARE_NAMESPACE}:confirm:"
 MAX_PUBLIC_SHARE_LENGTH = 470
 
 SHARE_PROMPT = (
-    "✨ Похоже, этот разбор попал в точку. Можно отправить другу один анонимный инсайт — "
+    "✨ Похоже, этот разбор попал в точку. Можно показать другу один инсайт — "
     "без вашего вопроса и полного разбора."
 )
 SHARE_LANDING = (
@@ -52,12 +55,11 @@ SHARE_LANDING = (
     "Начните с того, что сейчас больше всего не даёт покоя."
 )
 SHARE_PREVIEW_INTRO = (
-    "✨ <b>Карточка для друга</b>\n\n"
-    "Ниже — именно тот текст, который можно отправить. Ваш вопрос и полный разбор туда "
-    "не попадут.\n\n"
+    "✨ Карточка для друга\n\n"
+    "Проверьте текст ниже. Если в нём есть личные детали, не отправляйте карточку.\n\n"
 )
 SHARE_READY = "Карточка готова. Нажмите «Выбрать чат» — Telegram откроет меню отправки."
-SHARE_UNAVAILABLE = "Эта карточка сейчас недоступна. Откройте полный разбор из «Моих историй»."
+SHARE_UNAVAILABLE = "Эту карточку нельзя отправить. Ваши разборы доступны в разделе «Мои разборы»."
 
 
 def share_offer_keyboard(reading_id: UUID) -> InlineKeyboardMarkup:
@@ -119,7 +121,7 @@ async def preview_reading_share(
     """Show the exact public payload before the user is offered a share action."""
 
     await callback.answer()
-    if not isinstance(callback.message, Message):
+    if not isinstance(callback.message, Message) or callback.message.chat.type != ChatType.PRIVATE:
         return
     reading_id = _reading_id(callback.data, SHARE_PREVIEW_PREFIX)
     user = await onboarding.current_user(callback.from_user.id)
@@ -156,7 +158,7 @@ async def confirm_reading_share(
     """Record explicit share intent and hand off to Telegram's native share picker."""
 
     await callback.answer()
-    if not isinstance(callback.message, Message):
+    if not isinstance(callback.message, Message) or callback.message.chat.type != ChatType.PRIVATE:
         return
     reading_id = _reading_id(callback.data, SHARE_CONFIRM_PREFIX)
     user = await onboarding.current_user(callback.from_user.id)
@@ -166,6 +168,12 @@ async def confirm_reading_share(
     card = await _owned_share_card(user.id, reading_id, reading_history, reading_service)
     if card is None:
         await callback.message.answer(SHARE_UNAVAILABLE)
+        return
+    if callback.message.text != SHARE_PREVIEW_INTRO + render_public_share(card):
+        # A stale preview (including one sent before bounded previews) needs fresh consent.
+        await callback.message.answer(
+            render_share_preview(card), reply_markup=share_preview_keyboard(reading_id)
+        )
         return
     try:
         bot_user = await bot.get_me()
@@ -210,12 +218,7 @@ def share_preview_keyboard(reading_id: UUID) -> InlineKeyboardMarkup:
 
 
 def render_share_preview(card: ShareCardPayload) -> str:
-    return (
-        SHARE_PREVIEW_INTRO
-        + f"<b>{escape(card.headline)}</b>\n\n"
-        + escape(_bounded_card_text(card))
-        + "\n\n<i>Проверьте текст перед отправкой.</i>"
-    )
+    return escape(SHARE_PREVIEW_INTRO + render_public_share(card))
 
 
 def render_public_share(card: ShareCardPayload) -> str:
@@ -255,15 +258,34 @@ async def _owned_share_card(
 ) -> ShareCardPayload | None:
     if not await history.owns_full(user_id, reading_id):
         return None
-    payload = await readings.load_result(reading_id, user_id)
-    if payload is None:
+    try:
+        payload = await readings.load_result(reading_id, user_id)
+        if payload is None:
+            return None
+        card = _share_card_from_payload(payload)
+        if card is None:
+            return None
+        source = await readings.load_source(reading_id, user_id)
+        if source is None:
+            # Never repopulate an expired source merely to enable sharing.
+            return None
+        fragments = [source.question, source.context or ""]
+        OracleShareSanitizer().validate(card, private_fragments=fragments)
+    except ValueError:
+        # No user text, raw validation errors or private identifiers in logs.
         return None
-    return _share_card_from_payload(payload)
+    return card
 
 
 def _share_card_from_payload(payload: dict[str, object]) -> ShareCardPayload | None:
     """Accept persisted JSON for both strict reading schemas without weakening validation."""
 
+    if "envelope_version" in payload:
+        try:
+            result, facts = deserialize_horoscope(payload)
+        except InvalidStoredHoroscopeError:
+            return None
+        return result.share_card if result.facts_digest == facts.digest() else None
     encoded = json.dumps(payload, ensure_ascii=False)
     try:
         return ReadingResult.model_validate_json(encoded).share_card

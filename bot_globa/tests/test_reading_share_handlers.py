@@ -1,19 +1,32 @@
 """Paid-reading sharing must stay owner-gated, anonymous and attributable to Numa."""
 
+import json
+from datetime import UTC, datetime
+from html import unescape
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlparse
 from uuid import UUID, uuid4
+
+import pytest
+from aiogram.types import CallbackQuery, Chat, Message, User
 
 from app.bot.horoscope_flow import HOROSCOPE_FLOW
 from app.bot.persona_flows import TAROT_FLOW
 from app.bot.reading_share_handlers import (
     MAX_PUBLIC_SHARE_LENGTH,
+    SHARE_CONFIRM_PREFIX,
     SHARE_ENTRY_PAYLOAD,
     SHARE_FORMAT,
     SHARE_RENDERER_VERSION,
     _owned_share_card,
     _share_card_from_payload,
     build_telegram_share_url,
+    confirm_reading_share,
+    preview_reading_share,
     render_public_share,
+    render_share_preview,
     share_offer_keyboard,
 )
 from app.domain.horoscope import (
@@ -28,6 +41,9 @@ from app.domain.reading_result import (
     ReadingScenario,
     ShareCardPayload,
 )
+from app.repositories.readings import ReadingSource
+from app.services.horoscope_storage import serialize_horoscope
+from tests.horoscope_helpers import sample_fact_bundle, valid_horoscope_payload
 
 
 def _card(
@@ -161,6 +177,12 @@ class FakeReadings:
     def __init__(self, payload: dict[str, object] | None) -> None:
         self.payload = payload
         self.loads = 0
+        self.source: ReadingSource | None = ReadingSource("Как мне выбрать время?", None)
+        self.source_loads = 0
+
+    async def load_source(self, reading_id: UUID, user_id: UUID) -> ReadingSource | None:
+        self.source_loads += 1
+        return self.source
 
     async def load_result(self, reading_id: UUID, user_id: UUID) -> dict[str, object] | None:
         self.loads += 1
@@ -177,7 +199,7 @@ async def test_share_card_requires_owned_full_reading_before_decrypting_result()
         readings,  # type: ignore[arg-type]
     )
     assert denied is None
-    assert readings.loads == 0
+    assert readings.loads == readings.source_loads == 0
 
     allowed = await _owned_share_card(
         uuid4(),
@@ -187,3 +209,167 @@ async def test_share_card_requires_owned_full_reading_before_decrypting_result()
     )
     assert allowed == _card()
     assert readings.loads == 1
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        None,
+        ReadingSource("Иногда развилка важнее ответа", None),
+        ReadingSource("В чём дело?", "Вчера мы записали ОДНОГО ясного ШАГА в ежедневник"),
+        ReadingSource("В чём дело?", "ОТ ОЖИДАНИЯ"),
+    ],
+)
+async def test_unsafe_or_unverifiable_card_is_not_shared(source: ReadingSource | None) -> None:
+    readings = FakeReadings(_reading_payload())
+    readings.source = source
+    assert (
+        await _owned_share_card(
+            uuid4(),
+            uuid4(),
+            FakeHistory(True),  # type: ignore[arg-type]
+            readings,  # type: ignore[arg-type]
+        )
+        is None
+    )
+
+
+async def test_confirm_only_shares_the_exact_preview_after_length_limit() -> None:
+    reading_id = uuid4()
+    card = _card("< & > " + "а" * 480)
+    payload = _reading_payload()
+    payload["share_card"] = card.model_dump(mode="json")
+    readings = FakeReadings(payload)
+    actor = User(id=42, is_bot=False, first_name="Test")
+    sent = AsyncMock()
+    bot = SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(username="NumaTestBot")))
+    onboarding = SimpleNamespace(current_user=AsyncMock(return_value=SimpleNamespace(id=uuid4())))
+    analytics = SimpleNamespace(track=AsyncMock())
+
+    with patch.object(CallbackQuery, "answer", AsyncMock()), patch.object(Message, "answer", sent):
+        group = CallbackQuery(
+            id="test",
+            chat_instance="group",
+            from_user=actor,
+            data=f"rfs:preview:{reading_id}",
+            message=Message(
+                message_id=1, date=datetime.now(UTC), chat=Chat(id=-100, type="supergroup")
+            ),
+        )
+        await preview_reading_share(group, onboarding, FakeHistory(True), readings, analytics)
+        group = group.model_copy(update={"data": f"{SHARE_CONFIRM_PREFIX}{reading_id}"})
+        await confirm_reading_share(group, bot, onboarding, FakeHistory(True), readings, analytics)
+        sent.assert_not_awaited()
+        onboarding.current_user.assert_not_awaited()
+        assert readings.loads == readings.source_loads == 0
+
+    async def confirm(text: str) -> Any:
+        sent.reset_mock()
+        cb = CallbackQuery(
+            id="test",
+            chat_instance="chat",
+            from_user=actor,
+            data=f"{SHARE_CONFIRM_PREFIX}{reading_id}",
+            message=Message(
+                message_id=1,
+                date=datetime.now(UTC),
+                text=text,
+                chat=Chat(id=actor.id, type="private"),
+            ),
+        )
+        with (
+            patch.object(CallbackQuery, "answer", AsyncMock()),
+            patch.object(Message, "answer", sent),
+        ):
+            await confirm_reading_share(
+                cb,
+                bot,
+                onboarding,
+                FakeHistory(True),
+                readings,
+                analytics,
+            )
+        sent.assert_awaited_once()
+        assert sent.await_args is not None
+        return sent.await_args.kwargs.get("reply_markup")
+
+    stale = await confirm("Текст прошлой версии")
+    assert not any(button.url for row in stale.inline_keyboard for button in row)
+    analytics.track.assert_not_awaited()
+    bot.get_me.assert_not_awaited()
+    preview = unescape(render_share_preview(card))
+    assert render_public_share(card) in preview
+    assert card.short_text not in preview
+    ready = await confirm(preview)
+    url = ready.inline_keyboard[0][0].url
+    assert parse_qs(urlparse(url).query)["text"] == [render_public_share(card)]
+    analytics.track.assert_awaited_once()
+
+    readings.source = None
+    assert await confirm(preview) is None
+    analytics.track.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Напишите @someone_test",
+        "Не забудьте о +7 (000) 000 00 00",
+        "Контакт — demo@example.org",
+        "Вспомните 15.07.1997",
+        "Посмотрите https://example.org",
+        "Сайт example.xyz",
+        "Не торопите Ивана Петрова",
+        "Узнайте, что думает Станислав",
+    ],
+)
+async def test_card_does_not_forward_contacts_dates_or_copied_names(text: str) -> None:
+    payload = _reading_payload()
+    payload["share_card"] = _card(text).model_dump(mode="json")
+    readings = FakeReadings(payload)
+    readings.source = ReadingSource("Куда мне идти?", "Вчера Станислав встретил Ивана Петрова")
+    assert (
+        await _owned_share_card(
+            uuid4(),
+            uuid4(),
+            FakeHistory(True),  # type: ignore[arg-type]
+            readings,  # type: ignore[arg-type]
+        )
+        is None
+    )
+
+
+def test_storage_envelope_exposes_only_the_card_with_matching_facts() -> None:
+    facts = sample_fact_bundle()
+    result = AstrologyReadingResult.model_validate_json(json.dumps(valid_horoscope_payload(facts)))
+    stored = serialize_horoscope(result, facts)
+    assert _share_card_from_payload(stored) == result.share_card
+    stored["result"] = result.model_copy(update={"facts_digest": "0" * 64}).model_dump(mode="json")
+    assert _share_card_from_payload(stored) is None
+    stored["envelope_version"] = "unknown"
+    assert _share_card_from_payload(stored) is None
+
+
+@pytest.mark.parametrize(
+    ("question", "text"),
+    [
+        ("Анна?", "Анна колеблется"),
+        ("Иван вернётся?", "Иван не обязан отвечать"),
+        ("Что думает ИВАН ПЕТРОВ?", "Что решит Иван Петров"),
+        ("ян смит?", "Ян Смит думает по-другому"),
+    ],
+)
+async def test_card_does_not_copy_short_identifying_fragments(question: str, text: str) -> None:
+    payload = _reading_payload()
+    payload["share_card"] = _card(text).model_dump(mode="json")
+    readings = FakeReadings(payload)
+    readings.source = ReadingSource(question, None)
+    assert (
+        await _owned_share_card(
+            uuid4(),
+            uuid4(),
+            FakeHistory(True),  # type: ignore[arg-type]
+            readings,  # type: ignore[arg-type]
+        )
+        is None
+    )
