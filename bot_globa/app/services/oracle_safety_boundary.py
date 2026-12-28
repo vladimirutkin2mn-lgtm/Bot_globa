@@ -62,6 +62,37 @@ _PROMPT_CONTROL_PATTERNS = tuple(
 )
 
 
+# A public insight does not need contacts, identifiers, links or numeric birth dates.
+_CONTACT_OR_DATE = re.compile(
+    r"@|https?://|(?:\w[\w-]*\.)+[a-zа-я]{2,24}\b|"
+    r"(?:\d[\s()+.\-]*){7,}|\b\d{1,4}[-./]\d{1,2}[-./]\d{2,4}\b"
+)
+
+
+def _copies_private_words(visible: str, source: str) -> bool:
+    """Detect repeated phrases and likely proper names inside a longer source."""
+    public = re.findall(r"\w+", visible)
+    original = re.findall(r"\w+", source.replace("ё", "е").replace("Ё", "Е"))
+    tokens = [word.casefold() for word in original]
+    # Short names and questions may only differ by punctuation or case.
+    if (
+        0 < len(tokens) <= 2
+        and len("".join(tokens)) >= 3
+        and f" {' '.join(tokens)} " in f" {' '.join(public)} "
+    ):
+        return True
+    for index, word in enumerate(original):
+        if len(word) < 3 or not (word.istitle() or word.isupper()):
+            continue
+        # Common sentence openers are not good evidence for a copied name.
+        if index == 0 and tokens[0] in {"как", "что", "где", "если", "мне", "когда", "почему"}:
+            continue
+        if tokens[index] in public:
+            return True
+    phrases = set(zip(public, public[1:], public[2:], strict=False))
+    return any(part in phrases for part in zip(tokens, tokens[1:], tokens[2:], strict=False))
+
+
 class OracleShareSanitizer:
     """Reject unsafe or private share-card text before it can leave the product."""
 
@@ -90,9 +121,11 @@ class OracleShareSanitizer:
             issues.extend(exc.issues)
 
         normalized_visible = " ".join(self._normalize(value) for _, value in visible)
+        if _CONTACT_OR_DATE.search(normalized_visible):
+            issues.append("output.share_card:contact_or_date")
         for fragment in private_fragments:
             normalized_fragment = self._normalize(fragment)
-            if (
+            if _copies_private_words(normalized_visible, fragment) or (
                 len(normalized_fragment) >= self.min_private_fragment_length
                 and normalized_fragment in normalized_visible
             ):
