@@ -6,6 +6,7 @@ import logging
 from aiogram import Bot, Dispatcher
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.bot.chat_scope_handlers import restrict_personal_routes
 from app.bot.chat_scope_handlers import router as chat_scope_router
 from app.bot.commands import configure_commands
 from app.bot.core_handlers import router as core_router
@@ -228,6 +229,7 @@ def create_dispatcher(
     dispatcher.include_router(reading_story_continuation_router)
     dispatcher.include_router(group_router)
     dispatcher.include_router(core_router)
+    restrict_personal_routes(dispatcher, telegram_stars_router)
     dispatcher["database_engine"] = resolved_engine
     dispatcher["owns_database_engine"] = engine is None
     dispatcher["llm_client"] = llm

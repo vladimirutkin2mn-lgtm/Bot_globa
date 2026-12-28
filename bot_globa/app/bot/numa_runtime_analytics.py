@@ -47,6 +47,12 @@ def runtime_signal(event: TelegramObject) -> RuntimeProductSignal | None:
     if callback is not None:
         signal = _callback_signal(callback, event_key)
         if signal is not None:
+            # A group redirect is not a personal entry. Do not resolve its actor.
+            if signal.attribution.flow is ProductFlow.PERSONAL and (
+                callback.inline_message_id is not None
+                or (callback.message is not None and callback.message.chat.type != ChatType.PRIVATE)
+            ):
+                return None
             return signal
     if message is not None and message.chat.type in _GROUP_TYPES:
         return _group_command_signal(message, event_key)
@@ -116,8 +122,10 @@ def _callback_signal(callback: CallbackQuery, event_key: str) -> RuntimeProductS
 
 
 def _group_command_signal(message: Message, event_key: str) -> RuntimeProductSignal | None:
-    text = message.text or ""
-    command = text.split(maxsplit=1)[0].split("@", maxsplit=1)[0].casefold()
+    words = (message.text or "").split(maxsplit=1)
+    if not words:
+        return None
+    command = words[0].split("@", maxsplit=1)[0].casefold()
     commands = {
         "/card": (ProductSource.GROUP_CARD, "group_card_v1"),
         "/compatibility": (ProductSource.GROUP_COMPATIBILITY, "group_compatibility_v1"),

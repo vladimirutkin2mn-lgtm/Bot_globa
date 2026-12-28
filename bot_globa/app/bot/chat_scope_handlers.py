@@ -37,6 +37,9 @@ _PERSONAL_COMMANDS = (
     "privacy",
     "subscribe",
     "unsub",
+    "memory",
+    "refund",
+    "refund_status",
     "pay",
     "paysupport",
     "terms",
@@ -44,6 +47,11 @@ _PERSONAL_COMMANDS = (
     "history",
 )
 _PERSONAL_CALLBACK_PREFIXES = (
+    "privacy:",
+    "report:",
+    "rfu:",
+    "rfb:",
+    "rfs:",
     "menu:",
     "oracle:",
     "onboarding:",
@@ -70,6 +78,28 @@ _PERSONAL_CALLBACK_PREFIXES = (
     "horoscope:",
 )
 _PRACTICE_PAYLOADS = {"tarot", "love", "psy", "astro"}
+
+
+def restrict_personal_routes(dispatcher: Router, stars: Router) -> None:
+    """Apply after registration. Redirect lists are UX, never the privacy boundary.
+
+    Only the group games and redirect router are public. The redirect router's
+    children are private. Do not filter inline queries,
+    pre-checkout or subscription updates, which have their own authorization rules.
+    """
+    private = F.chat.type == ChatType.PRIVATE
+    for child in dispatcher.chain_tail:
+        if child in (dispatcher, router, group_handlers.router):
+            continue
+        # A payment receipt is a service event. Settle it even outside a private
+        # chat, but never render a purchase screen there.
+        child.message.filter((private | F.successful_payment) if child is stars else private)
+        child.callback_query.filter(_private_callback)
+
+
+async def _private_callback(callback: CallbackQuery) -> bool:
+    message = callback.message
+    return isinstance(message, Message) and message.chat.type == ChatType.PRIVATE
 
 
 def is_personal_callback_data(data: str | None) -> bool:
@@ -139,7 +169,7 @@ async def personal_command_in_group(message: Message, bot: Bot) -> None:
     """Never begin a personal command flow in a group chat."""
 
     await message.answer(
-        "Личные разборы, профиль и оплаты доступны только в личном чате с Numa.",
+        "Продолжить можно в личном чате с Numa.",
         reply_markup=await _private_keyboard(bot, private_payload_for_command(message.text)),
     )
 
