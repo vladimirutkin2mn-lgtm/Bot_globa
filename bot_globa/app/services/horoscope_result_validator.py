@@ -13,6 +13,7 @@ from app.domain.horoscope import (
     validate_astrology_reading_semantics,
     visible_astrology_texts,
 )
+from app.services.horoscope_storage import deserialize_horoscope
 from app.services.presentation_limits import clamp_presentation
 from app.services.reading_output_safety import (
     ReadingOutputSafetyError,
@@ -68,6 +69,15 @@ class HoroscopeResultValidator:
             )
         self._validate_safety(result)
         return HoroscopeResultValidation(result=result, schema_version=self.schema_version)
+
+    def validate_envelope(
+        self,
+        payload: dict[str, object],
+    ) -> tuple[AstrologyReadingResult, HoroscopeFactBundle]:
+        """Apply the same fact binding and safety checks as a replay from history."""
+
+        result, facts = deserialize_horoscope(payload)
+        return self.validate(result.model_dump_json(), facts).result, facts
 
     def validate_stored(self, payload: dict[str, object]) -> HoroscopeResultValidation:
         """Validate persisted ciphertext after fact-bound validation already succeeded."""

@@ -50,7 +50,6 @@ from app.services.horoscope_result_validator import (
 )
 from app.services.horoscope_storage import (
     InvalidStoredHoroscopeError,
-    deserialize_horoscope,
     serialize_horoscope,
 )
 from app.services.natal_chart import BirthProfileUnavailableError
@@ -446,16 +445,12 @@ class HoroscopeGenerationService:
         if claim.ready is None or claim.ready.symbols:
             return HoroscopeGenerationResult(HoroscopeGenerationStatus.CORRUPTED_RESULT)
         try:
-            stored_result, facts = deserialize_horoscope(claim.ready.payload)
-            validated = self._validator.validate(
-                json.dumps(stored_result.model_dump(mode="json"), ensure_ascii=False),
-                facts,
-            )
+            result, facts = self._validator.validate_envelope(claim.ready.payload)
         except (InvalidStoredHoroscopeError, InvalidHoroscopeResultError):
             return HoroscopeGenerationResult(HoroscopeGenerationStatus.CORRUPTED_RESULT)
         return HoroscopeGenerationResult(
             HoroscopeGenerationStatus.COMPLETED,
-            result=validated.result,
+            result=result,
             facts=facts,
             idempotent=True,
         )
