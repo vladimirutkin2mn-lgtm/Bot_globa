@@ -65,6 +65,7 @@ SESSION_WINDOW = timedelta(hours=24)
 class ReadingFollowUpStatus(StrEnum):
     READY = "ready"
     PROCESSING = "processing"
+    SUPERSEDED = "superseded"
     COMPLETED = "completed"
     EXPIRED = "expired"
     NOT_ELIGIBLE = "not_eligible"
@@ -160,15 +161,16 @@ class ReadingFollowUpService:
             row = await session.scalar(
                 select(ReadingFollowUp).where(ReadingFollowUp.reading_id == reading_id)
             )
-            used = self._used_questions(row)
+            now = datetime.now(UTC)
+            used = self._used_questions(row, now)
             remaining = max(MAX_SESSION_FOLLOW_UPS - used, 0)
-            if expires_at <= datetime.now(UTC):
+            if expires_at <= now:
                 return ReadingFollowUpResultView(
                     ReadingFollowUpStatus.EXPIRED,
                     remaining_questions=remaining,
                     session_expires_at=expires_at,
                 )
-            if row is None or row.status == "available":
+            if row is None or row.status == "available" or self._expired_reservation(row, now):
                 status = (
                     ReadingFollowUpStatus.READY
                     if remaining > 0
@@ -180,12 +182,6 @@ class ReadingFollowUpService:
                     session_expires_at=expires_at,
                 )
             if row.status == "reserved":
-                if row.lease_until is None or self._as_utc(row.lease_until) <= datetime.now(UTC):
-                    return ReadingFollowUpResultView(
-                        ReadingFollowUpStatus.READY,
-                        remaining_questions=remaining,
-                        session_expires_at=expires_at,
-                    )
                 return ReadingFollowUpResultView(
                     ReadingFollowUpStatus.PROCESSING,
                     remaining_questions=remaining,
@@ -238,7 +234,10 @@ class ReadingFollowUpService:
         try:
             result = await self._load_result(reading_id, user_id)
             if result is None:
-                await self._release(reading_id, claim_id, "reading_not_eligible", 0, completions)
+                if not await self._release(
+                    reading_id, claim_id, "reading_not_eligible", 0, completions
+                ):
+                    return ReadingFollowUpResultView(ReadingFollowUpStatus.SUPERSEDED)
                 return ReadingFollowUpResultView(ReadingFollowUpStatus.NOT_ELIGIBLE)
             prompts = self._prompt_loader(self._prompt_version)
             reading_json = json.dumps(result.model_dump(mode="json"), ensure_ascii=False)
@@ -284,9 +283,9 @@ class ReadingFollowUpService:
                 completions.append(completion)
                 answer = self._validate(completion.payload, result)
             metadata = self._metadata(completions, attempts)
-            if not await self._complete(reading_id, user_id, claim_id, answer, metadata):
-                return await self.inspect(reading_id, user_id)
-            completed = await self.inspect(reading_id, user_id)
+            completed = await self._complete(reading_id, user_id, claim_id, answer, metadata)
+            if completed.status is not ReadingFollowUpStatus.COMPLETED:
+                return completed
             await self._track(
                 user_id,
                 "reading_followup_completed",
@@ -317,7 +316,8 @@ class ReadingFollowUpService:
             code = "unexpected_provider_error"
         except Exception:
             code = "unexpected_pipeline_error"
-        await self._release(reading_id, claim_id, code, attempts, completions)
+        if not await self._release(reading_id, claim_id, code, attempts, completions):
+            return ReadingFollowUpResultView(ReadingFollowUpStatus.SUPERSEDED)
         await self._track(
             user_id,
             "reading_followup_failed_released",
@@ -339,7 +339,6 @@ class ReadingFollowUpService:
             ContentPurpose.READING_FOLLOW_UP_QUESTION,
             {"question": question},
         )
-        now = datetime.now(UTC)
         claim_id = uuid4()
         async with self._sessions.begin() as session:
             reading = await session.scalar(
@@ -349,23 +348,24 @@ class ReadingFollowUpService:
             )
             if not self._eligible(reading):
                 return _Reservation(_ReserveOutcome.NOT_ELIGIBLE)
-            if self._session_expires_at(reading) <= now:
-                return _Reservation(_ReserveOutcome.EXPIRED)
             row = await session.scalar(
                 select(ReadingFollowUp)
                 .where(ReadingFollowUp.reading_id == reading_id)
                 .with_for_update()
             )
-            used = self._used_questions(row)
-            if used >= MAX_SESSION_FOLLOW_UPS:
-                return _Reservation(_ReserveOutcome.COMPLETED)
+            # Both clocks must be evaluated after waiting for the locks.
+            now = datetime.now(UTC)
+            if self._session_expires_at(reading) <= now:
+                return _Reservation(_ReserveOutcome.EXPIRED)
             if (
                 row is not None
                 and row.status == "reserved"
-                and row.lease_until is not None
-                and self._as_utc(row.lease_until) > now
+                and not self._expired_reservation(row, now)
             ):
                 return _Reservation(_ReserveOutcome.PROCESSING)
+            used = self._used_questions(row, now)
+            if used >= MAX_SESSION_FOLLOW_UPS:
+                return _Reservation(_ReserveOutcome.COMPLETED)
             lease_until = now + timedelta(seconds=self._lease_seconds)
             if row is None:
                 session.add(
@@ -425,7 +425,7 @@ class ReadingFollowUpService:
         claim_id: UUID,
         answer: ReadingFollowUpAnswer,
         metadata: _Metadata,
-    ) -> bool:
+    ) -> ReadingFollowUpResultView:
         encrypted_answer = self._cipher.encrypt_json(
             ContentPurpose.READING_FOLLOW_UP_ANSWER,
             answer.model_dump(mode="json"),
@@ -436,25 +436,39 @@ class ReadingFollowUpService:
                 .where(Reading.id == reading_id, Reading.user_id == user_id)
                 .with_for_update()
             )
-            if not self._eligible(reading) or self._session_expires_at(reading) <= datetime.now(
-                UTC
-            ):
-                return False
+            if not self._eligible(reading):
+                return ReadingFollowUpResultView(ReadingFollowUpStatus.NOT_ELIGIBLE)
             row = await session.scalar(
                 select(ReadingFollowUp)
                 .where(ReadingFollowUp.reading_id == reading_id)
                 .with_for_update()
             )
             if row is None or row.status != "reserved" or row.claim_id != claim_id:
-                return False
+                return ReadingFollowUpResultView(ReadingFollowUpStatus.SUPERSEDED)
+            now = datetime.now(UTC)
+            expires_at = self._session_expires_at(reading)
+            if expires_at <= now:
+                self._restore_slot(row, "session_expired", metadata)
+                return ReadingFollowUpResultView(ReadingFollowUpStatus.EXPIRED)
+            if self._expired_reservation(row, now):
+                self._restore_slot(row, "lease_expired", metadata)
+                return ReadingFollowUpResultView(
+                    ReadingFollowUpStatus.FAILED_RELEASED, failure_code="lease_expired"
+                )
             row.status = "completed"
             row.answer_ciphertext = encrypted_answer
             row.claim_id = None
             row.lease_until = None
-            row.completed_at = datetime.now(UTC)
+            row.completed_at = now
             row.last_failure_code = None
             self._apply_metadata(row, metadata)
-            return True
+            # Capture only this claim's answer before the next question can replace it.
+            return ReadingFollowUpResultView(
+                ReadingFollowUpStatus.COMPLETED,
+                self._view(row),
+                remaining_questions=max(MAX_SESSION_FOLLOW_UPS - row.reservation_count, 0),
+                session_expires_at=expires_at,
+            )
 
     async def _release(
         self,
@@ -474,16 +488,19 @@ class ReadingFollowUpService:
             )
             if row is None or row.status != "reserved" or row.claim_id != claim_id:
                 return False
-            row.status = "available"
-            row.claim_id = None
-            row.lease_until = None
-            row.question_ciphertext = None
-            row.answer_ciphertext = None
-            row.completed_at = None
-            row.last_failure_code = code
-            row.reservation_count = max(int(row.reservation_count or 0) - 1, 0)
-            self._apply_metadata(row, metadata)
+            self._restore_slot(row, code, metadata)
             return True
+
+    def _restore_slot(self, row: ReadingFollowUp, code: str, metadata: _Metadata) -> None:
+        row.status = "available"
+        row.claim_id = None
+        row.lease_until = None
+        row.question_ciphertext = None
+        row.answer_ciphertext = None
+        row.completed_at = None
+        row.last_failure_code = code
+        row.reservation_count = max(row.reservation_count - 1, 0)
+        self._apply_metadata(row, metadata)
 
     def _view(self, row: ReadingFollowUp) -> ReadingFollowUpView:
         if (
@@ -525,11 +542,18 @@ class ReadingFollowUpService:
             and reading.full_access_transaction_id is not None
         )
 
-    @staticmethod
-    def _used_questions(row: ReadingFollowUp | None) -> int:
+    @classmethod
+    def _expired_reservation(cls, row: ReadingFollowUp, now: datetime) -> bool:
+        return row.status == "reserved" and (
+            row.lease_until is None or cls._as_utc(row.lease_until) <= now
+        )
+
+    @classmethod
+    def _used_questions(cls, row: ReadingFollowUp | None, now: datetime) -> int:
+        """A reservation includes one in-flight question. An abandoned one is reusable."""
         if row is None:
             return 0
-        return max(int(row.reservation_count or 0), 0)
+        return max(row.reservation_count - int(cls._expired_reservation(row, now)), 0)
 
     @classmethod
     def _session_expires_at(cls, reading: Reading | None) -> datetime:
