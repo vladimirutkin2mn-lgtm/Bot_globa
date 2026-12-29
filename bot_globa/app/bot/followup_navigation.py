@@ -4,11 +4,15 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiogram import BaseMiddleware
+from aiogram.dispatcher.event.bases import UNHANDLED
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
+from app.bot.home_question import HOME_QUESTION
 from app.bot.horoscope_question import ROUTED_QUESTION
 from app.bot.personal_oracle_handlers import (
     _DIRECT_MODE_KEY,
+    CONSENT_BACK,
+    CONSENT_DETAILS,
     PENDING_QUESTION_KEY,
     PERSONAL_QUESTION_RESUME_PREFIXES,
 )
@@ -65,19 +69,42 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
         if command or isinstance(event, CallbackQuery):
             action = (event.data or "") if isinstance(event, CallbackQuery) else ""
             draft: dict[str, Any] = {}
-            if raw_state in (
+            if data.get("state") is not None and raw_state in (
+                None,
                 OnboardingStates.waiting_for_consent.state,
                 IntakeStates.waiting_for_conversation.state,
             ):
                 draft = await data["state"].get_data()
-            if draft.get(SHARE_INTAKE_KEY):
+            home = draft.get(HOME_QUESTION)
+            if isinstance(event, CallbackQuery) and (
+                (home and action.startswith(("oracle:consent:", "onboarding:consent")))
+                or (_DIRECT_MODE_KEY in draft and action.startswith("onboarding:consent"))
+            ):
+                await event.answer("Эта кнопка уже неактуальна.")
+                return None
+            if home:
+                # An unknown command does not leave the menu or revoke its text prompt.
+                await data["state"].clear()
+                data["raw_state"] = None
+                result = await handler(event, data)
+                if result is UNHANDLED:
+                    await data["state"].set_state(raw_state)
+                    await data["state"].set_data(draft)
+                return result
+            if command and raw_state in _STORY_ACTIONS:
+                # /start and other commands must never be saved as a question or a birthplace.
+                leaving = True
+            elif action in (CONSENT_DETAILS, CONSENT_BACK):
+                # Only the personal consent handler can show or close these details.
+                leaving = False
+            elif draft.get(SHARE_INTAKE_KEY):
                 # A route from an older screen cannot submit a draft before consent.
                 leaving = not action.startswith(PERSONAL_QUESTION_RESUME_PREFIXES)
                 if not leaving and isinstance(event, CallbackQuery):
                     expected = (
                         action.startswith("oracle:route:")
                         if raw_state == IntakeStates.waiting_for_conversation.state
-                        else action == "oracle:consent:auto"
+                        else action.startswith("oracle:consent:auto")
                     )
                     if PENDING_QUESTION_KEY not in draft or not expected:
                         await event.answer("Эта кнопка устарела. Продолжите с текущего экрана.")

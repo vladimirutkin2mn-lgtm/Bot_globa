@@ -130,7 +130,11 @@ async def test_consent_then_profile_resumes_one_original_question(
     services.profiles.consent_state.assert_not_called()
     services.use_case.create_preview.assert_not_called()
     chat.onboarding.analysis_allowed.return_value = True
-    consent = _click(f"oracle:consent:{mode}")
+    action = (
+        chat.screen.await_args_list[-1].kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+    )
+    assert action and action.startswith(f"oracle:consent:{mode}:")
+    consent = _click(action)
     with patch.object(HoroscopeHandlers, "_deliver", new_callable=AsyncMock):
         await oracle.accept_personal_oracle_consent(
             consent, chat.state, chat.onboarding, services, 30, {}

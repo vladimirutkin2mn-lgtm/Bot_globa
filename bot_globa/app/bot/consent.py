@@ -7,6 +7,8 @@ only shows non-personal content — the common daily digest, the privacy text it
 open, otherwise the consent screen would have nothing to explain.
 """
 
+from uuid import uuid4
+
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 
@@ -16,6 +18,21 @@ from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.bot.states import OnboardingStates
 from app.services.onboarding import OnboardingService, TelegramIdentity
+
+PERSONAL_ACCEPT = "personal_consent_action"
+DESTINATION = "persona_consent_destination"
+
+
+def new_prompt_id() -> str:
+    """Bind consent and clarification buttons to one prompt without exposing user text."""
+
+    return uuid4().hex
+
+
+async def issue_personal_accept(state: FSMContext, mode: str) -> str:
+    action = f"oracle:consent:{mode}:{new_prompt_id()}"
+    await state.update_data({PERSONAL_ACCEPT: action})
+    return action
 
 
 async def request_consent(
@@ -27,6 +44,8 @@ async def request_consent(
 ) -> None:
     """Show the terms and remember which screen the user was trying to reach."""
 
+    if destination is not None:
+        await state.update_data({DESTINATION: destination})
     await state.set_state(OnboardingStates.waiting_for_consent)
     await show_screen(
         message,

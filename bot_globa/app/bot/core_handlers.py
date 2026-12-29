@@ -20,6 +20,7 @@ from app.bot.daily_horoscope import (
     render_timezone_saved,
 )
 from app.bot.daily_keyboards import daily_horoscope_with_sign_keyboard, daily_sign_keyboard
+from app.bot.home_question import HOME_QUESTION, show_home
 from app.bot.keyboards import (
     back_to_balance_keyboard,
     checkout_creating_keyboard,
@@ -114,9 +115,7 @@ async def _show_onboarding_step(
         )
         return
     await state.clear()
-    await show_screen(
-        message, Scene.MAIN_MENU, texts.MAIN_MENU, reply_markup=main_menu_keyboard(), state=state
-    )
+    await show_home(message, state)
 
 
 @router.message(CommandStart())
@@ -141,6 +140,8 @@ async def start(
     )
     if step is OnboardingStep.CONSENT:
         # CJM v2 lets a new user choose an intention before just-in-time consent.
+        await state.clear()
+        await state.update_data({HOME_QUESTION: True})
         await state.set_state(OnboardingStates.waiting_for_consent)
         await show_screen(
             message,
@@ -167,13 +168,7 @@ async def continue_onboarding(
     await callback.answer()
     await state.clear()
     if isinstance(callback.message, Message):
-        await show_screen(
-            callback.message,
-            Scene.MAIN_MENU,
-            texts.MAIN_MENU,
-            reply_markup=main_menu_keyboard(),
-            state=state,
-        )
+        await show_home(callback.message, state)
 
 
 @router.callback_query(F.data == "onboarding:consent")
@@ -518,13 +513,7 @@ async def return_to_menu(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
     await state.clear()
     if isinstance(callback.message, Message):
-        await show_screen(
-            callback.message,
-            Scene.MAIN_MENU,
-            texts.MAIN_MENU,
-            reply_markup=main_menu_keyboard(),
-            state=state,
-        )
+        await show_home(callback.message, state)
 
 
 @router.callback_query(F.data == "menu:privacy")
@@ -589,6 +578,9 @@ async def delete_all_cancel(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
     if isinstance(callback.message, Message):
         cancelled = callback.data == "privacy:cancel"
+        if not cancelled and await state.get_state() is None:
+            await show_home(callback.message, state)
+            return
         await show_screen(
             callback.message,
             Scene.DELETE_CANCELLED if cancelled else Scene.MAIN_MENU,

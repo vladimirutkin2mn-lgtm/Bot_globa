@@ -14,11 +14,20 @@ from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import CallbackQuery, Chat, Message, User
 
+from app.bot import texts
+from app.bot.home_question import accepts_question
 from app.bot.main import close_dispatcher, create_dispatcher
 from app.bot.persona_handlers import PersonaReadingHandlers
 from app.bot.personal_oracle_handlers import PENDING_QUESTION_KEY
 from app.bot.reading_share_handlers import SHARE_LANDING
-from app.bot.states import IntakeStates, OnboardingStates, TarotStates
+from app.bot.states import (
+    HoroscopeStates,
+    IntakeStates,
+    LoveOracleStates,
+    MysticalPsychologistStates,
+    OnboardingStates,
+    TarotStates,
+)
 from app.config import Settings
 from app.providers.numa_product_analytics import ProductFunnelEvent, ProductSource
 from app.services.onboarding import OnboardingStep
@@ -29,6 +38,22 @@ from tests.test_daily_horoscope_handlers import RecordingSession
 def test_shared_insight_enters_question_intake_before_existing_drafts() -> None:
     # Dispatcher construction attaches the shared routers to a single parent.
     subprocess.run([sys.executable, "-m", __name__], check=True, timeout=90)
+
+
+def test_personal_questions_with_polite_or_financial_context() -> None:
+    for text in (
+        "Он не пришёл на свидание",
+        "Спасибо, стоит ли менять работу?",
+        "Я работаю в банке, стоит ли увольняться?",
+        "Карта рождения что это значит для меня?",
+        "Что говорит моя карта рождения о талантах?",
+        "Хочу личный гороскоп, что посоветуешь? Спасибо.",
+    ):
+        message = Message(
+            message_id=1, date=datetime.now(UTC), chat=Chat(id=42, type="private"), text=text
+        )
+        assert accepts_question(message, home=True)
+        assert accepts_question(message, home=False)
 
 
 async def _exercise() -> None:
@@ -77,6 +102,20 @@ async def _exercise() -> None:
         )
         return shown_texts(session.methods[before:])
 
+    def button(label: str) -> str:
+        for method in reversed(session.methods):
+            markup = getattr(method, "reply_markup", None)
+            if not markup:
+                continue
+            for row in markup.inline_keyboard:
+                for item in row:
+                    if item.text == label:
+                        assert isinstance(item.callback_data, str)
+                        assert len(item.callback_data.encode()) <= 64
+                        return item.callback_data
+            break
+        raise AssertionError(label)
+
     try:
         with (
             patch("app.bot.rate_limit.FixedWindowRateLimiter.allow", return_value=True),
@@ -105,20 +144,25 @@ async def _exercise() -> None:
             generate.assert_not_awaited()
             onboarding.accept_consent.assert_not_awaited()
             assert (await state.get_data())[PENDING_QUESTION_KEY] == question
+            stale = button("Принять и продолжить")
             await send("menu:more", click=True)
             assert await state.get_state() is None and not await state.get_data()
-            await send("oracle:consent:auto", click=True)
+            await send(stale, click=True)
             onboarding.accept_consent.assert_not_awaited()
             generate.assert_not_awaited()
 
             await send("/start share")
             await send(question)
             onboarding.analysis_allowed.return_value = True
-            await send("oracle:consent:auto", click=True)
+            accept = button("Принять и продолжить")
+            assert accept.startswith("oracle:consent:auto:")
+            await send(stale, click=True)
+            onboarding.accept_consent.assert_not_awaited()
+            await send(accept, click=True)
             onboarding.accept_consent.assert_awaited_once_with(actor.id)
             generate.assert_awaited_once()
             assert (await state.get_data())["question"] == question
-            await send("oracle:consent:auto", click=True)
+            await send(accept, click=True)
             onboarding.accept_consent.assert_awaited_once_with(actor.id)
             generate.assert_awaited_once()
 
@@ -141,7 +185,7 @@ async def _exercise() -> None:
                 await send("/start share")
                 await send(ambiguous)
                 if step is OnboardingStep.CONSENT:
-                    await send("oracle:consent:auto", click=True)
+                    await send(button("Принять и продолжить"), click=True)
                 assert await state.get_state() == IntakeStates.waiting_for_conversation.state
                 assert (await state.get_data())[PENDING_QUESTION_KEY] == ambiguous
                 await send(exit_action, click=not exit_action.startswith("/"))
@@ -161,6 +205,127 @@ async def _exercise() -> None:
                 assert await send("Я хочу покончить с собой")
                 assert await state.get_state() is None and not await state.get_data()
             assert generate.await_count == 2
+
+            onboarding.start.return_value = recipient, OnboardingStep.COMPLETE
+            for states in (
+                TarotStates,
+                LoveOracleStates,
+                MysticalPsychologistStates,
+                HoroscopeStates,
+            ):
+                await state.set_state(states.waiting_for_question)
+                await state.update_data(topic="work")
+                assert texts.MAIN_MENU in await send("/start")
+                assert generate.await_count == 2
+            await state.set_state(HoroscopeStates.waiting_for_birth_date)
+            assert texts.MAIN_MENU in await send("/start")
+            await send("/start")
+            for text in (
+                "Привет!",
+                "Ок",
+                "Спасибо за помощь?",
+                "🙏",
+                "Сколько стоит разбор?",
+                "Как пользоваться ботом?",
+                "Как удалить аккаунт?",
+                "Я заплатил, где результат?",
+                "Как отключить уведомления?",
+                "Как удалить мои данные?",
+                "У меня списали два раза, что делать?",
+                "Переслать вам код подтверждения 1234?",
+                "Почему мне не пришёл гороскоп?",
+                "Приложение не работает, кто может помочь?",
+                "Случайно отправил деньги, как мне их вернуть?",
+                "Почему небо голубое?",
+            ):
+                await send(text)
+            assert generate.await_count == 2
+            for entry in ("/start", "menu:home", "love:menu", "tarot:menu", "astro:menu"):
+                generate.reset_mock()
+                assert texts.MAIN_MENU in await send(entry, click=entry != "/start")
+                await send("/unknown")
+                await send("Где мои разборы?")
+                await send("Спасибо за гороскоп!")
+                await send(question, kind="group")
+                generate.assert_not_awaited()
+                await send(question)
+                generate.assert_awaited_once()
+                assert (await state.get_data())["question"] == question
+            await send("menu:home", click=True)
+            await send("menu:more", click=True)
+            await send(question)
+            generate.assert_awaited_once()
+            await send("/start")
+            await send("Я хочу покончить с собой")
+            assert not await state.get_data()
+            generate.assert_awaited_once()
+
+            await send("oracle:auto", click=True)
+            await send("Моя почта test@example.test")
+            await send("Почему не прошёл платёж?")
+            generate.assert_awaited_once()
+
+            generate.reset_mock()
+            await send("/start")
+            await send(ambiguous)
+            old_route = button("💞 Личные отношения")
+            replacement = "Что дальше в отношениях?"
+            await send(replacement)
+            new_route = button("💞 Личные отношения")
+            assert new_route != old_route and new_route.startswith("oracle:route:love:")
+            for invalid in (old_route, "oracle:route:love"):
+                await send(invalid, click=True)
+                generate.assert_not_awaited()
+                assert (await state.get_data())[PENDING_QUESTION_KEY] == replacement
+            await send(new_route, click=True)
+            await send(new_route, click=True)
+            generate.assert_awaited_once()
+            assert (await state.get_data())["question"] == replacement
+            assert await state.get_state() == LoveOracleStates.waiting_for_question.state
+
+            onboarding.start.return_value = recipient, OnboardingStep.CONSENT
+            for entry in ("oracle:love", "/love", "/psy", "/start share"):
+                generate.reset_mock()
+                onboarding.accept_consent.reset_mock()
+                onboarding.analysis_allowed.return_value = False
+                await send("/start")
+                await send("/unknown")
+                for old in (stale, "onboarding:consent", "onboarding:consent:love"):
+                    await send(old, click=True)
+                onboarding.accept_consent.assert_not_awaited()
+                await send("Как удалить мои данные?")
+                assert PENDING_QUESTION_KEY not in await state.get_data()
+                await send(entry, click=entry == "oracle:love")
+                await send(question)
+                stale = button("Принять и продолжить")
+                await send("Моя почта test@example.test")
+                await send("Почему не прошёл платёж?")
+                assert (await state.get_data())[PENDING_QUESTION_KEY] == question
+                await send(button("Подробнее"), click=True)
+                for old in (stale, "onboarding:consent", "onboarding:consent:love"):
+                    await send(old, click=True)
+                assert (await state.get_data())[PENDING_QUESTION_KEY] == question
+                await send(button("← Назад к согласию"), click=True)
+                fresh = button("Принять и продолжить")
+                mode = {"/start share": "auto", "/psy": "psy"}.get(entry, "love")
+                assert fresh != stale and fresh.startswith(f"oracle:consent:{mode}:")
+                await send(stale, click=True)
+                await send(f"oracle:consent:{mode}", click=True)
+                onboarding.accept_consent.assert_not_awaited()
+                generate.assert_not_awaited()
+                onboarding.analysis_allowed.return_value = True
+                await send(fresh, click=True)
+                await send(fresh, click=True)
+                onboarding.accept_consent.assert_awaited_once()
+                generate.assert_awaited_once()
+                assert (await state.get_data())["question"] == question
+                if mode == "love":
+                    assert await state.get_state() == LoveOracleStates.waiting_for_question.state
+                if mode == "psy":
+                    assert (
+                        await state.get_state()
+                        == MysticalPsychologistStates.waiting_for_question.state
+                    )
     finally:
         await close_dispatcher(dp)
         await bot.session.close()
