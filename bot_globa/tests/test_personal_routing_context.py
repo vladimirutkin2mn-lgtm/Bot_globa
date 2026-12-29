@@ -46,6 +46,7 @@ def test_explicit_choice_wins_over_inferred_subject() -> None:
 
 def test_excluded_method_does_not_reappear_on_period_picker() -> None:
     assert other_practices("не таро, а гороскоп") == ()
+    assert other_practices("не хочу разбор на картах, можно личный гороскоп на месяц?") == ()
     assert other_practices("хочу гороскоп, таро не нужно") == ()
     assert other_practices("таро или гороскоп") == ("tarot",)
     assert needs_route_clarification("Сделай расклад или гороскоп на неделю")

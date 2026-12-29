@@ -429,7 +429,7 @@ async def _continue_pending_question(
                 question,
             )
         return
-    if mode == "auto" and choice.clarify:
+    if mode == "auto" and needs_route_clarification(question):
         await state.clear()
         await state.update_data({PENDING_QUESTION_KEY: question, _DIRECT_MODE_KEY: "auto"})
         await state.set_state(IntakeStates.waiting_for_conversation)
