@@ -59,16 +59,21 @@ _PRODUCT = re.compile(
     r"\b(?:таро|прогноз\w*|астролог\w*|расклад\w*|гороскоп\w*|карты дня|разбор\w*|"
     r"предсказани\w*|ответ\w*|результат\w*|отправк\w*|доставк\w*|сообщени\w*)\b"
 )
+# Looking for an existing item is navigation, even when its title contains a
+# practice. Keep the ordinary daily forecast available without a birth profile.
+_LOOKUP = re.compile(
+    r"\bгде (?:тут |здесь )?(?:мой|мои|свой|свои|найти|посмотреть|открыть)"
+    r"(?: \w+){0,4} (?:ответ\w*|прогноз\w*|разбор\w*|гороскоп\w*|расклад\w*|предсказани\w*)\b"
+)
+_DAILY = re.compile(
+    r"\b(?:(?:общий|ежедневный|обычный|сегодняшний) (?:гороскоп|прогноз)|"
+    r"(?:гороскоп|прогноз) на сегодня)\b"
+)
 _OPERATION = re.compile(
     r"\b(?:(?:бес)?платн\w*|приобрет[её]н\w*|куплен\w*|не вижу|"
     r"откр(?:ой|ыть)\w* (?:мне|мой|стар\w*)|"
     r"не могу открыть|чуж(?:ой|ие) (?:разбор|гороскоп)|"
     r"ошибк\w* (?:в|при|на)|доступ к|куда дел\w*|"
-    r"где (?:тут |здесь )?(?:посмотреть |найти |открыть )?"
-    r"(?:мой |мои |свои )?(?:стар\w*|полн\w*|прошл\w*|сохран[её]нн\w*|предыдущ\w*) "
-    r"(?:расклад\w*|разбор\w*|ответ\w*|предсказани\w*)|"
-    r"где (?:тут |здесь )?(?:посмотреть |найти )?(?:мой|мои|свои) "
-    r"(?:ответ\w*|прогноз\w*|разбор\w*|гороскоп\w*|расклад\w*)|"
     r"не (?:приш\w*|приход\w*|получ\w*|открыва\w*|присыл\w*|шли\w*|отправля\w*)|"
     r"(?:перестан\w*|перестать|не хочу|хватит) .{0,16}(?:присыл\w*|слать|получать|отправля\w*)|"
     r"отмен\w*|прекрат\w*|останов\w*|(?:поменя\w*|измен\w*) время|"
@@ -133,6 +138,7 @@ def _eligible_text(message: Message) -> str:
         or getattr(message, "forward_origin", None)
         or _ACCOUNT.search(value)
         or _SERVICE.search(value)
+        or (_LOOKUP.search(value) and not _DAILY.search(value))
         or (_PRIVATE_DATA.search(value) and _DATA_ACTION.search(value))
         or (_PRODUCT.search(value) and _OPERATION.search(value))
         or _DECLINE.fullmatch(value)
