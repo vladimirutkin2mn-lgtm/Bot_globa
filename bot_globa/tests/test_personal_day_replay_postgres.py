@@ -205,6 +205,23 @@ async def test_failed_preset_needs_new_admission_even_after_a_concurrent_lookup(
     assert ready.reading_id != failed.reading_id and len(llm.requests) == 1
     assert ready.visibility is ReadingPreviewVisibility.PREVIEW
 
+    credits = CreditsService(payment_db)
+    await credits.grant(user.id, 1, "paid-after-failure")
+    paid = MonetizedReadingService(
+        payment_db,
+        credits,
+        ReadingService(payment_db, cipher),
+        1,
+        expected_schema=ASTROLOGY_READING_SCHEMA_VERSION,
+    )
+    assert (await paid.unlock_full(ready.reading_id, user.id)).newly_unlocked
+    old_button = await recovered.generate_existing_preview(failed.reading_id, user.id)
+    assert old_button.generation.result is None
+    opened = await recovered.create_preview(user.id, _preset())
+    assert opened.reading_id == ready.reading_id
+    assert opened.visibility is ReadingPreviewVisibility.FULL
+    assert len(llm.requests) == 1 and await credits.balance(user.id) == 0
+
 
 async def test_refund_and_preset_replay_do_not_deadlock(
     payment_db: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
@@ -254,4 +271,67 @@ async def test_refund_and_preset_replay_do_not_deadlock(
     assert replay.result().reading_id == first.reading_id
     assert replay.result().visibility is ReadingPreviewVisibility.PREVIEW
     assert await credits.balance(user.id) == 1
+    assert len(llm.requests) == 1
+
+
+async def test_first_followup_and_paid_preset_replay_do_not_deadlock(
+    payment_db: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first reservation inserts a row with foreign keys to user and reading."""
+    from typing import Any
+
+    from app.db.models import User
+    from app.services.reading_followup import ReadingFollowUpService
+    from tests.test_reading_followup_postgres import AnalyticsRecorder, SlowLLM
+
+    user, cipher, profiles = await _setup(payment_db, 897621)
+    llm = GoldenHoroscopeLLM()
+    readings = ReadingService(payment_db, cipher)
+    case = HoroscopeReadingUseCase.from_services(
+        readings,
+        _generation(payment_db, cipher, profiles, llm),
+        entitlements=PreviewEntitlementService(payment_db),
+        offers=ReadingOffers(payment_db, 1),
+    )
+    first = await case.create_preview(user.id, _preset())
+    credits = CreditsService(payment_db)
+    await credits.grant(user.id, 1, "first-followup-overlap")
+    paid = MonetizedReadingService(
+        payment_db, credits, readings, 1, expected_schema=ASTROLOGY_READING_SCHEMA_VERSION
+    )
+    assert (await paid.unlock_full(first.reading_id, user.id)).newly_unlocked
+    followups = ReadingFollowUpService(
+        payment_db, cipher, SlowLLM(), AnalyticsRecorder(), "fake", "fake-model"
+    )
+
+    reading_locked = asyncio.Event()
+    owner_locked = asyncio.Event()
+    original = AsyncSession.scalar
+
+    async def overlap(session: AsyncSession, *args: Any, **kwargs: Any) -> object:
+        result = await original(session, *args, **kwargs)
+        if result == user.id or isinstance(result, User):
+            owner_locked.set()
+        if (
+            isinstance(result, Reading)
+            and result.id == first.reading_id
+            and not reading_locked.is_set()
+        ):
+            reading_locked.set()
+            # With the wrong order the replay now holds User while waiting on Reading.
+            await asyncio.wait_for(owner_locked.wait(), timeout=5)
+        return result
+
+    monkeypatch.setattr(AsyncSession, "scalar", overlap)
+    async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+        reserve = group.create_task(
+            followups._reserve(first.reading_id, user.id, "Что стоит обдумать?")
+        )
+        await reading_locked.wait()
+        replay = group.create_task(case.create_preview(user.id, _preset()))
+
+    assert reserve.result().claim_id is not None
+    assert replay.result().reading_id == first.reading_id
+    assert replay.result().visibility is ReadingPreviewVisibility.FULL
+    assert await credits.balance(user.id) == 0
     assert len(llm.requests) == 1

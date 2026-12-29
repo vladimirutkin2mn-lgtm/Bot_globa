@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.models import User
-from app.db.reading_models import Persona, ReadingSymbol
+from app.db.reading_models import Persona, Reading, ReadingSymbol
 from app.domain.reading import ReadingStatus, ReadingSymbolInput, SymbolOrientation
 from app.domain.reading_generation import (
     ReadingGenerationClaim,
@@ -16,6 +16,7 @@ from app.domain.reading_generation import (
     ReadingGenerationFinalizeStatus,
     StoredReadingResult,
 )
+from app.repositories.personal_day import replacement_id
 from app.repositories.readings import SqlAlchemyReadingRepository
 from app.services.sensitive_content import SensitiveContentCipher
 
@@ -76,9 +77,17 @@ class SqlAlchemyReadingGenerationStore:
                     ReadingGenerationClaimStatus.READY,
                     ready=StoredReadingResult(payload, symbols),
                 )
-            # The first request can fail after another button tap found its draft.
-            # A replay must not turn that race into a new, unbudgeted generation.
-            if status is ReadingStatus.FAILED and not allow_retry:
+            # A queued button can reach this transaction after generation fails.
+            # Never let an old retry supersede an already purchased replacement.
+            if status is ReadingStatus.FAILED and (
+                not allow_retry
+                or await session.scalar(
+                    select(Reading.id).where(
+                        Reading.id == replacement_id(reading_id),
+                        Reading.user_id == user_id,
+                    )
+                )
+            ):
                 return ReadingGenerationClaim(ReadingGenerationClaimStatus.NOT_READY)
             if status not in {ReadingStatus.DRAFT, ReadingStatus.FAILED}:
                 return ReadingGenerationClaim(ReadingGenerationClaimStatus.NOT_READY)

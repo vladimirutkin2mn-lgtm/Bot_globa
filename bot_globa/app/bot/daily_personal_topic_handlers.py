@@ -34,6 +34,7 @@ def is_personal_day_context(data: dict[str, object]) -> bool:
 
     return (
         data.get("topic") == horoscope_intent.DAY_FORECAST_INTENT
+        and data.get(horoscope_intent.DAY_FOCUS_MENU) is True
         and STORY_CONTINUATION_ID_KEY not in data
     )
 
@@ -134,4 +135,7 @@ async def ask_custom_personal_day_question(
         or callback.message.chat.id != callback.from_user.id
     ):
         return
+    data = await state.get_data()
+    if is_personal_day_context(data):
+        await state.update_data({horoscope_intent.DAY_FOCUS_MENU: False})
     await _restore_current_question(callback.message, state)

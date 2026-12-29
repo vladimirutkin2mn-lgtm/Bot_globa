@@ -427,6 +427,15 @@ class ReadingFollowUpService:
     ) -> _Reservation:
         claim_id = uuid4()
         async with self._sessions.begin() as session:
+            # The first follow-up inserts a row referencing the owner. Use the
+            # same lock order as a simultaneous reading replay and refund.
+            owner = await session.scalar(
+                select(User.id)
+                .where(User.id == user_id, User.privacy_status == "active")
+                .with_for_update()
+            )
+            if owner is None:
+                return _Reservation(_ReserveOutcome.NOT_ELIGIBLE)
             reading = await session.scalar(
                 owned_reading_query(reading_id, user_id).with_for_update(of=Reading)
             )

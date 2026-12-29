@@ -42,10 +42,10 @@ def test_personal_day_focuses_have_server_authored_questions() -> None:
 
 
 def test_quick_day_callbacks_only_apply_to_the_live_day_forecast_topic() -> None:
-    assert is_personal_day_context({"topic": horoscope_intent.DAY_FORECAST_INTENT}) is True
-    assert not is_personal_day_context(
-        {"topic": horoscope_intent.DAY_FORECAST_INTENT, STORY_CONTINUATION_ID_KEY: str(uuid4())}
-    )
+    active = {"topic": horoscope_intent.DAY_FORECAST_INTENT, horoscope_intent.DAY_FOCUS_MENU: True}
+    assert is_personal_day_context(active)
+    assert not is_personal_day_context({"topic": horoscope_intent.DAY_FORECAST_INTENT})
+    assert not is_personal_day_context({**active, STORY_CONTINUATION_ID_KEY: str(uuid4())})
     assert is_personal_day_context({"topic": "love"}) is False
     assert is_personal_day_context({}) is False
 

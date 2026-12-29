@@ -24,7 +24,9 @@ async def test_focus_button_uses_its_own_question_even_if_state_changes(
 ) -> None:
     chat = ChatSession(monkeypatch)
     await chat.state.set_state(HoroscopeStates.waiting_for_question)
-    await chat.state.set_data({"topic": horoscope_intent.DAY_FORECAST_INTENT})
+    await chat.state.set_data(
+        {"topic": horoscope_intent.DAY_FORECAST_INTENT, horoscope_intent.DAY_FOCUS_MENU: True}
+    )
     drafts = CapturingDraftService()
     use_case = HoroscopeReadingUseCase(drafts, CapturingHoroscopeGeneration())
     monkeypatch.setattr(quick, "ensure_consent", AsyncMock(return_value=True))
@@ -133,7 +135,7 @@ async def test_personal_day_callbacks_require_the_owners_own_chat(
 
     chat = ChatSession(monkeypatch)
     await chat.state.set_state(HoroscopeStates.waiting_for_question)
-    initial = {"topic": horoscope_intent.DAY_FORECAST_INTENT}
+    initial = {"topic": horoscope_intent.DAY_FORECAST_INTENT, horoscope_intent.DAY_FOCUS_MENU: True}
     await chat.state.set_data(initial)
     message = _message().model_copy(update={"chat": Chat(id=_USER.id + 1, type=chat_type)})
     callback = CallbackQuery(
@@ -155,3 +157,28 @@ async def test_personal_day_callbacks_require_the_owners_own_chat(
     )
     use_case.create_preview.assert_not_awaited()
     assert await chat.state.get_data() == initial
+
+
+async def test_delayed_focus_after_custom_keeps_free_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    chat = ChatSession(monkeypatch)
+    await chat.state.set_state(HoroscopeStates.waiting_for_question)
+    await chat.state.set_data({"topic": "day_forecast", horoscope_intent.DAY_FOCUS_MENU: True})
+    monkeypatch.setattr(quick, "ensure_consent", AsyncMock(return_value=True))
+    monkeypatch.setattr(quick, "show_screen", AsyncMock())
+    use_case = AsyncMock()
+    callback = CallbackQuery(
+        id="cb", chat_instance="chat", from_user=_USER, message=_message(), data="astro:day:custom"
+    )
+    await quick.ask_custom_personal_day_question(callback, chat.state)
+    await quick.choose_personal_day_focus(
+        callback.model_copy(update={"data": "astro:day:focus:work"}),
+        chat.state,
+        chat.onboarding,
+        use_case,
+        AsyncMock(),
+        "1 сеанс",
+        30,
+    )
+    use_case.create_preview.assert_not_awaited()
+    assert await chat.state.get_state() == HoroscopeStates.waiting_for_question.state
+    assert not quick.is_personal_day_context(await chat.state.get_data())

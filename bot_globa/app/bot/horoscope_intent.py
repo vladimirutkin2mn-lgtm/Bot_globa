@@ -25,6 +25,7 @@ PENDING_HOROSCOPE_INTENT_KEY = "horoscope_pending_intent"
 _STORY_INTENT = "story"
 UPDATE_INTENT = "reading_update"
 DAY_FORECAST_INTENT = "day_forecast"
+DAY_FOCUS_MENU = "day_focus_menu"
 
 PERSONAL_DAILY_PROMPT = (
     "✨ Сегодня для вас\n\n"
@@ -141,7 +142,9 @@ async def resume_horoscope_intent(message: Message, state: FSMContext) -> bool:
     if intent is None:
         return False
     await state.clear()
-    await state.update_data(topic=intent.topic)
+    await state.set_data(
+        {"topic": intent.topic, DAY_FOCUS_MENU: intent.topic == DAY_FORECAST_INTENT}
+    )
     await state.set_state(HoroscopeStates.waiting_for_question)
     await show_screen(
         message,

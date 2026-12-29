@@ -21,6 +21,10 @@ from app.domain.birth_profile import (
 from app.domain.reading import ReadingStatus
 
 
+def replacement_id(reading_id: UUID) -> UUID:
+    return uuid5(reading_id, "replacement")
+
+
 async def personal_day_reading(
     session: AsyncSession, user_id: UUID, persona_id: UUID, topic: str, focus: str
 ) -> tuple[UUID, Reading | None]:
@@ -65,7 +69,7 @@ async def personal_day_reading(
         if reading.status in {ReadingStatus.DELETED.value, ReadingStatus.FAILED.value}:
             # A failure needs fresh admission. Deletion must not resurrect content
             # or reuse the old financial keys.
-            reading_id = uuid5(reading_id, "replacement")
+            reading_id = replacement_id(reading_id)
             continue
         if reading.status == ReadingStatus.FULL_READY.value:
             await _require_live_payment(session, reading)

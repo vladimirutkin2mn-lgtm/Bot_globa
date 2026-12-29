@@ -1335,7 +1335,11 @@ class HoroscopeHandlers:
         story_id = continuation_story_id(data)
         if personal_day_focus is not None:
             # Another button can change the FSM while onboarding resolves this click.
-            if topic != horoscope_intent.DAY_FORECAST_INTENT or story_id is not None:
+            if (
+                topic != horoscope_intent.DAY_FORECAST_INTENT
+                or story_id is not None
+                or data.get(horoscope_intent.DAY_FOCUS_MENU) is not True
+            ):
                 return
             question = horoscope_intent.PERSONAL_DAILY_FOCUS_QUESTIONS.get(personal_day_focus)
         else:
