@@ -30,6 +30,7 @@ from app.bot.pricing import product_price_label
 from app.bot.rate_limit import FixedWindowRateLimiter, RateLimitMiddleware
 from app.bot.reading_feedback_handlers import router as reading_feedback_router
 from app.bot.reading_followup_handlers import create_reading_followup_router
+from app.bot.reading_refund_retry import ReadingRetryNavigation
 from app.bot.reading_safety_middleware import ReadingSafetyHandoffMiddleware
 from app.bot.reading_story_continuation_handlers import router as reading_story_continuation_router
 from app.bot.reading_story_handlers import router as reading_story_router
@@ -211,6 +212,9 @@ def create_dispatcher(
     safety_middleware = ReadingSafetyHandoffMiddleware()
     dispatcher.message.outer_middleware(rate_middleware)
     dispatcher.callback_query.outer_middleware(rate_middleware)
+    retry_navigation = ReadingRetryNavigation()
+    dispatcher.message.outer_middleware(retry_navigation)
+    dispatcher.callback_query.outer_middleware(retry_navigation)
     dispatcher.message.outer_middleware(safety_middleware)
     dispatcher.callback_query.outer_middleware(safety_middleware)
     followup_navigation = FollowUpNavigationMiddleware()

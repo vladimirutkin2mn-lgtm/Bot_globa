@@ -211,7 +211,9 @@ async def test_technical_failure_refunds_reading_spend_exactly_once(
     second = await monetized.unlock_full(reading.id, user.id)
 
     assert first.status is MonetizedReadingStatus.TECHNICAL_FAILURE_REFUNDED
-    assert second.status is MonetizedReadingStatus.NOT_FOUND
+    assert second.status is MonetizedReadingStatus.TECHNICAL_FAILURE_ALREADY_REFUNDED
+    assert first.retry_after_refund is not None
+    assert second.retry_after_refund == first.retry_after_refund
     assert await credits.balance(user.id) == PRICE
     async with payment_db() as session:
         spend = await session.scalar(

@@ -42,6 +42,8 @@ pytest \
   tests/test_reading_generation_store_postgres.py::test_claim_is_exactly_once_and_contains_decrypted_source \
   tests/test_monetized_reading_postgres.py::test_paid_reading_unlock_is_exactly_once_under_concurrency \
   tests/test_monetized_reading_postgres.py::test_technical_failure_refunds_reading_spend_exactly_once \
+  tests/test_reading_refund_retry.py::test_only_a_fresh_confirmation_can_restart_a_reversed_spend \
+  tests/test_reading_refund_retry.py::test_stopped_retry_can_resume_but_old_charge_never_grants_access \
   tests/test_shared_preview_entitlement_postgres.py::test_reading_preview_consumes_shared_entitlement_and_blocks_analysis \
   tests/test_shared_preview_entitlement_postgres.py::test_analysis_and_reading_reservations_are_mutually_exclusive \
   tests/test_oracle_memory_postgres.py::test_memory_requires_explicit_consent_and_encrypts_value_at_rest \

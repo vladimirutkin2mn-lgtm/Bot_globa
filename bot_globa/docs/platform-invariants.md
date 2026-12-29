@@ -9,7 +9,13 @@ This document defines the production-sensitive behavior inherited from the Heart
 - Concurrent spends cannot make a user balance negative.
 - A retry of the same spend returns the existing outcome instead of writing another debit.
 - A refund reverses one exact spend and is itself exactly once.
-- A refunded spend cannot later grant full access.
+- A refunded spend cannot later grant full access. A technical reversal before the grant
+  restores the balance. An ordinary callback offers the exact cost again without spending.
+  Only a new explicit choice bound to the last reversed spend can start a fresh attempt.
+  A price change invalidates the choice. The first debit keeps its original key. Each
+  new attempt has a unique key tied to its predecessor, so replaying an earlier choice
+  cannot debit again. A committed debit awaiting promotion is resumed without a new charge.
+  A delivery error after access was granted never starts a new attempt.
 - Ownership is checked for spend, unlock and refund operations; identifiers from another user reveal no transaction or artifact details.
 - Purchased credits never expire. Credits granted by a subscription period lapse once that period has closed, through a compensating `expiry` transaction rather than any deletion, so the balance stays a plain sum of immutable rows.
 - Spending is charged against lapsing subscription credits before purchased ones, an expiry never removes more than its own period granted, and it can never drive a balance negative.

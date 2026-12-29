@@ -52,6 +52,7 @@ class MonetizedReadingResult:
     result: ReadingResult | AstrologyReadingResult | None = None
     balance: int | None = None
     newly_unlocked: bool = False
+    retry_after_refund: UUID | None = None
 
 
 class MonetizedReadingService:
@@ -78,7 +79,9 @@ class MonetizedReadingService:
     def price_credits(self) -> int:
         return self._price
 
-    async def unlock_full(self, reading_id: UUID, user_id: UUID) -> MonetizedReadingResult:
+    async def unlock_full(
+        self, reading_id: UUID, user_id: UUID, *, retry_after_refund: UUID | None = None
+    ) -> MonetizedReadingResult:
         clear_reading_funnel_signal()
         state = await self._state(reading_id, user_id)
         if state is None:
@@ -97,7 +100,17 @@ class MonetizedReadingService:
         if state.access_level == ReadingAccess.FULL.value:
             return MonetizedReadingResult(MonetizedReadingStatus.FULL_COMPLETED, result)
 
-        spent = await self._credits.spend_reading(user_id, reading_id, self._price)
+        if retry_after_refund is None:
+            spent = await self._credits.spend_reading(user_id, reading_id, self._price)
+        else:
+            spent = await self._credits.spend_reading(
+                user_id, reading_id, self._price, retry_after_refund=retry_after_refund
+            )
+        if spent.outcome is SpendOutcome.ALREADY_SPENT_REFUNDED:
+            return MonetizedReadingResult(
+                MonetizedReadingStatus.TECHNICAL_FAILURE_ALREADY_REFUNDED,
+                retry_after_refund=spent.refunded_spend_id,
+            )
         if spent.outcome is SpendOutcome.INSUFFICIENT_BALANCE:
             record_reading_funnel_signal(
                 ReadingFunnelOutcome.PAYWALL_REQUIRED,
@@ -186,5 +199,5 @@ class MonetizedReadingService:
         elif refund is RefundOutcome.ALREADY_REFUNDED:
             status = MonetizedReadingStatus.TECHNICAL_FAILURE_ALREADY_REFUNDED
         else:
-            status = MonetizedReadingStatus.TECHNICAL_FAILURE_REFUND_FAILED
-        return MonetizedReadingResult(status)
+            return MonetizedReadingResult(MonetizedReadingStatus.TECHNICAL_FAILURE_REFUND_FAILED)
+        return MonetizedReadingResult(status, retry_after_refund=spend_id)

@@ -3,7 +3,8 @@
 from collections.abc import Mapping
 from uuid import UUID
 
-from aiogram import Router
+from aiogram import F, Router
+from aiogram.enums import ChatType
 from aiogram.filters import BaseFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
@@ -16,6 +17,13 @@ from app.bot.keyboards import products_keyboard
 from app.bot.persona_flow import PersonaReadingBundle
 from app.bot.persona_flows import MVP_READING_FLOWS
 from app.bot.persona_handlers import PersonaReadingHandlers
+from app.bot.reading_refund_retry import (
+    RETRY_PREFIX,
+    RetryChoice,
+    offer_retry,
+    retry_unavailable,
+    take_retry,
+)
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen, show_thinking
 from app.config import Settings
@@ -25,7 +33,11 @@ from app.domain.reading_checkout_resume import (
     parse_reading_resume_callback,
 )
 from app.services.horoscope_reading import HoroscopeReadingUseCase
-from app.services.monetized_reading import MonetizedReadingService, MonetizedReadingStatus
+from app.services.monetized_reading import (
+    MonetizedReadingResult,
+    MonetizedReadingService,
+    MonetizedReadingStatus,
+)
 from app.services.onboarding import OnboardingService
 from app.services.oracle_memory import OracleMemoryService
 
@@ -44,11 +56,11 @@ class StoryReadingCheckoutFilter(BaseFilter):
         return {"story_checkout_target": target}
 
 
+@router.callback_query(F.data.startswith(RETRY_PREFIX))
 @router.callback_query(StoryReadingCheckoutFilter())
 async def resume_story_reading(
     callback: CallbackQuery,
     state: FSMContext,
-    story_checkout_target: ReadingCheckoutTarget,
     onboarding: OnboardingService,
     persona_readings: Mapping[str, PersonaReadingBundle],
     billing_catalog: BillingCatalog,
@@ -58,17 +70,30 @@ async def resume_story_reading(
     horoscope_renderer: HoroscopeRenderer,
     reading_full_price_label: str,
     oracle_memory: OracleMemoryService | None = None,
+    story_checkout_target: ReadingCheckoutTarget | None = None,
 ) -> None:
     """Use the normal unlock services while preserving the story across a paywall."""
 
     await callback.answer()
-    if not isinstance(callback.message, Message):
+    if (
+        not isinstance(callback.message, Message)
+        or callback.message.chat.type != ChatType.PRIVATE
+        or callback.from_user.id != callback.message.chat.id
+    ):
         return
     user = await onboarding.current_user(callback.from_user.id)
     if user is None:
         await state.clear()
         await callback.message.answer("Сначала отправьте /start.")
         return
+
+    retry = None
+    if story_checkout_target is None:
+        retry = await take_retry(state, callback.data)
+        if retry is None:
+            await retry_unavailable(callback.message)
+            return
+        story_checkout_target = retry.target
 
     if story_checkout_target.persona_code == HOROSCOPE_FLOW.persona_code:
         await _resume_astrology(
@@ -83,6 +108,7 @@ async def resume_story_reading(
             billing_settings,
             reading_full_price_label,
             oracle_memory,
+            retry,
         )
         return
 
@@ -96,7 +122,11 @@ async def resume_story_reading(
     reading_id = story_checkout_target.reading_id
     await show_screen(callback.message, Scene.UNLOCKING, "Открываю полный разбор…", state=state)
     await show_thinking(callback.message)
-    unlocked = await bundle.monetized.unlock_full(reading_id, user.id)
+    unlocked = await _open(
+        callback.message, state, story_checkout_target, user.id, bundle.monetized, retry
+    )
+    if unlocked is None:
+        return
     if unlocked.status is MonetizedReadingStatus.INSUFFICIENT_CREDITS:
         await show_screen(
             callback.message,
@@ -145,10 +175,13 @@ async def _resume_astrology(
     billing_settings: Settings,
     price_label: str,
     oracle_memory: OracleMemoryService | None,
+    retry: RetryChoice | None,
 ) -> None:
     reading_id = target.reading_id
     await show_screen(message, Scene.UNLOCKING, "Открываю полный разбор…", state=state)
-    unlocked = await monetized.unlock_full(reading_id, user_id)
+    unlocked = await _open(message, state, target, user_id, monetized, retry)
+    if unlocked is None:
+        return
     if unlocked.status is MonetizedReadingStatus.INSUFFICIENT_CREDITS:
         await show_screen(
             message,
@@ -182,3 +215,25 @@ async def _resume_astrology(
         state=state,
         reply_markup=HOROSCOPE_FLOW.result_keyboard(),
     )
+
+
+async def _open(
+    message: Message,
+    state: FSMContext,
+    target: ReadingCheckoutTarget,
+    user_id: UUID,
+    monetized: MonetizedReadingService,
+    retry: RetryChoice | None,
+) -> MonetizedReadingResult | None:
+    if retry is None:
+        result = await monetized.unlock_full(target.reading_id, user_id)
+    else:
+        if retry.cost != monetized.price_credits:
+            await retry_unavailable(message)
+            return None
+        result = await monetized.unlock_full(
+            target.reading_id, user_id, retry_after_refund=retry.spend_id
+        )
+    if await offer_retry(message, state, result, target, monetized):
+        return None
+    return result

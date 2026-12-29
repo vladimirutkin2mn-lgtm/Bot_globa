@@ -24,8 +24,17 @@ async def test_only_the_request_granting_access_counts_the_unlock(
     charged, resume = asyncio.Event(), asyncio.Event()
 
     class DelayedCredits(CreditsService):
-        async def spend_reading(self, user_id: UUID, reading_id: UUID, amount: int) -> SpendResult:
-            spent = await super().spend_reading(user_id, reading_id, amount)
+        async def spend_reading(
+            self,
+            user_id: UUID,
+            reading_id: UUID,
+            amount: int,
+            *,
+            retry_after_refund: UUID | None = None,
+        ) -> SpendResult:
+            spent = await super().spend_reading(
+                user_id, reading_id, amount, retry_after_refund=retry_after_refund
+            )
             if spent.outcome is SpendOutcome.SPENT:
                 charged.set()
                 await resume.wait()
