@@ -173,7 +173,12 @@ async def _exercise_dispatcher() -> None:
                 telegram_payment_charge_id="synthetic",
                 provider_payment_charge_id="test",
             )
-            for kind in ("supergroup", "private"):
+            for kind, owner in (("supergroup", False), ("private", True), ("private", False)):
+                destination = message(kind)
+                if kind == "private" and not owner:
+                    destination = destination.model_copy(
+                        update={"chat": Chat(id=actor.id + 1, type=kind)}
+                    )
                 stars.side_effect = [
                     SimpleNamespace(outcome="completed", subscription=False),
                     SimpleNamespace(outcome="manual_review"),
@@ -182,9 +187,9 @@ async def _exercise_dispatcher() -> None:
                 for _ in range(3):
                     screen.reset_mock()
                     stars.reset_mock()
-                    await send(message(kind).model_copy(update={"successful_payment": receipt}))
+                    await send(destination.model_copy(update={"successful_payment": receipt}))
                     stars.assert_awaited_once()
-                    assert screen.await_count == int(kind == "private")
+                    assert screen.await_count == int(owner)
     finally:
         await close_dispatcher(dp)
         await bot.session.close()

@@ -8,6 +8,7 @@ from aiogram.types import Message
 
 from app.bot import texts
 from app.bot.keyboards import main_menu_keyboard
+from app.bot.personal_routing import has_reflection_context
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.domain.love_contact import contains_contact, requests_unwanted_contact
@@ -83,7 +84,7 @@ _OPERATION = re.compile(
     r"в ч[её]м разница|чем отлича\w*|(?:по)?подробн\w* про ваш|"
     r"какие .{0,14}виды|вы (?:правда )?делаете)\b"
 )
-_METHOD = r"(?:таро|расклад\w*|прогноз\w*|гадать|гороскоп\w*|разбор\w*)"
+_METHOD = r"(?:таро|расклад\w*|прогноз\w*|гадать|гороскоп\w*|(?:внутренн\w* )?разбор\w*)"
 _REFUSAL = (
     r"(?:(?:мне|меня|я) )?(?:больше |уже )?не "
     r"(?:нужен|нужн[оыа]|хочу|надо|просил[аи]?|интересу(?:ет|ют)|интерес(?:ен|ны|но|на))"
@@ -95,6 +96,21 @@ _DECLINE = re.compile(
     rf"(?:{_REFUSAL}(?: (?:никак\w* )?{_METHOD})?|"
     rf"{_METHOD} (?:(?:от вас|по утрам|по вечерам|каждый день) )*{_REFUSAL})[,.! ]*"
 )
+_CANCEL_PERSONAL = re.compile(
+    r"(?:(?:я )?(?:отказываюсь от (?:этого |внутреннего )?разбора|"
+    r"не соглас(?:ен|на) на обработку (?:моих )?(?:персональных )?данных)|"
+    r"нет[, ]+спасибо|не хочу[, ]+спасибо|(?:я )?передумал[аи]?|хватит|назад|"
+    r"не (?:надо|хочу|нужно) (?:ничего )?разбирать|"
+    r"(?:мне |я )?не (?:хочу|нужен|надо) внутренний разбор|"
+    r"внутренний разбор (?:мне )?не (?:нужен|надо|хочу))"
+)
+
+
+def cancels_personal_input(value: str) -> bool:
+    """Only a standalone refusal cancels a draft. Leave mixed requests to routing."""
+    return _CANCEL_PERSONAL.fullmatch(value.rstrip(".!? ")) is not None
+
+
 _REQUEST = re.compile(
     r"\b(?:стоит ли|ли мне|что (?:я|мне|меня|сейчас|сегодня|будет)|чего ждать|для меня|"
     r"ситуаци\w*|перестать|постоянно|каждый раз|себ[ея]|сомнева\w*|волнуюсь|"
@@ -153,6 +169,7 @@ def _eligible_text(message: Message, *, boundary_reply: bool = False) -> str:
         or (_PRIVATE_DATA.search(value) and _DATA_ACTION.search(value))
         or (_PRODUCT.search(value) and _OPERATION.search(value))
         or _DECLINE.fullmatch(value)
+        or cancels_personal_input(value)
     ):
         return ""
     if any(
@@ -173,7 +190,12 @@ def _has_context(value: str) -> bool:
     words = len(value.split())
     if words < 2:
         return False
-    if _REQUEST.search(value) or _SITUATION.search(value) or asks_about_invitation(value):
+    if (
+        _REQUEST.search(value)
+        or _SITUATION.search(value)
+        or asks_about_invitation(value)
+        or has_reflection_context(value)
+    ):
         return True
     return words >= 4 and (
         " или " in value

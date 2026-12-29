@@ -1,0 +1,217 @@
+"""A reflection entry accepts the next message, with or without an explicit topic."""
+
+import asyncio
+import subprocess
+import sys
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+from aiogram import Bot
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.storage.base import StorageKey
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import CallbackQuery, Chat, Message, User
+
+from app.bot.consent import PERSONAL_ACCEPT
+from app.bot.home_question import HOME_QUESTION
+from app.bot.main import close_dispatcher, create_dispatcher
+from app.bot.persona_flows import MYSTICAL_PSYCHOLOGIST_FLOW as PSY
+from app.bot.personal_oracle_handlers import PENDING_QUESTION_KEY
+from app.bot.states import IntakeStates, OnboardingStates
+from app.config import Settings
+from app.services.persona_reading import PersonaPreviewRequest
+from tests.telegram_doubles import shown_texts
+from tests.test_daily_horoscope_handlers import RecordingSession
+from tests.test_persona_telegram import _outcome
+
+
+def test_reflection_intake_with_real_routers() -> None:
+    # A shared router can be attached to only one dispatcher per process.
+    subprocess.run([sys.executable, "-m", __name__], check=True, timeout=90)
+
+
+async def _exercise() -> None:
+    settings = Settings()
+    session = RecordingSession()
+    bot = Bot(settings.telegram_bot_token.get_secret_value(), session=session)
+    dp = create_dispatcher(settings, bot=bot)
+    actor = User(id=42, is_bot=False, first_name="Test")
+    state = FSMContext(MemoryStorage(), StorageKey(bot.id, actor.id, actor.id))
+    onboarding, use_case = AsyncMock(), AsyncMock()
+    user = SimpleNamespace(id=uuid4(), privacy_status="active")
+    onboarding.current_user.return_value = user
+    onboarding.analysis_allowed.return_value = True
+    preview = _outcome(with_symbols=False)
+    use_case.create_draft.return_value = preview.reading_id
+    use_case.draw_symbols.return_value = ()
+    use_case.generate_existing_preview.return_value = preview
+    readings = {PSY.persona_code: SimpleNamespace(use_case=use_case, full_price_label="test")}
+
+    async def send(value: str, *, click: bool = False, foreign: bool = False) -> list[str]:
+        message = Message(
+            message_id=1,
+            date=datetime.now(UTC),
+            from_user=actor,
+            chat=Chat(id=actor.id + int(foreign), type="private"),
+            text=value,
+        ).as_(bot)
+        event = (
+            CallbackQuery(
+                id="q", chat_instance="test", from_user=actor, message=message, data=value
+            ).as_(bot)
+            if click
+            else message
+        )
+        start = len(session.methods)
+        await dp.propagate_event(
+            "callback_query" if click else "message",
+            event,
+            **dict(
+                dp.workflow_data,
+                bot=bot,
+                state=state,
+                raw_state=await state.get_state(),
+                privacy_retention_days=30,
+                onboarding=onboarding,
+                persona_readings=readings,
+                oracle_analytics=AsyncMock(),
+                numa_product_analytics=AsyncMock(),
+            ),
+        )
+        return shown_texts(session.methods[start:])
+
+    async def enter(action: str) -> None:
+        assert PSY.texts.welcome in await send(action, click=not action.startswith("/"))
+        assert await state.get_state() == IntakeStates.waiting_for_conversation.state
+        assert (await state.get_data())["personal_oracle_mode"] == "psy"
+        assert getattr(session.methods[-1], "reply_markup", None) == PSY.topics_keyboard()
+        use_case.create_draft.assert_not_awaited()
+
+    async def expect_preview(text: str, topic: str) -> None:
+        shown = await send(text)
+        use_case.create_draft.assert_awaited_once_with(
+            user.id, PersonaPreviewRequest(topic=topic, question=text)
+        )
+        use_case.generate_existing_preview.assert_awaited_once_with(preview.reading_id, user.id)
+        result = preview.generation.result
+        assert result is not None and any(result.opening in part for part in shown)
+        assert await state.get_state() is None
+        use_case.reset_mock()
+
+    question = "Почему я каждый раз выбираю недоступных людей?"
+    try:
+        with patch("app.bot.rate_limit.FixedWindowRateLimiter.allow", return_value=True):
+            for entry in ("menu:psy", "/psy", "/start psy", "psy:new"):
+                await enter(entry)
+                await send("oracle:route:love", click=True)
+                await expect_preview(question, "repeating_pattern")
+
+            # A foreign message or button must not even replace a private draft.
+            await enter("menu:psy")
+            original = await state.get_data()
+            assert not await send(question, foreign=True)
+            assert not await send("psy:topic:work", click=True, foreign=True)
+            assert await state.get_data() == original
+            assert await state.get_state() == IntakeStates.waiting_for_conversation.state
+            use_case.create_draft.assert_not_awaited()
+
+            # A work decision normally goes to Tarot. Here the practice is explicit.
+            await enter("/psy")
+            await expect_preview("Стоит ли мне менять работу?", "work")
+
+            # A manual topic overrides automatic classification until the user goes back.
+            await enter("/psy")
+            await send("psy:topic:work", click=True)
+            assert await state.get_state() == PSY.states.waiting_for_question.state
+            assert any(
+                PSY.topic_examples["work"] in s for s in await send("psy:example", click=True)
+            )
+            await expect_preview(question, "work")
+            await send("psy:topic:work", click=True)
+            await enter("psy:new")
+            await expect_preview(question, "repeating_pattern")
+
+            onboarding.analysis_allowed.return_value = False
+            await send("/start psy")
+            assert await state.get_state() == OnboardingStates.waiting_for_consent.state
+            await send("onboarding:consent:love", click=True)
+            onboarding.accept_consent.assert_not_awaited()
+            onboarding.analysis_allowed.return_value = True
+            await enter("onboarding:consent:psy")
+            onboarding.accept_consent.assert_awaited_once_with(actor.id)
+
+            # Recheck permission on text, even when it was granted at entry.
+            onboarding.analysis_allowed.return_value = False
+            onboarding.accept_consent.reset_mock()
+            await send(question)
+            draft = await state.get_data()
+            assert draft[PENDING_QUESTION_KEY] == question
+            use_case.create_draft.assert_not_awaited()
+            onboarding.analysis_allowed.return_value = True
+            await send(draft[PERSONAL_ACCEPT], click=True)
+            await send(draft[PERSONAL_ACCEPT], click=True)
+            onboarding.accept_consent.assert_awaited_once_with(actor.id)
+            use_case.create_draft.assert_awaited_once_with(
+                user.id, PersonaPreviewRequest(topic="repeating_pattern", question=question)
+            )
+            use_case.reset_mock()
+
+            onboarding.analysis_allowed.return_value = False
+            onboarding.accept_consent.reset_mock()
+            for refusal in (
+                "Я отказываюсь от внутреннего разбора.",
+                "Не согласна на обработку данных",
+                "Нет, спасибо.",
+                "Внутренний разбор не нужен",
+                "Мне не нужен внутренний разбор",
+                "Я передумала",
+                "Хватит",
+                "Назад",
+                "Не надо ничего разбирать",
+            ):
+                await send("/psy")
+                await send(question)
+                old_button = (await state.get_data())[PERSONAL_ACCEPT]
+                await send(refusal)
+                assert (await state.get_data())[HOME_QUESTION] is True
+                await send(old_button, click=True)
+                onboarding.accept_consent.assert_not_awaited()
+                use_case.create_draft.assert_not_awaited()
+            onboarding.analysis_allowed.return_value = True
+
+            # Legacy consent without a retained question should reopen reflection.
+            await state.set_state(OnboardingStates.waiting_for_consent)
+            await state.set_data({"personal_oracle_mode": "psy"})
+            await enter("oracle:consent:psy")
+            await send("psy:menu", click=True)
+            assert (await state.get_data())[HOME_QUESTION] is True
+            assert "personal_oracle_mode" not in await state.get_data()
+
+            for by_topic in (False, True):
+                await enter("menu:psy")
+                if by_topic:
+                    await send("psy:topic:love", click=True)
+                pending = await state.get_state()
+                assert await send("Почему не прошёл платёж?")
+                assert await send("Мой адрес test@example.test")
+                assert await send("Как купить ещё один разбор?")
+                assert await send("Как перестать переживать, что мне не пришёл ответ?")
+                assert await send("привет")
+                assert await state.get_state() == pending
+                await send("Не хочу внутренний разбор")
+                assert (await state.get_data())[HOME_QUESTION] is True
+                use_case.create_draft.assert_not_awaited()
+
+            await enter("/psy")
+            assert await send("Я не хочу жить")
+            assert await state.get_state() is None
+            use_case.create_draft.assert_not_awaited()
+    finally:
+        await close_dispatcher(dp)
+        await bot.session.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(_exercise())

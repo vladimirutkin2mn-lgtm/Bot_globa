@@ -5,7 +5,7 @@ import re
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 
-from app.bot.home_question import show_home
+from app.bot.home_question import cancels_personal_input, show_home
 from app.domain.love_contact import contains_contact, requests_unwanted_contact
 
 PRIVACY_HINT = (
@@ -24,12 +24,14 @@ _CONTACT_ENTITIES = frozenset(
     {"mention", "text_mention", "phone_number", "email", "url", "text_link", "bank_card"}
 )
 _DECLINE = re.compile(
-    r"(?:(?:я )?(?:больше )?не (?:хочу|нуж\w*|надо)(?: (?:любовн\w* |эт\w* )?"
+    r"(?:(?:я )?(?:больше )?не (?:хочу|нуж\w*|надо)(?: (?:любовн\w* |внутренн\w* |эт\w* )?"
     r"(?:разбор\w*|оракул\w*|анализ\w*)(?: отношени\w*)?)?|стоп|отмена|отмени разбор)"
 )
 _ACCOUNT = re.compile(
     r"\b(?:баланс\w* (?:сеанс\w*|разбор\w*)|(?:мой|посмотреть|проверить|где|узнать) баланс|"
     r"сколько (?:у меня |осталось )*сеанс\w*|платеж\w*|оплат\w* (?:разбор\w*|сеанс\w*)|"
+    r"сколько стоит (?:внутренний )?разбор|купи\w* (?:ещ[её] )?(?:один )?"
+    r"(?:внутренний )?разбор\w*|пополн\w* баланс|"
     r"подписк\w* (?:numa|нума)|отключить подписку|возврат денег)\b"
 )
 
@@ -46,7 +48,7 @@ def love_input_hint(
     ):
         return PRIVACY_HINT
     current = " ".join((context or question).casefold().split())
-    if _DECLINE.fullmatch(current.rstrip(".!? ")):
+    if _DECLINE.fullmatch(current.rstrip(".!? ")) or cancels_personal_input(current):
         return CANCEL_HINT
     value = " ".join(f"{question} {context or ''}".casefold().replace("ё", "е").split())
     if contains_contact(value):

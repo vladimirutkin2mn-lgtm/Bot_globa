@@ -2,6 +2,8 @@
 
 from aiogram.fsm.state import State, StatesGroup
 
+DIRECT_MODE_KEY = "personal_oracle_mode"
+
 
 class OnboardingStates(StatesGroup):
     waiting_for_consent = State()

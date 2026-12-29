@@ -6,7 +6,7 @@ import logging
 from aiogram import Bot, Dispatcher
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.bot.chat_scope_handlers import restrict_personal_routes
+from app.bot.chat_scope_handlers import PrivateChatOwner, restrict_personal_routes
 from app.bot.chat_scope_handlers import router as chat_scope_router
 from app.bot.commands import configure_commands
 from app.bot.core_handlers import router as core_router
@@ -215,6 +215,9 @@ def create_dispatcher(
     )
     rate_middleware = RateLimitMiddleware(FixedWindowRateLimiter())
     safety_middleware = ReadingSafetyHandoffMiddleware()
+    owner = PrivateChatOwner()
+    dispatcher.message.outer_middleware(owner)
+    dispatcher.callback_query.outer_middleware(owner)
     dispatcher.message.outer_middleware(rate_middleware)
     dispatcher.callback_query.outer_middleware(rate_middleware)
     retry_navigation = ReadingRetryNavigation()

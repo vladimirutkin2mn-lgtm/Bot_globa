@@ -199,6 +199,7 @@ async def complete_stars_payment(
     payment = message.successful_payment
     if message.from_user is None or payment is None or payment.currency != "XTR":
         return
+    can_reply = message.chat.type == ChatType.PRIVATE and message.chat.id == message.from_user.id
     try:
         completed = await telegram_stars.complete_successful(
             message.from_user.id,
@@ -218,7 +219,7 @@ async def complete_stars_payment(
             ),
         )
     except TelegramStarsStateError:
-        if message.chat.type != ChatType.PRIVATE:
+        if not can_reply:
             return
         await show_screen(
             message,
@@ -228,7 +229,7 @@ async def complete_stars_payment(
             state=state,
         )
         return
-    if message.chat.type != ChatType.PRIVATE:
+    if not can_reply:
         return
     if completed.outcome not in {"completed", "already_completed"}:
         await show_screen(

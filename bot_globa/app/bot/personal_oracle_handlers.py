@@ -32,7 +32,7 @@ from app.bot.love_intake import (
     love_input_hint,
 )
 from app.bot.persona_flow import QUESTION_LIMIT, PersonaFlow
-from app.bot.persona_flows import LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW
+from app.bot.persona_flows import LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW, REFLECTION_HINT
 from app.bot.persona_handlers import PersonaReadingHandlers, PersonaReadings
 from app.bot.personal_routing import (
     RouteChoice,
@@ -44,7 +44,7 @@ from app.bot.personal_routing import (
 from app.bot.safety_intake import SafetyIntake, state_name
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
-from app.bot.states import IntakeStates, OnboardingStates
+from app.bot.states import DIRECT_MODE_KEY, IntakeStates, OnboardingStates
 from app.providers.analytics import OracleProductEvent
 from app.services.birth_profile import BirthProfileService
 from app.services.onboarding import OnboardingService, TelegramIdentity
@@ -74,8 +74,7 @@ _ROUTE_KEY = "personal_oracle_route_token"
 # The safety middleware rechecks drafts saved by earlier releases on either resume action.
 PERSONAL_QUESTION_RESUME_PREFIXES = (_CONSENT_PREFIX, _ROUTE_PREFIX, SCOPE_PREFIX)
 PENDING_QUESTION_KEY = DRAFT_QUESTION_KEY
-_DIRECT_MODE_KEY = "personal_oracle_mode"
-_DIRECT_PRACTICES = frozenset({"tarot", "love"})
+_DIRECT_PRACTICES = frozenset({"tarot", "love", "psy"})
 
 AUTO_PROMPT = (
     "✨ <b>Расскажите Numa</b>\n\n"
@@ -103,7 +102,11 @@ def route_feedback(choice: RouteChoice) -> str:
     if choice.flow is LOVE_ORACLE_FLOW:
         return "💞 Любовный оракул · посмотрим, что видно по поступкам и о чём пока рано судить."
     if choice.flow is MYSTICAL_PSYCHOLOGIST_FLOW:
-        return "🌙 Здесь важнее повторяющийся внутренний сценарий. Сделаю внутренний разбор…"
+        if choice.topic == "repeating_pattern":
+            return "🌙 Внутренний разбор · посмотрим, что повторяется и в какой момент."
+        if choice.topic == "decision":
+            return "🌙 Внутренний разбор · посмотрим, что тянет вас в разные стороны."
+        return "🌙 Внутренний разбор · посмотрим, что могло вызвать вашу реакцию."
     if choice.topic == "work":
         return "🔮 Здесь вопрос про работу и решения. Посмотрю через Таро…"
     if choice.topic == "decision":
@@ -189,8 +192,8 @@ async def capture_question_before_consent(
         await message.answer(INVALID_QUESTION)
         return
     data = await state.get_data()
-    raw_mode = data.get(_DIRECT_MODE_KEY) or data.get(consent.DESTINATION)
-    if raw_mode in ("love", "auto", None):
+    raw_mode = data.get(DIRECT_MODE_KEY) or data.get(consent.DESTINATION)
+    if raw_mode in ("love", "psy", "auto", None):
         hint = love_input_hint(question, message)
         if (
             hint == BOUNDARY_HINT
@@ -199,7 +202,7 @@ async def capture_question_before_consent(
         ):
             return
         if hint and (
-            raw_mode == "love"
+            raw_mode in ("love", "psy")
             or hint == BOUNDARY_HINT
             or (hint == CANCEL_HINT and PENDING_QUESTION_KEY in data)
         ):
@@ -208,6 +211,8 @@ async def capture_question_before_consent(
         if hint == PRIVACY_HINT:
             return
     if not accepts_question(message, home=False):
+        if raw_mode == "psy":
+            await message.answer(REFLECTION_HINT)
         return
     if data.get(HOME_QUESTION) and not accepts_question(message, home=True):
         await show_screen(
@@ -220,14 +225,14 @@ async def capture_question_before_consent(
         return
     mode = (
         raw_mode
-        if isinstance(raw_mode, str) and raw_mode in {*_DIRECT_PRACTICES, "astro", "psy"}
+        if isinstance(raw_mode, str) and raw_mode in {*_DIRECT_PRACTICES, "astro"}
         else "auto"
     )
     if data.get(_DETAILS_OPEN):
         await message.answer("Вернитесь к условиям, чтобы продолжить.")
         return
     await state.update_data(
-        {_DIRECT_MODE_KEY: mode, PENDING_QUESTION_KEY: question, HOME_QUESTION: False}
+        {DIRECT_MODE_KEY: mode, PENDING_QUESTION_KEY: question, HOME_QUESTION: False}
     )
     await state.set_state(OnboardingStates.waiting_for_consent)
     await show_screen(
@@ -246,7 +251,7 @@ async def personal_consent_details(
     """Showing or dismissing the privacy policy never grants consent."""
 
     data = await state.get_data()
-    mode = data.get(_DIRECT_MODE_KEY)
+    mode = data.get(DIRECT_MODE_KEY)
     opening = callback.data == CONSENT_DETAILS
     if (
         not isinstance(callback.message, Message)
@@ -286,7 +291,7 @@ async def accept_personal_oracle_consent(
     data = await state.get_data()
     if (
         await state.get_state() != OnboardingStates.waiting_for_consent.state
-        or data.get(_DIRECT_MODE_KEY) != mode
+        or data.get(DIRECT_MODE_KEY) != mode
         or callback.data != data.get(consent.PERSONAL_ACCEPT, f"{_CONSENT_PREFIX}{mode}")
         or data.get(_DETAILS_OPEN)
     ):
@@ -352,7 +357,7 @@ async def choose_personal_route(
     if (
         await state.get_state() != IntakeStates.waiting_for_conversation.state
         or SCOPE_CHOICE_KEY in data
-        or data.get(_DIRECT_MODE_KEY) in _DIRECT_PRACTICES
+        or data.get(DIRECT_MODE_KEY) in _DIRECT_PRACTICES
         or not await onboarding.analysis_allowed(callback.from_user.id)
     ):
         return
@@ -474,18 +479,24 @@ async def receive_personal_question(
         )
         return
     data = await state.get_data()
-    raw_mode = data.get(_DIRECT_MODE_KEY)
+    raw_mode = data.get(DIRECT_MODE_KEY)
     mode = raw_mode if isinstance(raw_mode, str) and raw_mode in _DIRECT_PRACTICES else "auto"
-    if mode in ("love", "auto"):
+    if mode in ("love", "psy", "auto"):
         hint = love_input_hint(question, message)
         if hint and (
-            mode == "love"
+            mode in ("love", "psy")
             or hint in (BOUNDARY_HINT, PRIVACY_HINT)
             or (hint == CANCEL_HINT and PENDING_QUESTION_KEY in data)
         ):
             await answer_love_hint(message, state, hint)
             return
-    if mode == "auto" and not data.get(HOME_QUESTION) and not accepts_question(message, home=False):
+    if (
+        mode in ("psy", "auto")
+        and not data.get(HOME_QUESTION)
+        and not accepts_question(message, home=False)
+    ):
+        if mode == "psy":
+            await message.answer(REFLECTION_HINT)
         return
     await _continue_pending_question(
         message,
@@ -517,9 +528,7 @@ async def _continue_pending_question(
         await _ask_consent(message, state, privacy_retention_days, mode)
         await state.update_data({PENDING_QUESTION_KEY: question})
         return
-    if mode == "psy":
-        choice = route_from_clarification(question, "reflection")
-    elif mode in {*_DIRECT_PRACTICES, "astro"}:
+    if mode in {*_DIRECT_PRACTICES, "astro"}:
         choice = route_within_practice(question, mode)
     else:
         choice = choose_route(question)
@@ -540,7 +549,7 @@ async def _continue_pending_question(
             )
         return
     if mode == "auto" and needs_route_clarification(question):
-        await state.set_data({PENDING_QUESTION_KEY: question, _DIRECT_MODE_KEY: "auto"})
+        await state.set_data({PENDING_QUESTION_KEY: question, DIRECT_MODE_KEY: "auto"})
         await state.set_state(IntakeStates.waiting_for_conversation)
         token = consent.new_prompt_id()
         await state.update_data({_ROUTE_KEY: token})
@@ -580,8 +589,8 @@ async def _generate_routed_question(
     if not isinstance(choice.flow, PersonaFlow):
         raise ValueError("a birth-profile reading requires the astrology intake")
     # A consent or clarification button may resume text saved by an older release.
-    if choice.flow is LOVE_ORACLE_FLOW and (hint := love_input_hint(question)):
-        await state.set_data({_DIRECT_MODE_KEY: "love"})
+    if choice.flow.namespace in ("love", "psy") and (hint := love_input_hint(question)):
+        await state.set_data({DIRECT_MODE_KEY: choice.flow.namespace})
         await state.set_state(IntakeStates.waiting_for_conversation)
         await answer_love_hint(message, state, hint)
         return
@@ -619,8 +628,11 @@ async def _open_mode(
     onboarding: OnboardingService,
     oracle_analytics: OracleProductAnalytics | None,
 ) -> None:
+    if mode == "psy":
+        await PersonaReadingHandlers(MYSTICAL_PSYCHOLOGIST_FLOW).show_topics(message, state)
+        return
     await state.clear()
-    await state.update_data({_DIRECT_MODE_KEY: mode})
+    await state.update_data({DIRECT_MODE_KEY: mode})
     await state.set_state(IntakeStates.waiting_for_conversation)
     prompt = AUTO_PROMPT if mode == "auto" else _mechanic_prompt(mode)
     await show_screen(
@@ -653,7 +665,7 @@ async def _ask_consent(
     mode: str,
 ) -> None:
     await state.clear()
-    await state.update_data({_DIRECT_MODE_KEY: mode})
+    await state.update_data({DIRECT_MODE_KEY: mode})
     await state.set_state(OnboardingStates.waiting_for_consent)
     await show_screen(
         message,

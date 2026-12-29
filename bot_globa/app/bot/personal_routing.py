@@ -51,8 +51,31 @@ _REFLECTION = _words(
     r"внутренн\w* конфликт\w*|повторя\w*|паттерн\w*"
 )
 _BEHAVIOUR = _words(
-    r"броса\w*|откладыва\w*|молчу|отступа\w*|попадаю|выбираю|влюбляюсь|"
-    r"загораюсь|по одному сценарию|одно и то же|не получается"
+    r"броса(?:ю|ть)|откладыва(?:ю|ть)|молчу|отступа(?:ю|ть)|попадаю|выбираю|влюбляюсь|"
+    r"загораюсь|сбегаю|избегаю|закрываюсь|отказываюсь|нахожу (?:повод|причину|предлог) "
+    r"(?:отказаться|сбежать|отступить)|по одному сценарию|одно и то же|не получается"
+)
+_WORK_SETTING = _words(r"планерк\w*|рабоч\w* (?:встреч\w*|созвон\w*|совещани\w*)")
+_INNER_CONFLICT = _words(
+    r"внутренн\w* (?:конфликт|противоречи)\w*|(?:часть меня|часть во мне)\b"
+    r"[^.!?]{1,100}\bдругая|меня разрывает между"
+)
+_WISH_AND_FEAR = _words(r"хочу\b[^.!?]{1,80}\bно (?:я )?(?:боюсь|мне страшно)")
+_RETREAT = _words(
+    r"(?:берусь|начинаю|загораюсь)\b[^.!?]{1,80}\b(?:отступаю|сдаюсь|бросаю|отказываюсь)"
+)
+_OTHER_INQUIRY = _words(
+    r"(?:он|она|ему|ей|партнер\w*|муж|жена) (?:\w+ ){0,2}"
+    r"(?:(?:понять|разобрать) (?:лучше )?себя|разобраться в себе)"
+)
+_SELF_INQUIRY = _words(
+    r"(?:понять|разобрать) (?:лучше )?себя|разобраться в себе|"
+    r"внутренн\w* рол\w*|(?:мою|свою) реакцию|"
+    r"(?:почему|отчего) я (?:\w+ ){0,3}(?:реагирую|закрываюсь|молчу|злюсь|обижаюсь|боюсь|замираю)|"
+    r"почему мне (?:так )?(?:трудно|сложно|страшно)|(?:почему|зачем) меня тянет \w+ть|"
+    r"(?:перестать|начинаю|продолжаю) (?:себя накручивать|накручивать себя)|накручиваю себя|"
+    r"(?:прокручиваю|перебираю|разбираю) (?:\w+ ){0,3}в голове|"
+    r"прокручиваю (?:\w+ ){0,2}(?:разговор|сказанное|слова)"
 )
 _RELATIONSHIP = _words(r"отношени\w*")
 _NON_ROMANTIC = _words(
@@ -96,6 +119,14 @@ def _normalized(question: str) -> str:
     return " ".join(question.casefold().replace("ё", "е").split())
 
 
+def has_reflection_context(question: str) -> bool:
+    """Personal cues shared with home intake, independent of any practice choice."""
+    value = _OTHER_INQUIRY.sub(" ", _normalized(question))
+    return bool(
+        _SELF_INQUIRY.search(value) or _INNER_CONFLICT.search(value) or _RETREAT.search(value)
+    )
+
+
 def _love_topic(value: str) -> str:
     if _DIRECTION.search(value) or _END_RELATIONSHIP.search(value):
         return "choice"
@@ -109,8 +140,18 @@ def _love_topic(value: str) -> str:
 
 
 def _reflection_topic(value: str) -> str:
-    if _REPEAT.search(value) or (_BEHAVIOUR.search(value) and "перестать" in value):
+    if (
+        _REPEAT.search(value)
+        or _RETREAT.search(value)
+        or (_BEHAVIOUR.search(value) and "перестать" in value)
+    ):
         return "repeating_pattern"
+    if _INNER_CONFLICT.search(value) or _WISH_AND_FEAR.search(value):
+        return "decision"
+    if _COUPLE.search(value) or _RELATIONSHIP.search(value):
+        return "love"
+    if _WORK.search(value) or _WORK_SETTING.search(value):
+        return "work"
     return "self_reflection"
 
 
@@ -142,6 +183,8 @@ def _within(value: str, mode: str) -> RouteChoice | None:
 
 
 def route_within_practice(question: str, mode: str) -> RouteChoice | None:
+    if mode == "psy":
+        return _within(_normalized(question), "reflection")
     if mode not in ("love", "astro", "tarot"):
         return None
     return _within(_normalized(question), mode)
@@ -165,10 +208,41 @@ def choose_route(question: str) -> RouteChoice:
     work = bool(_WORK.search(value))
     relationship = bool(_RELATIONSHIP.search(value))
     repeat = bool(_REPEAT.search(value))
-    reflective = bool(_REFLECTION.search(value) or (repeat and _BEHAVIOUR.search(value)))
+    # A declined practice is neither an explicit choice nor an automatic fallback.
+    allow_reflection = (
+        not re.search(r"\bвнутренн\w* разбор\w*\b", value) or "reflection" in requested
+    )
+    # Let a final concrete request override an earlier description of a reaction.
+    focus = re.split(r"[.!?…] ", value)[-1]
+    own_reaction = allow_reflection and has_reflection_context(value)
+    if (
+        own_reaction
+        and focus != value
+        and not has_reflection_context(focus)
+        and any(
+            pattern.search(focus)
+            for pattern in (
+                _DECISION,
+                _PERSON,
+                _WORK,
+                _COUPLE,
+                _RELATIONSHIP,
+                _DIRECTION,
+                _AFFECTION,
+            )
+        )
+    ):
+        own_reaction = False
+    reflective = allow_reflection and bool(
+        own_reaction or _REFLECTION.search(value) or (repeat and _BEHAVIOUR.search(value))
+    )
+    # Do not infer romance from the words «Любовный оракул» in a refusal.
+    if "love" not in requested and re.search(r"\bлюбовн\w+ оракул\w*\b", value):
+        value = re.sub(r"\bлюбовн\w+ оракул\w*\b", " ", value)
+        if reflective:
+            return RouteChoice(MYSTICAL_PSYCHOLOGIST_FLOW, _reflection_topic(value))
     couple = bool(_COUPLE.search(value))
     # A concrete question can override background context from an earlier sentence.
-    focus = re.split(r"[.!?…] ", value)[-1]
     if work and couple and "между нами" in value and _AFFECTION.search(value):
         return RouteChoice(LOVE_ORACLE_FLOW, _love_topic(value))
     if work and focus != value:
@@ -187,9 +261,13 @@ def choose_route(question: str) -> RouteChoice:
         if couple and _CONTACT.search(focus) and not _WORK.search(focus):
             return RouteChoice(LOVE_ORACLE_FLOW, "communication")
         if _WORK.search(focus) and not _COUPLE.search(focus):
-            if _REFLECTION.search(focus) and "как справиться" in focus:
+            if allow_reflection and _REFLECTION.search(focus) and "как справиться" in focus:
+                return RouteChoice(MYSTICAL_PSYCHOLOGIST_FLOW, "self_reflection")
+            if allow_reflection and has_reflection_context(focus):
                 return RouteChoice(MYSTICAL_PSYCHOLOGIST_FLOW, _reflection_topic(focus))
             return RouteChoice(TAROT_FLOW, "work")
+    if own_reaction:
+        return RouteChoice(MYSTICAL_PSYCHOLOGIST_FLOW, _reflection_topic(value))
     if work:
         # Workplace communication alone is not romantic. A personal pattern
         # at work is distinct from a request for a career decision.
