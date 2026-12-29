@@ -30,7 +30,8 @@ async def test_focus_button_uses_its_own_question_even_if_state_changes(
     drafts = CapturingDraftService()
     use_case = HoroscopeReadingUseCase(drafts, CapturingHoroscopeGeneration())
     monkeypatch.setattr(quick, "ensure_consent", AsyncMock(return_value=True))
-    monkeypatch.setattr(horoscope_handlers, "show_screen", AsyncMock())
+    screen = AsyncMock()
+    monkeypatch.setattr(horoscope_handlers, "show_screen", screen)
     monkeypatch.setattr(horoscope_handlers.HoroscopeHandlers, "_deliver", AsyncMock())
 
     async def other_click(_: int) -> object:
@@ -53,6 +54,8 @@ async def test_focus_button_uses_its_own_question_even_if_state_changes(
         "1 сеанс",
         30,
     )
+    assert screen.await_args is not None
+    assert screen.await_args.args[2] == "Открываю прогноз на сегодня…"
     ((owner, draft),) = drafts.requests
     assert owner == _OWNER
     assert draft.question == horoscope_intent.PERSONAL_DAILY_FOCUS_QUESTIONS[focus]

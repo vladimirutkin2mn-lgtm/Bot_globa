@@ -1349,7 +1349,12 @@ class HoroscopeHandlers:
             await self._answer_unavailable(message, state)
             return
         await state.set_state(HoroscopeStates.generating)
-        await show_screen(message, Scene.GENERATING, HOROSCOPE_FLOW.texts.processing, state=state)
+        notice = (
+            "Открываю прогноз на сегодня…"
+            if personal_day_focus is not None
+            else HOROSCOPE_FLOW.texts.processing
+        )
+        await show_screen(message, Scene.GENERATING, notice, state=state)
         try:
             outcome = await use_case.create_preview(
                 user.id,
