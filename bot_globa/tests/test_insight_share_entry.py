@@ -48,6 +48,27 @@ def test_personal_questions_with_polite_or_financial_context() -> None:
         "Карта рождения что это значит для меня?",
         "Что говорит моя карта рождения о талантах?",
         "Хочу личный гороскоп, что посоветуешь? Спасибо.",
+        "Как сложится поездка на юг?",
+        "В чём сейчас моя точка опоры?",
+        "Она стала холодной и перестала писать",
+        "Я сам саботирую попытки начать заново",
+        "Как нам договориться о переезде?",
+        "Над чем мне стоит подумать в выходные?",
+        "Разложи на картах, пожалуйста",
+        "Почему я стесняюсь просить о помощи?",
+        "Как найти баланс работы и отдыха?",
+        "Муж постоянно сидит в телефоне и не замечает меня",
+        "Я хочу обсудить оплату труда с начальником. Как мне начать?",
+        "Стоит ли идти на бесплатные курсы рисования?",
+        "Где найти клиентов для моей студии?",
+        "Хочу купить квартиру. Стоит ли смотреть второй вариант?",
+        "Не хочу Таро, хочу личный гороскоп на месяц",
+        "Я запуталась совсем",
+        "Публиковать ли мои стихи?",
+        "Получится ли открыть своё дело?",
+        "Почему я повторяю одну и ту же ошибку?",
+        "Что звёзды говорят о моей поездке?",
+        "У нас снова одна и та же история. Как выйти из неё?",
     ):
         message = Message(
             message_id=1, date=datetime.now(UTC), chat=Chat(id=42, type="private"), text=text
@@ -246,6 +267,48 @@ async def _exercise() -> None:
             ):
                 await send(text)
             assert generate.await_count == 2
+            before = await state.get_data()
+            for text in (
+                "Не хочу, чтобы мои вопросы сохранялись",
+                "Прошу перестать присылать прогноз",
+                "Гороскоп по утрам мне не нужен",
+                "Чем отличается прогноз от гороскопа?",
+                "Откройте мне мой прошлый расклад",
+                "У меня на балансе нет разборов",
+                "Почему не прошла оплата?",
+                "Кто видит мои вопросы?",
+                "Почему мне не начислили разбор?",
+                "Где мой оплаченный расклад?",
+                "Я не просила никакого разбора",
+                "Не шли мне больше прогнозы",
+                "Зачем вам знать дату рождения?",
+                "Как работает Numa?",
+                "Мне понравился ваш гороскоп!",
+                "Как вернуть звёзды?",
+                "Не хочу больше Таро",
+                "Сколько у меня ещё попыток?",
+                "Как не получать ежедневные гороскопы?",
+                "Меня интересует стоимость разбора",
+                "Не хочу больше получать прогнозы",
+                "Подскажите, где мой гороскоп?",
+                "Сколько у меня разборов?",
+                "Как обратиться в поддержку?",
+                "Добрый вечер!",
+                "Нет, спасибо",
+                "Отмена",
+            ):
+                assert not await send(text)
+            extra_context = "Тут всё сложно"
+            assert not await send(extra_context, kind="group")
+            for unclear in (extra_context, "Он опять", "Ничего не понимаю"):
+                assert any("Напишите здесь" in text for text in await send(unclear))
+            assert await state.get_data() == before
+            assert await state.get_state() is None
+            assert generate.await_count == 2
+            personal = "В чём сейчас моя точка опоры?"
+            await send(personal)
+            assert generate.await_count == 3
+            assert (await state.get_data())["question"] == personal
             for entry in ("/start", "menu:home", "love:menu", "tarot:menu", "astro:menu"):
                 generate.reset_mock()
                 assert texts.MAIN_MENU in await send(entry, click=entry != "/start")
@@ -299,6 +362,9 @@ async def _exercise() -> None:
             onboarding.start.return_value = recipient, OnboardingStep.CONSENT
             onboarding.analysis_allowed.return_value = False
             await send("/start")
+            hint = await send("Поговорим?")
+            assert any("Напишите здесь" in value for value in hint)
+            assert PENDING_QUESTION_KEY not in await state.get_data()
             open_question = "В чём сейчас моя точка опоры?"
             await send(open_question)
             assert (await state.get_data())[PENDING_QUESTION_KEY] == open_question

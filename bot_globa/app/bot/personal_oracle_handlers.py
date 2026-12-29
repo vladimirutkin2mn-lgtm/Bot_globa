@@ -60,6 +60,7 @@ AUTO_PROMPT = (
     "какой способ разбора здесь уместнее."
 )
 ROUTE_CLARIFICATION = "Здесь можно посмотреть на ситуацию по-разному. Что для вас сейчас главное?"
+HOME_HINT = "Напишите здесь, что хотите понять. Например, «Стоит ли мне менять работу?»"
 INVALID_QUESTION = "Расскажите ситуацию обычным текстовым сообщением до 8000 символов."
 
 
@@ -285,9 +286,16 @@ async def capture_question_before_consent(
         await message.answer(INVALID_QUESTION)
         return
     data = await state.get_data()
-    # The welcome screen already invites free text. Consent is still required
-    # before generation, so do not narrow this existing path to menu keywords.
     if not accepts_question(message, home=False):
+        return
+    if data.get(HOME_QUESTION) and not accepts_question(message, home=True):
+        await show_screen(
+            message,
+            Scene.ONBOARDING_START,
+            HOME_HINT,
+            reply_markup=keyboards.onboarding_intro_keyboard(),
+            state=state,
+        )
         return
     raw_mode = data.get(_DIRECT_MODE_KEY) or data.get(consent.DESTINATION)
     mode = (
@@ -522,8 +530,18 @@ async def receive_personal_question(
     privacy_retention_days: int,
     horoscope_questions: HoroscopeQuestionServices,
     oracle_analytics: OracleProductAnalytics | None = None,
+    needs_home_hint: bool = False,
 ) -> None:
     if message.from_user is None:
+        return
+    if needs_home_hint:
+        await show_screen(
+            message,
+            Scene.MAIN_MENU,
+            HOME_HINT,
+            reply_markup=keyboards.main_menu_keyboard(),
+            state=state,
+        )
         return
     question = _bounded_text(message)
     if question is None:
@@ -593,12 +611,10 @@ async def _continue_pending_question(
             )
         return
     if mode == "auto" and needs_route_clarification(question):
-        await state.clear()
-        token = consent.new_prompt_id()
-        await state.update_data(
-            {PENDING_QUESTION_KEY: question, _DIRECT_MODE_KEY: "auto", _ROUTE_KEY: token}
-        )
+        await state.set_data({PENDING_QUESTION_KEY: question, _DIRECT_MODE_KEY: "auto"})
         await state.set_state(IntakeStates.waiting_for_conversation)
+        token = consent.new_prompt_id()
+        await state.update_data({_ROUTE_KEY: token})
         await show_screen(
             message,
             Scene.QUESTION,
