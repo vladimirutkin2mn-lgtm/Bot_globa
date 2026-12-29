@@ -75,12 +75,22 @@ def _render_complete_preview(
             f"{quote(symbol.interpretation)}"
         )
 
+    # The practical step and the first card (if any) are already visible here.
+    offer = (
+        "возможный сценарий и его условия"
+        if len(result.possible_scenarios) == 1
+        else "возможные сценарии и условия для каждого"
+    )
+    if len(result.symbols) == 2:
+        offer = f"толкование второй карты, {offer}"
+    elif len(result.symbols) > 2:
+        offer = f"толкование остальных карт, {offer}"
     sections.extend(
         [
             f"<b>Небольшой шаг:</b>\n{quote(result.practical_step)}",
             (
-                "<i>В полном разборе — детали остальных символов, альтернативные сценарии и "
-                "условия, плюс до 3 уточняющих вопросов в течение 24 часов.</i>"
+                f"<i>В полном разборе — {offer}. "
+                "После открытия можно задать до 3 уточняющих вопросов в течение 24 часов.</i>"
             ),
         ]
     )
@@ -91,7 +101,7 @@ def _render_baseline_preview(
     outcome: PersonaPreviewOutcome,
     copy: ReadingCopy,
 ) -> tuple[str, ...]:
-    """Reproduce the pre-P1-05 free-preview content without reviving its A/B/C text split."""
+    """Keep the baseline layout and its single fixed hook variant."""
 
     result = _completed_result(outcome)
     sections = [
@@ -105,17 +115,11 @@ def _render_baseline_preview(
             for index, context in enumerate(outcome.symbols, start=1)
         )
         sections.append(f"<b>{copy.drawn_symbols_title}</b>\n{drawn}")
-    pattern = result.patterns[0] if result.patterns else result.opening
-    sections.extend(
-        [
-            f"<b>{copy.main_theme_title}:</b> {quote(pattern)}\n\n{quote(result.opening)}",
-            _locked_hook(result, copy, outcome.symbol_set_code, ConversionHookVariant.A),
-            (
-                "<i>Это короткий слой разбора. Глубокий разбор покажет связи, условия "
-                "сценариев и следующий шаг — без нового вопроса с нуля.</i>"
-            ),
-        ]
-    )
+    theme = quote(result.opening)
+    if result.patterns and result.patterns[0] != result.opening:
+        theme = f"{quote(result.patterns[0])}\n\n{theme}"
+    sections.append(f"<b>{copy.main_theme_title}:</b> {theme}")
+    sections.append(_locked_hook(result, copy, outcome.symbol_set_code, ConversionHookVariant.A))
     return chunk_sections(tuple(sections))
 
 
@@ -130,9 +134,11 @@ def render_micro_preview(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> t
         sections.append(f"<b>Карты:</b> {drawn}")
     sections.append(f"<b>{copy.main_theme_title}</b> — {quote(insight)}")
     if result.possible_scenarios:
-        label = _micro_scenario_label(outcome.conversion_variant)
-        sections.append(f"<b>{label}</b> {quote(result.possible_scenarios[0].scenario)}")
-    sections.append("<i>Глубокий разбор покажет детали и условия этой линии.</i>")
+        label = _micro_scenario_label(
+            outcome.conversion_variant, multiple=len(result.possible_scenarios) > 1
+        )
+        sections.append(f"<b>{label}</b>\n{quote(result.possible_scenarios[0].scenario)}")
+    sections.append("<i>В полном разборе — условия и практический шаг.</i>")
     return chunk_sections(tuple(sections))
 
 
@@ -186,12 +192,12 @@ def render_full(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> tuple[str,
     return chunk_sections(tuple(sections))
 
 
-def _micro_scenario_label(variant: ConversionHookVariant) -> str:
+def _micro_scenario_label(variant: ConversionHookVariant, *, multiple: bool) -> str:
     """Keep the existing conversion cohort alive with only a one-line wording change."""
 
     return {
-        ConversionHookVariant.A: "Одна из линий:",
-        ConversionHookVariant.B: "Здесь есть развилка:",
+        ConversionHookVariant.A: "Одна из линий:" if multiple else "Возможный сценарий",
+        ConversionHookVariant.B: "Здесь есть развилка:" if multiple else "Как это может сложиться",
         ConversionHookVariant.C: "Если смотреть вперёд:",
     }[variant]
 
@@ -208,7 +214,10 @@ def _locked_hook(
             (candidate for code, candidate in copy.hook_by_symbol_set if code == symbol_set_code),
             hook,
         )
-    return render_grounded_hook(result.possible_scenarios, hook, variant)
+    details: tuple[str, ...] = ()
+    if result.symbols:
+        details = ("толкование карты" if len(result.symbols) == 1 else "толкование каждой карты",)
+    return render_grounded_hook(result.possible_scenarios, hook, variant, details=details)
 
 
 def reveal_progress(revealed: int, total: int) -> str:

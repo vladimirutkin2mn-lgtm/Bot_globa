@@ -81,7 +81,7 @@ def test_preview_feedback_precedes_deep_reading_upgrade() -> None:
         "✨ Открыть глубокий разбор — 99 ₽",
     ]
     assert "продолжить этот разбор" in paywall
-    assert "возможные сценарии" in paywall
+    assert "при каких условиях" in paywall
     assert "до 3 уточняющих вопросов" in paywall
 
 
