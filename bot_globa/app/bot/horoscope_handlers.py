@@ -273,6 +273,9 @@ class HoroscopeHandlers:
         birth_profile_service: BirthProfileService,
         privacy_retention_days: int,
     ) -> None:
+        if await state.get_state() != HoroscopeStates.waiting_for_consent.state:
+            await callback.answer("Эта кнопка уже неактуальна. Начните заново с /start.")
+            return
         await callback.answer()
         if not isinstance(callback.message, Message):
             return
@@ -1104,11 +1107,11 @@ class HoroscopeHandlers:
     ) -> None:
         """The encrypted FSM holds the question while the user completes their profile."""
         user = await onboarding.current_user(telegram_user_id)
-        await state.clear()
         if user is None:
+            await state.clear()
             await message.answer(NOT_ONBOARDED)
             return
-        await state.update_data({ROUTED_QUESTION: question, "topic": topic})
+        await state.set_data({ROUTED_QUESTION: question, "topic": topic})
         if await self.ensure_birth_profile(message, state, services.profiles, user.id):
             await self._resume_question(
                 message, telegram_user_id, state, onboarding, services, user.id

@@ -14,8 +14,8 @@ identity-free internal UUID.
 `RAW_CONTENT_RETENTION_DAYS` sets a deadline at draft creation. Once it passes,
 generation retries and memory extraction cannot read the original question or context, even
 if maintenance is late. The maintenance worker and `app.cli.retention_cleanup` share one
-bounded batch across legacy analyses, reading sources and follow-up sessions, in that
-order. They clear expired reading
+bounded batch across legacy analyses, reading sources, follow-up sessions and pending
+personal questions, in that order. They clear expired reading
 questions, contexts, their format versions and the deadline. A row with no deadline is
 skipped. The full deletion marker stays reserved for explicit deletion.
 
@@ -29,6 +29,38 @@ previously overdue sources. A code rollback cannot recover them. Rehearse
 `python -m app.cli.retention_cleanup --dry-run --batch-size 100` on staging with the new
 code. The counts cover one combined batch. Verify that the overdue
 count falls and that a synthetic paid result still opens without another debit.
+
+## Pending personal questions
+
+The private chat stores the pending question inside encrypted Telegram state. The first
+write fixes `draft_expires_at` using `RAW_CONTENT_RETENTION_DAYS` (default 30). Viewing
+terms, changing buttons, confirming consent, choosing a forecast period or starting a
+birth profile preserves that deadline. A different question gets its own deadline.
+No separate copy of the question is stored. A completed submission has its own
+reading retention policy as described above.
+
+At the deadline the storage API stops returning the pending question and its controls,
+even before a cleanup iteration. The worker and dry-run CLI use the remaining batch
+budget and skip locked records. Cleanup removes the pending text, related controls
+and incomplete birth fields attached to a routed question. It preserves unrelated
+keys, other Telegram storage scopes, saved profiles, readings and paid rights.
+An unreadable envelope stays intact, produces a warning without user data, and moves
+behind other candidates for retry. Investigate the encryption configuration before
+retrying a persistent warning.
+
+Apply migration `20261229_41` before starting the new services. It adds two nullable
+timestamps and a partial index without decrypting any questions. For previous rows
+without a submission timestamp use the creation time of the private state as a
+conservative bound. This can expire a recent question in an older record early.
+Comparing `draft_checked_at` with `updated_at` also catches a previous worker writing
+an unindexed question during rollout. A legacy candidate without a draft is checked
+once per change. Dry run reports candidates examined, including those unrelated rows.
+Only actual question removals count as cleared.
+
+Check batch capacity, exercise the dry run on staging, and allow time for old rows to
+drain. Monitor recurring unreadable-envelope warnings. Stop the new writers and worker
+before a schema downgrade. Rolling back to an earlier binary loses expiry enforcement
+and no rollback restores deleted content.
 
 ## Paid follow-up expiry
 

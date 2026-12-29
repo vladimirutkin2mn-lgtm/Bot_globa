@@ -139,7 +139,9 @@ def create_dispatcher(
         decode_configured_key(settings.content_encryption_key.get_secret_value())
     )
     dispatcher = Dispatcher(
-        storage=PostgresFSMStorage(sessions, cipher),
+        storage=PostgresFSMStorage(
+            sessions, cipher, retention_days=settings.raw_content_retention_days
+        ),
         events_isolation=PostgresEventIsolation(resolved_engine),
     )
     raw_llm = create_llm_client(settings)

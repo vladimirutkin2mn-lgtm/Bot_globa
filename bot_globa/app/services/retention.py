@@ -2,17 +2,20 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
+from app.config import Settings, get_settings
 from app.db.models import Analysis, AnalysisPrivateContent
 from app.db.reading_followups import ReadingFollowUp
 from app.db.reading_models import Reading, ReadingPrivateContent
 from app.domain.reading_followup import SESSION_WINDOW
+from app.services.pending_question_retention import cleanup_pending_questions
+from app.services.sensitive_content import AESGCMSensitiveContentCipher, decode_configured_key
 
 
 @dataclass(frozen=True)
@@ -26,6 +29,7 @@ async def cleanup_expired_source(
     *,
     batch_size: int = 100,
     dry_run: bool = False,
+    settings: Settings | None = None,
     now: datetime | None = None,
     after_lock: Callable[[tuple[UUID, ...]], Awaitable[None]] | None = None,
 ) -> RetentionResult:
@@ -95,6 +99,18 @@ async def cleanup_expired_source(
             + tuple(row.reading_id for row in sources)
             + tuple(row.reading_id for row in followups)
         )
+    resolved = settings or get_settings()
+    checked, removed = await cleanup_pending_questions(
+        session,
+        cipher=AESGCMSensitiveContentCipher(
+            decode_configured_key(resolved.content_encryption_key.get_secret_value())
+        ),
+        lifetime=timedelta(days=resolved.raw_content_retention_days),
+        now=cutoff,
+        limit=batch_size - examined,
+        dry_run=dry_run,
+    )
+    examined += checked
     if dry_run:
         await session.rollback()
         return RetentionResult(examined, 0)
@@ -130,4 +146,4 @@ async def cleanup_expired_source(
         followup.claim_id = followup.lease_until = followup.completed_at = None
         followup.question_ciphertext = followup.answer_ciphertext = None
     await session.commit()
-    return RetentionResult(examined, cleared + len(sources) + len(followups))
+    return RetentionResult(examined, cleared + len(sources) + len(followups) + removed)

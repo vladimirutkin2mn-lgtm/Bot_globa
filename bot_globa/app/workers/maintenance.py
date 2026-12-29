@@ -26,13 +26,17 @@ class MaintenanceResult:
 
 
 async def run_once(
-    sessions: async_sessionmaker[AsyncSession], deployment: DeploymentSettings
+    sessions: async_sessionmaker[AsyncSession],
+    deployment: DeploymentSettings,
+    *,
+    settings: Settings | None = None,
 ) -> MaintenanceResult:
     """Run one bounded retention iteration and settle any closed subscription period."""
     async with sessions() as session:
         retention = await cleanup_expired_source(
             session,
             batch_size=deployment.maintenance_batch_size,
+            settings=settings,
         )
     expiry = await expire_closed_periods(
         sessions,
@@ -61,7 +65,7 @@ async def run(
     try:
         while not stopped.is_set():
             try:
-                result = await run_once(sessions, runtime)
+                result = await run_once(sessions, runtime, settings=resolved)
                 logger.info(
                     "maintenance_iteration retention_examined=%s retention_cleared=%s "
                     "expiry_examined=%s expiry_credits=%s",
