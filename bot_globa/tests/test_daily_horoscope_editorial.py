@@ -1,26 +1,28 @@
-from datetime import date
+from dataclasses import replace
+from datetime import date, timedelta
+from unittest.mock import patch
+
+import pytest
 
 from app.domain.natal_chart import ZodiacSign
-from app.services.daily_horoscope_editorial import (
-    _DUPLICATE_OPENERS,
-    _GENERAL_STORIES,
-    _STORIES,
-    _editorialize,
-    build_editorial_daily_horoscope,
-)
-from app.services.daily_sky import DailySignForecast
+from app.services.daily_horoscope_copy import GENERAL_STORIES, STORIES
+from app.services.daily_horoscope_editorial import build_editorial_daily_horoscope
+from app.services.daily_sky import _HOUSE_FOCUS, DailyHoroscopeSnapshot, DailySignForecast
 
 MAX_EDITORIAL_STORY_CHARS = 64
 
 
-def test_daily_editorial_library_never_uses_semicolons() -> None:
-    stories = [story for pool in _STORIES.values() for story in pool]
+def test_daily_editorial_library_is_compact_distinct_and_covers_every_topic() -> None:
+    assert set(STORIES) == set(_HOUSE_FOCUS.values())
+    pools = (*STORIES.values(), GENERAL_STORIES)
+    assert all(len(pool) >= len(ZodiacSign) for pool in pools)
+    stories = [story for pool in pools for story in pool]
 
-    assert stories
-    assert all(";" not in story for story in stories)
-    assert all(";" not in story for story in _GENERAL_STORIES)
+    assert len(set(stories)) == len(stories)
+    assert all(";" not in story and ":" not in story for story in stories)
     assert all(len(story) <= MAX_EDITORIAL_STORY_CHARS for story in stories)
-    assert all(len(story) <= MAX_EDITORIAL_STORY_CHARS for story in _GENERAL_STORIES)
+    assert all(6 <= len(story.split()) <= 13 for story in stories)
+    assert all(" — " in story and story.endswith(".") for story in stories)
 
 
 def test_rendered_daily_horoscope_never_uses_semicolons() -> None:
@@ -30,12 +32,23 @@ def test_rendered_daily_horoscope_never_uses_semicolons() -> None:
     assert all(";" not in item.text for item in snapshot.signs)
 
 
-def test_duplicate_fallback_stays_natural_without_semicolon() -> None:
-    used = set(_GENERAL_STORIES)
-    item = DailySignForecast(next(iter(ZodiacSign)), "неизвестная тема: тестовый сигнал")
+@pytest.mark.parametrize("topic", [*STORIES, "неизвестная тема"])
+def test_cold_start_rotates_even_if_all_signs_have_one_topic(topic: str) -> None:
+    day = date(2026, 8, 17)
+    base = DailyHoroscopeSnapshot(
+        forecast_date=day,
+        sky_digest="test",
+        theme="test",
+        signs=tuple(DailySignForecast(sign, f"{topic}: тестовый сигнал") for sign in ZodiacSign),
+    )
+    pool = STORIES.get(topic, GENERAL_STORIES)
+    with patch("app.services.daily_horoscope_editorial.build_daily_horoscope") as sky:
+        sky.side_effect = lambda d: replace(base, forecast_date=d)
+        days = [build_editorial_daily_horoscope(day + timedelta(days=n)) for n in range(len(pool))]
 
-    result = _editorialize(item, date(2026, 8, 17), used)
-
-    assert ";" not in result.text
-    assert result.text.startswith(f"{_DUPLICATE_OPENERS[0]}: ")
-    assert result.text.removeprefix(f"{_DUPLICATE_OPENERS[0]}: ") in _GENERAL_STORIES
+    for snapshot in days:
+        texts = {item.text for item in snapshot.signs}
+        assert len(texts) == len(ZodiacSign)
+        assert texts <= set(pool)
+    for index in range(len(ZodiacSign)):
+        assert {snapshot.signs[index].text for snapshot in days} == set(pool)

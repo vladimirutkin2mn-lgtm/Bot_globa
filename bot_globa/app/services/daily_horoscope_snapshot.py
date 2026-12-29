@@ -16,11 +16,13 @@ from app.services.daily_horoscope_ai_editor import (
     DAILY_AI_METHOD_VERSION,
     DailyHoroscopeAIEditor,
 )
-from app.services.daily_horoscope_editorial import build_editorial_daily_horoscope
+from app.services.daily_horoscope_editorial import (
+    DAILY_HISTORY_DAYS,
+    build_editorial_daily_horoscope,
+)
 from app.services.daily_sky import DAILY_SKY_VERSION, DailyHoroscopeSnapshot
 
 logger = logging.getLogger(__name__)
-_HISTORY_DAYS = 60
 _DAILY_LOCK_NAMESPACE = 5_607_000_000
 
 
@@ -110,7 +112,7 @@ class DailyHoroscopeSnapshotService:
         session: AsyncSession,
         forecast_date: date,
     ) -> tuple[DailyHoroscopeSnapshot, ...]:
-        start = forecast_date - timedelta(days=_HISTORY_DAYS)
+        start = forecast_date - timedelta(days=DAILY_HISTORY_DAYS)
         rows = (
             await session.scalars(
                 select(DailyHoroscopeSnapshotRow)
@@ -152,7 +154,7 @@ class DailyHoroscopeSnapshotService:
                     "daily_horoscope_ai_editor_failed date=%s; using fallback", forecast_date
                 )
 
-        fallback = build_editorial_daily_horoscope(forecast_date)
+        fallback = build_editorial_daily_horoscope(forecast_date, history)
         return DailyHoroscopeSnapshot(
             forecast_date=fallback.forecast_date,
             sky_digest=fallback.sky_digest,
