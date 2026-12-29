@@ -3,6 +3,9 @@
 from dataclasses import dataclass
 from importlib.resources import files
 
+from app.domain.reading_result import ReadingResult
+from app.domain.tarot_spreads import tarot_spread
+
 KNOWN_READING_FOLLOWUP_PROMPT_VERSIONS = frozenset(
     {"reading_followup_v1", "reading_followup_v2", "reading_followup_v3"}
 )
@@ -19,6 +22,25 @@ LOVE_FOLLOWUP_GUIDANCE = (
     "не предлагай писать, встречаться, передавать сообщения или обходить запрет. "
     "Не включай в ответ контактные данные."
 )
+
+
+def tarot_numbering_guidance(result: ReadingResult, layout_code: str) -> str:
+    """Preserve zero-based references for old rows returned out of draw order."""
+    layout = tarot_spread(layout_code)
+    if layout is None or len(result.symbols) != len(layout.positions):
+        return ""
+    indices = {item.position: index for index, item in enumerate(result.symbols)}
+    if set(indices) != set(layout.positions) or tuple(indices) == layout.positions:
+        return ""
+    # Only derived integers enter system text. No user or model strings.
+    mapping = ", ".join(
+        f"{number} → symbols.{indices[position]}"
+        for number, position in enumerate(layout.positions, start=1)
+    )
+    return (
+        "\nВ этом раскладе порядок на экране отличается от порядка записей в JSON. "
+        f"Если пользователь называет номер карты, используй соответствующий reading_ref: {mapping}."
+    )
 
 
 class ReadingFollowUpPromptNotFoundError(ValueError):

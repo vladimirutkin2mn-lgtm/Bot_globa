@@ -99,7 +99,7 @@ def test_preview_exposes_complete_free_value_without_private_input() -> None:
 
     assert "Быстрый взгляд" in text
     assert "Что видно" in text
-    assert "Образ" in text
+    assert "Что между вами сейчас" in text
     assert "A bounded interpretation." in text
     assert "A bounded practical step." in text
     assert SCENARIO not in text

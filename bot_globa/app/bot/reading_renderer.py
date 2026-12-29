@@ -5,8 +5,8 @@ text — only the already validated result and copy configured for the selected 
 """
 
 import re
-from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 
 from app.bot.conversion_hooks import (
     DEFAULT_READING_HOOK,
@@ -23,7 +23,7 @@ from app.services.persona_reading import PersonaPreviewOutcome
 TELEGRAM_LIMIT = 4096
 TARGET_CHUNK = 3600
 
-REVEAL_TITLE = "Расклад складывается"
+REVEAL_TITLE = "Открываю карты"
 REVEAL_CLOSING = "Читаю расклад…"
 
 
@@ -49,6 +49,29 @@ class ReadingCopy:
     show_uncertainty: bool = False
     conditions_title: str = "Условия"
     session_tip: str = ""
+    position_titles: Mapping[str, str] = field(default_factory=dict)
+    spread_titles: Mapping[tuple[str, ...], str] = field(default_factory=dict)
+
+
+def _heading(title: str, copy: ReadingCopy, symbols: Sequence[ReadingSymbolContext]) -> str:
+    layout = copy.spread_titles.get(tuple(item.symbol.position for item in symbols))
+    suffix = f" · {quote(layout)}" if layout else ""
+    return f"{copy.emoji} <b>{title}{suffix}</b>"
+
+
+def _card_line(
+    copy: ReadingCopy, index: int, position: str, name: str, orientation: SymbolOrientation
+) -> str:
+    role = copy.position_titles.get(position)
+    prefix = f"<b>{quote(role)}</b>\n" if role else ""
+    return f"{index}. {prefix}<b>{quote(name)}</b> — {orientation_label(orientation)}"
+
+
+def _drawn_cards(copy: ReadingCopy, symbols: Sequence[ReadingSymbolContext]) -> str:
+    return "\n\n".join(
+        _card_line(copy, index, item.symbol.position, item.display_name, item.symbol.orientation)
+        for index, item in enumerate(symbols, start=1)
+    )
 
 
 def _append_uncertainty(sections: list[str], result: ReadingResult, copy: ReadingCopy) -> None:
@@ -72,7 +95,7 @@ def _render_complete_preview(
     """Give one useful answer for free while reserving depth and scenarios for unlock."""
     result = _completed_result(outcome)
     sections = [
-        f"{copy.emoji} <b>{copy.preview_title}</b>",
+        _heading(copy.preview_title, copy, outcome.symbols),
         f"<b>{quote(result.title)}</b>",
         f"<b>{copy.preview_theme_title}:</b>\n{quote(result.opening)}",
     ]
@@ -82,8 +105,10 @@ def _render_complete_preview(
         names = {context.symbol.position: context.display_name for context in outcome.symbols}
         symbol = result.symbols[0]
         display_name = names.get(symbol.position, symbol.symbol_id)
+        role = copy.position_titles.get(symbol.position)
+        heading = f"<b>{quote(role)}</b>" if role else "<b>Образ:</b>"
         sections.append(
-            f"<b>Образ:</b>\n"
+            f"{heading}\n"
             f"<b>{quote(display_name)}</b> — {orientation_label(symbol.orientation)}\n"
             f"{quote(symbol.interpretation)}"
         )
@@ -114,25 +139,22 @@ def _render_baseline_preview(
     outcome: PersonaPreviewOutcome,
     copy: ReadingCopy,
 ) -> tuple[str, ...]:
-    """Keep the baseline layout and its single fixed hook variant."""
+    """Keep the same free fields and fixed hook, with the answer before the card list."""
 
     result = _completed_result(outcome)
     sections = [
-        f"{copy.emoji} <b>{copy.preview_title}</b>",
+        _heading(copy.preview_title, copy, outcome.symbols),
         f"<b>{quote(result.title)}</b>",
     ]
-    if outcome.symbols:
-        drawn = "\n".join(
-            f"{index}. <b>{quote(context.display_name)}</b> — "
-            f"{orientation_label(context.symbol.orientation)}"
-            for index, context in enumerate(outcome.symbols, start=1)
-        )
-        sections.append(f"<b>{copy.drawn_symbols_title}</b>\n{drawn}")
     theme = quote(result.opening)
     if result.patterns and result.patterns[0] != result.opening:
-        theme = f"{quote(result.patterns[0])}\n\n{theme}"
+        pattern = quote(result.patterns[0])
+        theme = f"{theme}\n\n{pattern}" if outcome.symbols else f"{pattern}\n\n{theme}"
     sections.append(f"<b>{copy.main_theme_title}:</b> {theme}")
     _append_uncertainty(sections, result, copy)
+    if outcome.symbols:
+        drawn = _drawn_cards(copy, outcome.symbols)
+        sections.append(f"<b>{copy.drawn_symbols_title}</b>\n{drawn}")
     sections.append(_locked_hook(result, copy, outcome.symbol_set_code, ConversionHookVariant.A))
     return chunk_sections(tuple(sections))
 
@@ -142,11 +164,15 @@ def render_micro_preview(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> t
 
     result = _completed_result(outcome)
     insight = result.patterns[0] if result.patterns else result.opening
-    sections = [f"{copy.emoji} <b>{copy.preview_title}</b>"]
-    if outcome.symbols:
-        drawn = ", ".join(quote(context.display_name) for context in outcome.symbols)
-        sections.append(f"<b>Карты:</b> {drawn}")
+    sections = [_heading(copy.preview_title, copy, outcome.symbols)]
     sections.append(f"<b>{copy.main_theme_title}</b> — {quote(insight)}")
+    if outcome.symbols:
+        drawn = " · ".join(
+            f"{quote(item.display_name)} "
+            f"{'↓' if item.symbol.orientation is SymbolOrientation.REVERSED else '↑'}"
+            for item in outcome.symbols
+        )
+        sections.append(f"<b>Карты:</b> {drawn}\n<i>↑ прямая · ↓ перевёрнутая</i>")
     if result.possible_scenarios:
         label = _micro_scenario_label(
             outcome.conversion_variant, multiple=len(result.possible_scenarios) > 1
@@ -159,35 +185,45 @@ def render_micro_preview(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> t
 def render_full(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> tuple[str, ...]:
     """Reveal every validated interpretation section after a paid entitlement."""
     result = _completed_result(outcome)
-    sections = [
-        f"{copy.emoji} <b>Глубокий разбор · {copy.full_title_prefix}: {quote(result.title)}</b>",
-        quote(result.opening),
-    ]
+    if result.symbols and copy.position_titles:
+        header = _heading(copy.full_title_prefix, copy, outcome.symbols)
+        title = f"{header}\n\n<b>{quote(result.title)}</b>"
+    else:
+        title = (
+            f"{copy.emoji} <b>Глубокий разбор · {copy.full_title_prefix}: {quote(result.title)}</b>"
+        )
+    sections = [title, quote(result.opening)]
 
     names = {context.symbol.position: context.display_name for context in outcome.symbols}
     symbol_sections = [
-        f"{index}. <b>{quote(names.get(symbol.position, symbol.symbol_id))}</b> — "
-        f"{orientation_label(symbol.orientation)}\n{quote(symbol.interpretation)}"
+        _card_line(
+            copy,
+            index,
+            symbol.position,
+            names.get(symbol.position, symbol.symbol_id),
+            symbol.orientation,
+        )
+        + f"\n{quote(symbol.interpretation)}"
         for index, symbol in enumerate(result.symbols, start=1)
     ]
     if symbol_sections:
         sections.append(f"<b>{copy.result_symbols_title}</b>\n\n" + "\n\n".join(symbol_sections))
     if result.patterns:
+        label = copy.patterns_title if len(result.symbols) != 1 else copy.main_theme_title
         sections.append(
-            f"<b>{copy.patterns_title}:</b>\n"
-            + "\n".join(f"• {quote(value)}" for value in result.patterns)
+            f"<b>{label}:</b>\n" + "\n".join(f"• {quote(value)}" for value in result.patterns)
         )
 
     _append_uncertainty(sections, result, copy)
-    scenarios = [
-        "<b>Сценарий {index}:</b> {scenario}\n{label}:\n{conditions}".format(
-            index=index,
-            label=copy.conditions_title,
-            scenario=quote(scenario.scenario),
-            conditions="\n".join(f"  • {quote(value)}" for value in scenario.conditions),
+    scenarios = []
+    for index, scenario in enumerate(result.possible_scenarios, start=1):
+        number = f"<b>Сценарий {index}:</b> "
+        if result.symbols and len(result.possible_scenarios) == 1:
+            number = ""
+        conditions = "\n".join(f"  • {quote(value)}" for value in scenario.conditions)
+        scenarios.append(
+            f"{number}{quote(scenario.scenario)}\n{copy.conditions_title}:\n{conditions}"
         )
-        for index, scenario in enumerate(result.possible_scenarios, start=1)
-    ]
     if scenarios:
         sections.append(f"<b>{copy.scenarios_title}:</b>\n\n" + "\n\n".join(scenarios))
     if result.reflection_questions:
@@ -196,6 +232,8 @@ def render_full(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> tuple[str,
             + "\n".join(f"• {quote(value)}" for value in result.reflection_questions)
         )
     sections.append(f"<b>{copy.practical_step_title}:</b>\n{quote(result.practical_step)}")
+    if result.symbols and not copy.show_uncertainty and result.uncertainty_note != result.opening:
+        sections.append(f"<b>{copy.uncertainty_title}</b>\n{quote(result.uncertainty_note)}")
     if copy.session_tip:
         sections.append(copy.session_tip)
     sections.append(
@@ -247,14 +285,11 @@ def render_reveal(
 ) -> str:
     if not 0 < revealed <= len(symbols):
         raise ValueError("revealed symbols are outside the spread")
-    drawn = "\n".join(
-        f"{index}. <b>{quote(context.display_name)}</b> — "
-        f"{orientation_label(context.symbol.orientation)}"
-        for index, context in enumerate(symbols[:revealed], start=1)
-    )
+    drawn = _drawn_cards(copy, symbols[:revealed])
+    header = _heading(REVEAL_TITLE, copy, symbols)
     return (
-        f"{copy.emoji} <b>{REVEAL_TITLE}</b>\n"
-        f"{reveal_progress(revealed, len(symbols))}\n\n"
+        f"{header}\n"
+        f"{reveal_progress(revealed, len(symbols))}  {revealed} из {len(symbols)}\n\n"
         f"{drawn}\n\n"
         f"<i>{REVEAL_CLOSING}</i>"
     )

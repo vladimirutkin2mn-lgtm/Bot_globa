@@ -74,7 +74,7 @@ MVP_PERSONAS: tuple[PersonaDefinition, ...] = (
         required_inputs=(PersonaInput.QUESTION,),
         optional_inputs=(PersonaInput.OPTIONAL_CONTEXT,),
         engine_version="tarot-symbolic-v2",
-        prompt_version="tarot-reader-v5",
+        prompt_version="tarot-reader-v6",
         schema_version="reading-result-v1",
     ),
     PersonaDefinition(

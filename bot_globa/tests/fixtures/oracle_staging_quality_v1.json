@@ -9,7 +9,7 @@
       {
         "code": "tarot_reader",
         "engine_version": "tarot-symbolic-v2",
-        "prompt_version": "tarot-reader-v5",
+        "prompt_version": "tarot-reader-v6",
         "schema_version": "reading-result-v1"
       },
       {

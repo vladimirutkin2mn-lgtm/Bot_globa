@@ -7,6 +7,7 @@ from app.bot.conversion_hooks import ConversionHookCopy
 from app.bot.persona_flow import PersonaFlow, PersonaFlowTexts
 from app.bot.reading_renderer import ReadingCopy
 from app.bot.states import LoveOracleStates, MysticalPsychologistStates, TarotStates
+from app.bot.tarot_copy import POSITION_TITLES, SPREAD_TITLES
 
 TAROT_TOPIC_LABELS = MappingProxyType(
     {
@@ -19,11 +20,11 @@ TAROT_TOPIC_LABELS = MappingProxyType(
 )
 TAROT_TOPIC_EXAMPLES = MappingProxyType(
     {
-        "love": "мы стали реже общаться; что показывают карты о динамике между нами",
-        "work": "выбираю между текущей работой и новым предложением; что я могу не замечать",
-        "decision": "у меня два варианта; что карты подсвечивают в каждом из них",
-        "repeating_pattern": "я снова откладываю важное решение; что стоит за этим сценарием",
-        "general_forecast": "какая тема сейчас сильнее всего проявляется в моей жизни",
+        "love": "Мы стали реже общаться. Что нас сближает, а что отдаляет?",
+        "work": "Мне предлагают вести новый проект. На что я могу опереться?",
+        "decision": "Остаться в своём городе или переехать? Что я получу и чем рискую?",
+        "repeating_pattern": "Я снова откладываю важный разговор. Что поможет выйти из этого круга?",
+        "general_forecast": "Готовлюсь к переезду. Что я могу упустить?",
     }
 )
 
@@ -123,9 +124,9 @@ TAROT_FLOW = PersonaFlow(
     texts=PersonaFlowTexts(
         welcome=(
             "🔮 Таролог\n\n"
-            "Задайте вопрос — карты уже через несколько мгновений сложатся в один расклад. "
-            "Я покажу, что в ситуации видно сейчас, что остаётся в тени и куда может вести "
-            "каждый из возможных ходов.\n\nЭто развлекательная практика для рефлексии."
+            "У каждой из пяти карт свой вопрос. Например, в раскладе на выбор первая карта "
+            "покажет суть решения, а ещё две пары — возможности и цену каждого варианта.\n\n"
+            "Выберите тему для расклада. Это развлекательная практика для размышления."
         ),
         processing="Вопрос принят. Фиксирую карты и собираю расклад…",
         opening="Открываю сохранённый расклад…",
@@ -142,12 +143,14 @@ TAROT_FLOW = PersonaFlow(
     ),
     copy=ReadingCopy(
         emoji="🔮",
+        position_titles=POSITION_TITLES,
+        spread_titles=SPREAD_TITLES,
         full_title_prefix="Полный расклад",
         drawn_symbols_title="Ваш расклад:",
         result_symbols_title="Что говорит каждая карта:",
         main_theme_title="Что показывает расклад",
-        practical_step_title="Что сделать с этим знанием",
-        uncertainty_title="Граница расклада",
+        practical_step_title="Что можно сделать сейчас",
+        uncertainty_title="О чём пока рано судить",
         patterns_title="Как карты связаны между собой",
         scenarios_title="Куда может повернуть ситуация",
         reflection_title="На что стоит ответить себе",
