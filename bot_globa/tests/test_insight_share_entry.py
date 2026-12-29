@@ -241,6 +241,8 @@ async def _exercise() -> None:
                 "Напомни мне что я спросил?",
                 "Спасибо, мне больше не нужно Таро",
                 "Как мне отменить рассылку гороскопов?",
+                "Меня больше не интересует гороскоп",
+                "Таро мне больше не нужно",
             ):
                 await send(text)
             assert generate.await_count == 2
@@ -301,6 +303,7 @@ async def _exercise() -> None:
             await send(open_question)
             assert (await state.get_data())[PENDING_QUESTION_KEY] == open_question
             await send("С карты сняли деньги, как вернуть?")
+            await send("Меня больше не интересует гороскоп")
             assert (await state.get_data())[PENDING_QUESTION_KEY] == open_question
             for entry in ("oracle:love", "/love", "/psy", "/start share"):
                 generate.reset_mock()
