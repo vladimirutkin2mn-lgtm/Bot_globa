@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Date, Select, Time, cast, delete, func, or_, select
+from sqlalchemy import Date, Select, Time, cast, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.daily_horoscope_models import DailyHoroscopeFeedback, DailyHoroscopePreference
@@ -54,6 +54,10 @@ class DailyHoroscopePreferenceService:
             ZoneInfo(timezone)
         async with self._sessions.begin() as session:
             preference = await _locked_preference(session, user_id, current)
+            if mode is not DailyHoroscopeMode.MORNING or (
+                timezone is not None and timezone != preference.timezone
+            ):
+                await _cancel_pending_feedback(session, user_id)
             preference.mode = mode.value
             if timezone is not None:
                 preference.timezone = timezone
@@ -77,7 +81,9 @@ class DailyHoroscopePreferenceService:
 
         current = _utc(now)
         async with self._sessions.begin() as session:
-            await _locked_preference(session, user_id, current)
+            await _locked_preference(
+                session, user_id, current, initial_mode=DailyHoroscopeMode.MORNING
+            )
             await session.flush()
 
     async def current(self, user_id: UUID) -> DailyHoroscopePreferenceView:
@@ -121,12 +127,7 @@ class DailyHoroscopePreferenceService:
             preference = await _locked_preference(session, user_id, current)
             preference.feedback_enabled = enabled
             if not enabled:
-                await session.execute(
-                    delete(DailyHoroscopeFeedback).where(
-                        DailyHoroscopeFeedback.user_id == user_id,
-                        DailyHoroscopeFeedback.prompted_at.is_(None),
-                    )
-                )
+                await _cancel_pending_feedback(session, user_id)
             await session.flush()
             return _view(preference)
 
@@ -143,6 +144,8 @@ class DailyHoroscopePreferenceService:
         current = _utc(now)
         async with self._sessions.begin() as session:
             preference = await _locked_preference(session, user_id, current)
+            if preference.timezone != timezone:
+                await _cancel_pending_feedback(session, user_id)
             preference.timezone = timezone
             mode = DailyHoroscopeMode(preference.mode)
             preference.next_delivery_at = _next_delivery(mode, current, timezone)
@@ -453,6 +456,24 @@ class DailyHoroscopePreferenceService:
             return True
 
 
+async def _cancel_pending_feedback(session: AsyncSession, user_id: UUID) -> None:
+    """Forget unsent work and invalidate 429 retries without erasing answers."""
+    await session.execute(
+        delete(DailyHoroscopeFeedback).where(
+            DailyHoroscopeFeedback.user_id == user_id,
+            DailyHoroscopeFeedback.prompted_at.is_(None),
+        )
+    )
+    await session.execute(
+        update(DailyHoroscopeFeedback)
+        .where(
+            DailyHoroscopeFeedback.user_id == user_id,
+            DailyHoroscopeFeedback.prompt_claim_id.is_not(None),
+        )
+        .values(prompt_claim_id=None, prompt_lease_until=None)
+    )
+
+
 def _eligible_feedback(current: datetime) -> Select[tuple[DailyHoroscopeFeedback, int | None]]:
     # A zone change can move a stored 20:30 slot into the next local day.
     local_due = func.timezone(DailyHoroscopePreference.timezone, DailyHoroscopeFeedback.due_at)
@@ -549,7 +570,11 @@ async def _locked_preference(
     session: AsyncSession,
     user_id: UUID,
     now: datetime,
+    *,
+    initial_mode: DailyHoroscopeMode = DailyHoroscopeMode.DISABLED,
 ) -> DailyHoroscopePreference:
+    # Only onboarding provisions the default schedule. A legacy account without
+    # a row can choose a sign, time zone or feedback without enabling delivery.
     user = await session.scalar(select(User).where(User.id == user_id).with_for_update())
     if user is None or user.privacy_status == "deleted" or user.telegram_user_id is None:
         raise LookupError("active Telegram user is required")
@@ -561,11 +586,11 @@ async def _locked_preference(
     if preference is None:
         preference = DailyHoroscopePreference(
             user_id=user_id,
-            mode=DailyHoroscopeMode.MORNING.value,
+            mode=initial_mode.value,
             timezone=DEFAULT_DAILY_HOROSCOPE_TIMEZONE,
             feedback_enabled=False,
             next_delivery_at=_next_delivery(
-                DailyHoroscopeMode.MORNING,
+                initial_mode,
                 now,
                 DEFAULT_DAILY_HOROSCOPE_TIMEZONE,
             ),

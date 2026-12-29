@@ -39,6 +39,7 @@ async def test_late_consent_never_starts_a_catch_up(
 ) -> None:
     user = await _user(payment_db, 982001, consent=None)
     service = DailyHoroscopePreferenceService(payment_db)
+    await service.ensure_default(user.id, now=MORNING - timedelta(minutes=1))
     await service.set_moscow_time_difference(user.id, 2, now=MORNING - timedelta(minutes=1))
     now = MORNING + timedelta(minutes=late_minutes)
     async with payment_db.begin() as session:
@@ -60,6 +61,8 @@ async def test_midnight_restart_skips_old_days_but_still_serves_another_zone(
     late = await _user(payment_db, 982002)
     pending = await _user(payment_db, 982003)
     now = MORNING - timedelta(hours=8)
+    await service.ensure_default(late.id, now=now - timedelta(days=2))
+    await service.ensure_default(pending.id, now=now - timedelta(days=1))
     await service.set_moscow_time_difference(late.id, 2, now=now - timedelta(days=2))
     await service.set_moscow_time_difference(pending.id, 10, now=now - timedelta(days=1))
     claim = await service.claim_due(now=now)
@@ -76,6 +79,7 @@ async def test_final_send_fences_a_slow_snapshot_and_revoked_consent(
 ) -> None:
     service = DailyHoroscopePreferenceService(payment_db)
     user = await _user(payment_db, 982004)
+    await service.ensure_default(user.id, now=MORNING - timedelta(minutes=1))
     await service.set_moscow_time_difference(user.id, 2, now=MORNING - timedelta(minutes=1))
     before = MORNING + timedelta(minutes=59, seconds=59)
     claim = await service.claim_due(now=before)
@@ -120,6 +124,7 @@ async def test_a_changed_sign_replaces_the_claim_then_opt_out_blocks_retry(
 ) -> None:
     service = DailyHoroscopePreferenceService(payment_db)
     user = await _user(payment_db, 982005)
+    await service.ensure_default(user.id, now=MORNING - timedelta(minutes=1))
     await service.set_moscow_time_difference(user.id, 2, now=MORNING - timedelta(minutes=1))
     claim = await service.claim_due(now=MORNING)
     assert claim is not None
@@ -138,13 +143,24 @@ async def test_a_changed_sign_replaces_the_claim_then_opt_out_blocks_retry(
 
 @pytest.mark.postgres
 @pytest.mark.parametrize(
-    "reason", ["restart", "expired", "disabled", "revoked", "timezone", "retry"]
+    "reason",
+    [
+        "restart",
+        "expired",
+        "disabled",
+        "revoked",
+        "timezone",
+        "retry",
+        "retry_daily",
+        "retry_timezone",
+    ],
 )
 async def test_evening_question_never_follows_a_stale_or_revoked_delivery(
     payment_db: Sessions, reason: str
 ) -> None:
     service = DailyHoroscopePreferenceService(payment_db)
     user = await _user(payment_db, 982006)
+    await service.ensure_default(user.id, now=MORNING - timedelta(minutes=1))
     await service.set_moscow_time_difference(user.id, 2, now=MORNING - timedelta(minutes=1))
     await service.set_feedback_enabled(user.id, True, now=MORNING)
     claim = await service.claim_due(now=MORNING)
@@ -156,11 +172,20 @@ async def test_evening_question_never_follows_a_stale_or_revoked_delivery(
     last = MORNING + timedelta(hours=13, minutes=29, seconds=59)
     prompt = await service.claim_feedback_due(now=last)
     assert prompt is not None
-    if reason == "retry":
+    if reason.startswith("retry"):
         assert await service.reserve_feedback_prompt(prompt, now=last)
         assert await service.feedback_retry_allowed(prompt, now=last)
-        await service.set_feedback_enabled(user.id, False, now=last)
+        if reason == "retry_daily":
+            await service.configure(user.id, DailyHoroscopeMode.DISABLED, now=last)
+            await service.configure(user.id, DailyHoroscopeMode.MORNING, now=last)
+        elif reason == "retry_timezone":
+            await service.set_moscow_time_difference(user.id, 3, now=last)
+            await service.set_moscow_time_difference(user.id, 2, now=last)
+        else:
+            await service.set_feedback_enabled(user.id, False, now=last)
+            await service.set_feedback_enabled(user.id, True, now=last)
         assert not await service.feedback_retry_allowed(prompt, now=last)
+        assert await service.claim_feedback_due(now=last) is None
         return
     if reason == "disabled":
         await service.configure(user.id, DailyHoroscopeMode.DISABLED, now=last)
@@ -174,3 +199,29 @@ async def test_evening_question_never_follows_a_stale_or_revoked_delivery(
     else:
         last += timedelta(seconds=1)
     assert not await service.reserve_feedback_prompt(prompt, now=last)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("first", ["sign", "timezone", "feedback"])
+async def test_manual_preferences_do_not_subscribe_a_legacy_account(
+    payment_db: Sessions, first: str
+) -> None:
+    service = DailyHoroscopePreferenceService(payment_db)
+    user = await _user(payment_db, 982007)
+    before = MORNING - timedelta(minutes=1)
+    assert (await service.current(user.id)).next_delivery_at is None
+    if first == "sign":
+        saved = await service.set_zodiac_sign(user.id, ZodiacSign.ARIES, now=before)
+        assert saved.zodiac_sign is ZodiacSign.ARIES
+    elif first == "timezone":
+        saved = await service.set_moscow_time_difference(user.id, 2, now=before)
+    else:
+        saved = await service.set_feedback_enabled(user.id, True, now=before)
+        assert saved.feedback_enabled
+    assert saved.next_delivery_at is None
+    await service.ensure_default(user.id, now=before)
+    assert (await service.current(user.id)).next_delivery_at is None
+    assert await service.claim_due(now=MORNING) is None
+    assert await service.claim_due(now=MORNING + timedelta(hours=2)) is None
+    enabled = await service.configure(user.id, DailyHoroscopeMode.MORNING, now=before)
+    assert enabled.next_delivery_at is not None
