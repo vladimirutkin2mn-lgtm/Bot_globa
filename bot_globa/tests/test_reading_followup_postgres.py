@@ -11,10 +11,13 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.db.analytics import AnalyticsEvent
 from app.db.base import Base
 from app.db.models import CreditTransaction, User
 from app.db.reading_followups import ReadingFollowUp
 from app.db.reading_models import Persona, Reading, ReadingPrivateContent
+from app.providers.analytics import PRODUCT_EVENT_TAXONOMY_VERSION, OracleProductEvent
+from app.providers.analytics_postgres import PostgresAnalyticsClient
 from app.providers.llm.base import LLMCompletion, LLMRequest, LLMTimeoutError
 from app.services.reading_followup import ReadingFollowUpService, ReadingFollowUpStatus
 from app.services.sensitive_content import AESGCMSensitiveContentCipher, ContentPurpose
@@ -380,6 +383,106 @@ async def test_technical_failure_releases_entitlement_for_retry(
     )
 
     assert retried.status is ReadingFollowUpStatus.COMPLETED
+
+
+async def test_followup_events_record_each_outcome_once_per_reading_without_text(
+    followup_db: async_sessionmaker[AsyncSession],
+) -> None:
+    user_id, reading_id = await paid_reading(followup_db)
+    llm = SequenceLLM(LLMTimeoutError("private failure"), answer_payload(), answer_payload())
+    followups = ReadingFollowUpService(
+        followup_db,
+        AESGCMSensitiveContentCipher(CIPHER_KEY),
+        llm,
+        PostgresAnalyticsClient(followup_db),
+        "fake",
+        "fake-model",
+        prompt_version="reading_followup_v3",
+    )
+    question = "Как это связано с моей поездкой?"
+    denied = await followups.ask(reading_id, uuid4(), question)
+    assert denied.status is ReadingFollowUpStatus.NOT_ELIGIBLE
+    failed = await followups.ask(reading_id, user_id, question)
+    assert failed.status is ReadingFollowUpStatus.FAILED_RELEASED
+    for remaining in (2, 1):
+        result = await followups.ask(reading_id, user_id, question)
+        assert result.status is ReadingFollowUpStatus.COMPLETED
+        assert result.remaining_questions == remaining
+    await followups.inspect(reading_id, user_id)
+    assert llm.calls == 3
+    async with followup_db() as session:
+        events = (await session.scalars(select(AnalyticsEvent))).all()
+    common = {
+        "event_version": PRODUCT_EVENT_TAXONOMY_VERSION,
+        "reading_id": str(reading_id),
+        "followup_version": "reading_followup_v3",
+    }
+    assert len(events) == 2
+    assert all(event.subject_id == str(user_id) for event in events)
+    assert {event.event_name: event.properties for event in events} == {
+        OracleProductEvent.READING_FOLLOWUP_FAILED.value: {**common, "failure_code": "llm_timeout"},
+        OracleProductEvent.READING_FOLLOWUP_COMPLETED.value: common,
+    }
+
+
+@pytest.mark.parametrize(("invalid", "code"), [(True, "claim_expired"), (False, "lease_expired")])
+async def test_late_followup_records_only_the_released_failure(
+    followup_db: async_sessionmaker[AsyncSession], invalid: bool, code: str
+) -> None:
+    user_id, reading_id = await paid_reading(followup_db)
+    llm = PausedLLM("{}" if invalid else answer_payload())
+    analytics = AnalyticsRecorder()
+    followups = ReadingFollowUpService(
+        followup_db,
+        AESGCMSensitiveContentCipher(CIPHER_KEY),
+        llm,
+        analytics,
+        "fake",
+        "fake-model",
+    )
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        late = tasks.create_task(followups.ask(reading_id, user_id, "Что теперь?"))
+        await llm.started.wait()
+        await _expire_lease(followup_db, reading_id)
+        llm.resume.set()
+    assert late.result().status is ReadingFollowUpStatus.FAILED_RELEASED
+    assert (await followups.inspect(reading_id, user_id)).remaining_questions == 3
+    assert len(analytics.events) == 1
+    _, event, props = analytics.events[0]
+    assert event == OracleProductEvent.READING_FOLLOWUP_FAILED.value
+    assert props is not None and props["failure_code"] == code
+
+
+async def test_analytics_failure_cannot_change_the_followup_outcome(
+    followup_db: async_sessionmaker[AsyncSession],
+) -> None:
+    class FailingAnalytics(AnalyticsRecorder):
+        async def track(
+            self, user_id: str | None, event: str, properties: Mapping[str, str] | None = None
+        ) -> None:
+            await super().track(user_id, event, properties)
+            raise RuntimeError("offline")
+
+    user_id, reading_id = await paid_reading(followup_db)
+    analytics = FailingAnalytics()
+    followups = ReadingFollowUpService(
+        followup_db,
+        AESGCMSensitiveContentCipher(CIPHER_KEY),
+        SequenceLLM(LLMTimeoutError("slow"), answer_payload()),
+        analytics,
+        "fake",
+        "fake-model",
+    )
+    failed = await followups.ask(reading_id, user_id, "Что делать дальше?")
+    assert failed.status is ReadingFollowUpStatus.FAILED_RELEASED
+    retried = await followups.ask(reading_id, user_id, "Что делать дальше?")
+    assert retried.status is ReadingFollowUpStatus.COMPLETED
+    assert retried.remaining_questions == 2
+    assert (await followups.inspect(reading_id, user_id)).view == retried.view
+    assert [event for _, event, _ in analytics.events] == [
+        OracleProductEvent.READING_FOLLOWUP_FAILED.value,
+        OracleProductEvent.READING_FOLLOWUP_COMPLETED.value,
+    ]
 
 
 async def test_soft_delete_purges_encrypted_followup_history(
