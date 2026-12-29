@@ -15,7 +15,7 @@ from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import CallbackQuery, Chat, Message, User
 
-from app.bot import core_handlers, reading_followup_handlers
+from app.bot import core_handlers, home_question, reading_followup_handlers
 from app.bot.followup_navigation import FollowUpNavigationMiddleware
 from app.bot.main import close_dispatcher, create_dispatcher
 from app.bot.states import ReadingFollowUpStates
@@ -46,6 +46,7 @@ async def _exercise_commands() -> None:
             patch.object(bot.session, "make_request", AsyncMock(side_effect=AssertionError("I/O"))),
             patch.object(Message, "answer", AsyncMock()),
             patch.object(core_handlers, "show_screen", AsyncMock()),
+            patch.object(home_question, "show_screen", AsyncMock()) as home_screen,
             patch.object(reading_followup_handlers, "show_screen", AsyncMock()),
             patch.object(reading_followup_handlers, "show_thinking", AsyncMock()),
         ):
@@ -83,6 +84,8 @@ async def _exercise_commands() -> None:
                 assert "expected_completed_at" not in data
                 if command == "/start":
                     onboarding.start.assert_awaited_once()
+                    home_screen.assert_awaited_once()
+                    assert data.get(home_question.HOME_QUESTION) is True
     finally:
         await close_dispatcher(dp)
         await bot.session.close()

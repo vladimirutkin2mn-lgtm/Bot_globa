@@ -237,6 +237,10 @@ async def _exercise() -> None:
                 "Приложение не работает, кто может помочь?",
                 "Случайно отправил деньги, как мне их вернуть?",
                 "Почему небо голубое?",
+                "Почему мне дважды сняли деньги с карты?",
+                "Напомни мне что я спросил?",
+                "Спасибо, мне больше не нужно Таро",
+                "Как мне отменить рассылку гороскопов?",
             ):
                 await send(text)
             assert generate.await_count == 2
@@ -244,6 +248,13 @@ async def _exercise() -> None:
                 generate.reset_mock()
                 assert texts.MAIN_MENU in await send(entry, click=entry != "/start")
                 await send("/unknown")
+                for stale_action in (
+                    "privacy:details:oracle",
+                    "privacy:back:oracle",
+                    "oracle:route:work:x",
+                    "oracle:forecast:x:week_forecast",
+                ):
+                    await send(stale_action, click=True)
                 await send("Где мои разборы?")
                 await send("Спасибо за гороскоп!")
                 await send(question, kind="group")
@@ -284,6 +295,13 @@ async def _exercise() -> None:
             assert await state.get_state() == LoveOracleStates.waiting_for_question.state
 
             onboarding.start.return_value = recipient, OnboardingStep.CONSENT
+            onboarding.analysis_allowed.return_value = False
+            await send("/start")
+            open_question = "В чём сейчас моя точка опоры?"
+            await send(open_question)
+            assert (await state.get_data())[PENDING_QUESTION_KEY] == open_question
+            await send("С карты сняли деньги, как вернуть?")
+            assert (await state.get_data())[PENDING_QUESTION_KEY] == open_question
             for entry in ("oracle:love", "/love", "/psy", "/start share"):
                 generate.reset_mock()
                 onboarding.accept_consent.reset_mock()

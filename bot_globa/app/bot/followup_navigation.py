@@ -77,7 +77,15 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
                 draft = await data["state"].get_data()
             home = draft.get(HOME_QUESTION)
             if isinstance(event, CallbackQuery) and (
-                (home and action.startswith(("oracle:consent:", "onboarding:consent")))
+                (
+                    home
+                    and (
+                        action.startswith(
+                            (*PERSONAL_QUESTION_RESUME_PREFIXES, "onboarding:consent")
+                        )
+                        or action in (CONSENT_DETAILS, CONSENT_BACK)
+                    )
+                )
                 or (_DIRECT_MODE_KEY in draft and action.startswith("onboarding:consent"))
             ):
                 await event.answer("Эта кнопка уже неактуальна.")

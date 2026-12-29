@@ -285,7 +285,9 @@ async def capture_question_before_consent(
         await message.answer(INVALID_QUESTION)
         return
     data = await state.get_data()
-    if not accepts_question(message, home=bool(data.get(HOME_QUESTION))):
+    # The welcome screen already invites free text. Consent is still required
+    # before generation, so do not narrow this existing path to menu keywords.
+    if not accepts_question(message, home=False):
         return
     raw_mode = data.get(_DIRECT_MODE_KEY) or data.get(consent.DESTINATION)
     mode = (
