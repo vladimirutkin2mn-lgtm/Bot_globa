@@ -17,20 +17,21 @@ from app.domain.horoscope import (
 PREVIEW_INTERPRETATIONS = 2
 
 ASTROLOGY_HOOK = ConversionHookCopy(
-    branch_title="В расчётах есть развилка: одна и та же тема может пойти по разным линиям.",
-    single_title="Один сценарий уже виден, но важнее условия, при которых он усиливается.",
-    scenario_prefix="Один из возможных сценариев:",
-    hidden_conditions_line=(
-        "Короткая версия не раскрывает расчётные условия, которые усиливают или ослабляют его."
-    ),
-    alternative_line="Есть и другая траектория — она проявляется при другой комбинации условий.",
-    unlock_title="В полном астрологическом разборе откроется:",
-    unlock_lines=(
-        "какие дополнительные расчётные опоры связаны с этой темой",
-        "что усиливает каждый возможный сценарий, а что его ослабляет",
-        "какой практический следующий шаг следует из всей картины, а не из одного факта",
-    ),
+    branch_title="Один из возможных сценариев",
+    single_title="Возможный сценарий",
+    unlock_title="В полном астрологическом разборе",
+    unlock_lines=("практический шаг",),
 )
+
+
+def _preview_offer(result: AstrologyReadingResult, visible: int) -> str:
+    # Interpretations can reference the same facts, so never promise extra facts.
+    remaining = len(result.interpretations) - visible
+    details: tuple[str, ...] = ()
+    if remaining > 0:
+        details = ("ещё одно толкование" if remaining == 1 else "остальные толкования",)
+    return render_grounded_hook(result.possible_scenarios, ASTROLOGY_HOOK, details=details)
+
 
 _BODY_LABELS = {
     "sun": "Солнце",
@@ -142,7 +143,7 @@ class HoroscopeRenderer:
         result: AstrologyReadingResult,
         facts: HoroscopeFactBundle,
     ) -> RenderedHoroscope:
-        """Give calculated evidence for free and reserve scenarios/conditions/action."""
+        """Show selected interpretations and one scenario, reserving conditions and action."""
         labels = self._verified_labels(result, facts)
         lines = [f"<b>{quote(result.title)}</b>", "", quote(result.overview)]
         lines.extend(("", "<b>Расчётные опоры:</b>"))
@@ -150,7 +151,7 @@ class HoroscopeRenderer:
         if result.themes:
             lines.extend(("", "<b>Темы:</b>"))
             lines.extend(f"• {quote(theme)}" for theme in result.themes)
-        lines.extend(("", render_grounded_hook(result.possible_scenarios, ASTROLOGY_HOOK)))
+        lines.extend(("", _preview_offer(result, PREVIEW_INTERPRETATIONS)))
         lines.extend(self._closing_lines(result))
         return RenderedHoroscope(
             text="\n".join(lines),
@@ -169,7 +170,7 @@ class HoroscopeRenderer:
         interpretations = self._interpretation_lines(result, labels, limit=1)
         if interpretations:
             lines.extend(("", "<b>Одна расчётная опора:</b>", *interpretations))
-        lines.extend(("", render_grounded_hook(result.possible_scenarios, ASTROLOGY_HOOK)))
+        lines.extend(("", _preview_offer(result, len(interpretations))))
         lines.extend(self._closing_lines(result))
         return RenderedHoroscope(
             text="\n".join(lines),

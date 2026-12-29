@@ -126,8 +126,10 @@ def test_astrology_preview_uses_validated_scenario_without_revealing_conditions_
     assert result.possible_scenarios[0].scenario in rendered
     assert result.possible_scenarios[0].conditions[0] not in rendered
     assert result.practical_step not in rendered
-    assert "другая траектория" in rendered
-    assert "дополнительные расчётные опоры" in rendered
+    assert "другой сценарий и его условия" in rendered
+    assert len(result.interpretations) == 1
+    assert "дополнительные расчётные опоры" not in rendered
+    assert "практический шаг" in rendered
 
 
 def test_persona_hooks_do_not_use_fear_or_fake_mind_reading_as_the_upsell() -> None:
