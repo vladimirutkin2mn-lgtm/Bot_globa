@@ -164,6 +164,11 @@ async def _exercise() -> None:
             await send(question)
             draft = await state.get_data()
             assert draft[PENDING_QUESTION_KEY] == question
+            for other in ("Не хочу Таро", "Меня больше не интересует гороскоп"):
+                await send(other)
+                retained = await state.get_data()
+                assert retained[PENDING_QUESTION_KEY] == question
+                assert retained[PERSONAL_ACCEPT] == draft[PERSONAL_ACCEPT]
             use_case.create_draft.assert_not_awaited()
             onboarding.analysis_allowed.return_value = True
             await send(draft[PERSONAL_ACCEPT], click=True)

@@ -100,6 +100,8 @@ _CANCEL_OBJECT = (
     r"(?:(?:эт\w* |внутренн\w* |личн\w* )?(?:разбор\w*|анализ\w*|сеанс\w*)|"
     r"обработк[ауи](?: (?:моих )?(?:персональных )?данных)?)"
 )
+# Declining an unrelated product is not permission to discard a saved question.
+_CANCEL_READING = re.compile(rf"(?:{_REFUSAL}(?: {_CANCEL_OBJECT})?|{_CANCEL_OBJECT} {_REFUSAL})")
 _CANCEL_ACTION = re.compile(
     rf"(?:я )?(?:(?:не соглас(?:ен|на)|не даю согласи[ея]|отзываю согласие)"
     rf"(?: на {_CANCEL_OBJECT})?|(?:отказываюсь|отказ)(?: от {_CANCEL_OBJECT})?|"
@@ -124,7 +126,7 @@ def cancels_personal_input(value: str) -> bool:
     if actions == ["нет"]:
         return len(clauses) > 1
     return bool(actions) and all(
-        part == "нет" or _CANCEL_ACTION.fullmatch(part) or _DECLINE.fullmatch(part)
+        part == "нет" or _CANCEL_ACTION.fullmatch(part) or _CANCEL_READING.fullmatch(part)
         for part in actions
     )
 
@@ -186,6 +188,7 @@ def _eligible_text(message: Message, *, boundary_reply: bool = False) -> str:
         or (_LOOKUP.search(value) and not _DAILY.search(value))
         or (_PRIVATE_DATA.search(value) and _DATA_ACTION.search(value))
         or (_PRODUCT.search(value) and _OPERATION.search(value))
+        or _DECLINE.fullmatch(value)
         or cancels_personal_input(value)
     ):
         return ""
