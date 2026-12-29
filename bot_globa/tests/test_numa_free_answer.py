@@ -132,7 +132,7 @@ def test_feedback_is_before_unlock_on_free_result() -> None:
     keyboard = _flow().result_keyboard(reading_id, "40 ⭐")
 
     assert [button.text for button in keyboard.inline_keyboard[0]] == ["Попало", "Мимо"]
-    assert keyboard.inline_keyboard[1][0].text == "✨ Открыть глубокий разбор — 40 ⭐"
+    assert keyboard.inline_keyboard[1][0].text == "Купить сеанс — 40 ⭐"
     assert keyboard.inline_keyboard[0][0].callback_data == f"rfb:hit:{reading_id}"
     assert keyboard.inline_keyboard[0][1].callback_data == f"rfb:miss:{reading_id}"
 

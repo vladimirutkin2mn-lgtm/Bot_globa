@@ -37,6 +37,7 @@ class PaidReadingStore(Protocol):
 class MonetizedReadingStatus(StrEnum):
     FULL_COMPLETED = "full_completed"
     INSUFFICIENT_CREDITS = "insufficient_credits"
+    CONFIRMATION_REQUIRED = "confirmation_required"
     NOT_FOUND = "not_found"
     DELETED = "deleted"
     NOT_READY = "not_ready"
@@ -80,7 +81,12 @@ class MonetizedReadingService:
         return self._price
 
     async def unlock_full(
-        self, reading_id: UUID, user_id: UUID, *, retry_after_refund: UUID | None = None
+        self,
+        reading_id: UUID,
+        user_id: UUID,
+        *,
+        retry_after_refund: UUID | None = None,
+        allow_new_spend: bool = True,
     ) -> MonetizedReadingResult:
         clear_reading_funnel_signal()
         state = await self._state(reading_id, user_id)
@@ -100,12 +106,18 @@ class MonetizedReadingService:
         if state.access_level == ReadingAccess.FULL.value:
             return MonetizedReadingResult(MonetizedReadingStatus.FULL_COMPLETED, result)
 
-        if retry_after_refund is None:
+        if not allow_new_spend:
+            spent = await self._credits.spend_reading(
+                user_id, reading_id, self._price, allow_new_spend=False
+            )
+        elif retry_after_refund is None:
             spent = await self._credits.spend_reading(user_id, reading_id, self._price)
         else:
             spent = await self._credits.spend_reading(
                 user_id, reading_id, self._price, retry_after_refund=retry_after_refund
             )
+        if spent.outcome is SpendOutcome.CONFIRMATION_REQUIRED:
+            return MonetizedReadingResult(MonetizedReadingStatus.CONFIRMATION_REQUIRED)
         if spent.outcome is SpendOutcome.ALREADY_SPENT_REFUNDED:
             return MonetizedReadingResult(
                 MonetizedReadingStatus.TECHNICAL_FAILURE_ALREADY_REFUNDED,

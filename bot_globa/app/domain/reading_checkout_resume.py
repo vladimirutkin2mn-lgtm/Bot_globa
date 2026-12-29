@@ -32,6 +32,11 @@ class ReadingCheckoutTarget:
             raise ValueError("reading resume callback exceeds Telegram callback-data limit")
         return callback
 
+    @property
+    def offer_callback(self) -> str:
+        """The non-spending preview route is never saved as a checkout target."""
+        return self.callback_data.replace(":unlock:", ":offer:", 1)
+
     def snapshot(self) -> dict[str, str]:
         snapshot = {
             "kind": "reading",

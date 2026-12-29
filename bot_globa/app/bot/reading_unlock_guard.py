@@ -68,7 +68,12 @@ class ReadingUnlockGuard(BaseMiddleware):
             and isinstance(event.message, Message)
             and event.message.chat.type == ChatType.PRIVATE
             and event.message.chat.id == event.from_user.id
-            and (target := parse_reading_resume_callback(event.data)) is not None
+            and (
+                target := parse_reading_resume_callback(
+                    (event.data or "").replace(":offer:", ":unlock:", 1)
+                )
+            )
+            is not None
         ):
             try:
                 recent = await _recent(_receipts(data["state"]), prune=True)

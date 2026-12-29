@@ -66,23 +66,18 @@ def target_story_keyboard(
             if callback_data == generic:
                 replaced.append(InlineKeyboardButton(text=_TARGET_BUTTON, callback_data=targeted))
                 continue
-            checkout_target = parse_reading_resume_callback(callback_data)
+            quote = ":offer:" in (callback_data or "")
+            checkout_target = parse_reading_resume_callback(
+                (callback_data or "").replace(":offer:", ":unlock:", 1)
+            )
             if (
                 checkout_target is not None
                 and checkout_target.reading_id == reading_id
                 and checkout_target.story_id is None
             ):
-                replaced.append(
-                    button.model_copy(
-                        update={
-                            "callback_data": ReadingCheckoutTarget(
-                                reading_id=reading_id,
-                                persona_code=checkout_target.persona_code,
-                                story_id=story_id,
-                            ).callback_data
-                        }
-                    )
-                )
+                target = ReadingCheckoutTarget(reading_id, checkout_target.persona_code, story_id)
+                data = target.offer_callback if quote else target.callback_data
+                replaced.append(button.model_copy(update={"callback_data": data}))
                 continue
             replaced.append(button)
         rows.append(replaced)

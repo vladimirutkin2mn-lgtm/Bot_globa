@@ -30,6 +30,7 @@ from app.bot.persona_flow import (
     PersonaFlow,
     PersonaReadingBundle,
 )
+from app.bot.reading_offer import history_title
 from app.bot.reading_refund_retry import offer_retry
 from app.bot.reading_renderer import (
     render_full,
@@ -609,8 +610,11 @@ class PersonaReadingHandlers:
         labels = [
             (
                 item.reading_id,
-                f"{self._flow.topic_labels.get(item.topic, self._flow.texts.history_fallback)}"
-                f" · {item.created_at:%d.%m.%Y}",
+                history_title(
+                    f"{self._flow.topic_labels.get(item.topic, self._flow.texts.history_fallback)}"
+                    f" · {item.created_at:%d.%m.%Y}",
+                    item.status,
+                ),
             )
             for item in history_page.items
         ]
@@ -801,7 +805,9 @@ class PersonaReadingHandlers:
                     state,
                     render_preview(outcome, self._flow.copy),
                     target_story_keyboard(
-                        self._flow.result_keyboard(outcome.reading_id, bundle.full_price_label),
+                        self._flow.result_keyboard(
+                            outcome.reading_id, bundle.full_price_label, action=outcome.action
+                        ),
                         continuation_story_id,
                         outcome.reading_id,
                     ),
@@ -813,7 +819,9 @@ class PersonaReadingHandlers:
                 state,
                 render_micro_preview(outcome, self._flow.copy),
                 target_story_keyboard(
-                    self._flow.result_keyboard(outcome.reading_id, bundle.full_price_label),
+                    self._flow.result_keyboard(
+                        outcome.reading_id, bundle.full_price_label, action=outcome.action
+                    ),
                     continuation_story_id,
                     outcome.reading_id,
                 ),

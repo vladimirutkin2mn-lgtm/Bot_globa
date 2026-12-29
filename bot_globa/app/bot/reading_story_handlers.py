@@ -12,6 +12,7 @@ from aiogram.types import CallbackQuery, Message
 from app.bot import texts
 from app.bot.horoscope_flow import HOROSCOPE_FLOW, history_label
 from app.bot.persona_flows import LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW, TAROT_FLOW
+from app.bot.reading_offer import history_title
 from app.bot.reading_story_keyboards import (
     StoryReadingButton,
     stories_hub_keyboard,
@@ -310,7 +311,7 @@ async def add_reading_screen(
         await callback.message.answer(_STALE)
         return
     choices = await reading_history.list_ready_all(user.id, page=page, page_size=_PAGE_SIZE)
-    buttons = tuple(_reading_button(item) for item in choices.items)
+    buttons = tuple(_reading_button(item, selecting=True) for item in choices.items)
     await state.clear()
     await state.update_data({_ADD_STORY_KEY: str(story.id)})
     await show_screen(
@@ -585,7 +586,7 @@ async def _show_story(
     )
 
 
-def _reading_button(item: ReadingHistoryChoice) -> StoryReadingButton:
+def _reading_button(item: ReadingHistoryChoice, *, selecting: bool = False) -> StoryReadingButton:
     meta = _FLOW_META.get(item.persona_code)
     if meta is None:
         label = f"Разбор · {item.created_at:%d.%m.%Y}"
@@ -599,6 +600,8 @@ def _reading_button(item: ReadingHistoryChoice) -> StoryReadingButton:
         callback = f"{meta.namespace}:history:open:{item.reading_id}"
     if len(label) > 52:
         label = f"{label[:51].rstrip()}…"
+    if meta is not None and not selecting:
+        label = history_title(label, item.status)
     return StoryReadingButton(item.reading_id, label, callback)
 
 

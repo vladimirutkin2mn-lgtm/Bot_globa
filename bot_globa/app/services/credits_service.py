@@ -16,6 +16,7 @@ from app.db.subscription_models import SubscriptionPeriod
 
 class SpendOutcome(StrEnum):
     SPENT = "spent"
+    CONFIRMATION_REQUIRED = "confirmation_required"
     ALREADY_SPENT_ACTIVE = "already_spent_active"
     ALREADY_SPENT = "already_spent_active"
     ALREADY_SPENT_REFUNDED = "already_spent_refunded"
@@ -155,6 +156,7 @@ class CreditsService:
         amount: int,
         *,
         retry_after_refund: UUID | None = None,
+        allow_new_spend: bool = True,
     ) -> SpendResult:
         """Resume pending access, or start a new debit only after explicit re-confirmation."""
         if amount < 1:
@@ -245,6 +247,10 @@ class CreditsService:
             available = max(0, balance - reserved)
             if available < amount:
                 return SpendResult(SpendOutcome.INSUFFICIENT_BALANCE, balance=available)
+            # A purchase/refresh button can resume an existing debit, but cannot
+            # spend a session that may have arrived since we rendered the preview.
+            if not allow_new_spend:
+                return SpendResult(SpendOutcome.CONFIRMATION_REQUIRED, balance=available)
             row = CreditTransaction(
                 user_id=user_id,
                 type="spend",

@@ -78,7 +78,7 @@ def test_preview_feedback_precedes_deep_reading_upgrade() -> None:
     assert _labels(keyboard)[:3] == [
         "Попало",
         "Мимо",
-        "✨ Открыть глубокий разбор — 99 ₽",
+        "Купить сеанс — 99 ₽",
     ]
     assert "продолжить этот разбор" in paywall
     assert "при каких условиях" in paywall

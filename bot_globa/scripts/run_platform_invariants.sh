@@ -41,6 +41,8 @@ pytest \
   tests/test_reading_account_deletion_postgres.py::test_generation_claim_waits_for_deletion_and_never_decrypts_source \
   tests/test_reading_generation_store_postgres.py::test_claim_is_exactly_once_and_contains_decrypted_source \
   tests/test_monetized_reading_postgres.py::test_paid_reading_unlock_is_exactly_once_under_concurrency \
+  tests/test_reading_offer.py::test_buy_button_cannot_spend_newly_granted_sessions_even_concurrently \
+  tests/test_reading_offer.py::test_refund_reservation_excludes_the_session_from_the_offer \
   tests/test_monetized_reading_postgres.py::test_technical_failure_refunds_reading_spend_exactly_once \
   tests/test_reading_refund_retry.py::test_only_a_fresh_confirmation_can_restart_a_reversed_spend \
   tests/test_reading_refund_retry.py::test_stopped_retry_can_resume_but_old_charge_never_grants_access \
