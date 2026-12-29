@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from datetime import date
 from typing import Any, cast
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -190,3 +191,24 @@ async def test_a_blocked_recipient_is_not_retried() -> None:
         await bot.session.close()
 
     assert session.attempts == 1
+
+
+async def test_a_throttle_retry_waits_for_fresh_delivery_permission() -> None:
+    session = RecordingSession(failures=1)
+    bot = _bot(session)
+    claim = _claim()
+    checker = AsyncMock(return_value=False)
+    try:
+        sent = await worker._send_digest(
+            bot,
+            claim,
+            _text(),
+            zodiac_sign=None,
+            max_attempts=2,
+            stopped=asyncio.Event(),
+            retry_allowed=checker,
+        )
+    finally:
+        await bot.session.close()
+    checker.assert_awaited_once_with(claim)
+    assert not sent and session.attempts == 1

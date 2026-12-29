@@ -131,13 +131,15 @@ def daily_feedback_keyboard(forecast_date: str) -> InlineKeyboardMarkup:
     )
 
 
-def daily_settings_keyboard(current: DailyHoroscopeMode | None = None) -> InlineKeyboardMarkup:
+def daily_settings_keyboard(
+    current: DailyHoroscopeMode | None = None, *, consent_required: bool = False
+) -> InlineKeyboardMarkup:
     """Offer one delivery switch plus the user's local-time and feedback settings."""
 
     enabled = daily_horoscope_enabled(current or DailyHoroscopeMode.MORNING)
     toggle_mode = DailyHoroscopeMode.DISABLED if enabled else DailyHoroscopeMode.MORNING
     toggle_label = "Отключить ежедневный гороскоп" if enabled else "Включить ежедневный гороскоп"
-    return InlineKeyboardMarkup(
+    keyboard = InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
@@ -160,6 +162,11 @@ def daily_settings_keyboard(current: DailyHoroscopeMode | None = None) -> Inline
             [InlineKeyboardButton(text="← Назад к гороскопу", callback_data="menu:daily")],
         ]
     )
+    if consent_required:
+        keyboard.inline_keyboard.insert(
+            0, [InlineKeyboardButton(text="Открыть условия", callback_data="daily:terms")]
+        )
+    return keyboard
 
 
 def daily_feedback_settings_keyboard(enabled: bool) -> InlineKeyboardMarkup:

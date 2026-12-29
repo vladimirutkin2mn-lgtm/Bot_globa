@@ -11,13 +11,22 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.methods import AnswerCallbackQuery, SendMessage, SendPhoto, TelegramMethod
+from aiogram.methods import (
+    AnswerCallbackQuery,
+    EditMessageCaption,
+    EditMessageMedia,
+    EditMessageText,
+    SendMessage,
+    SendPhoto,
+    TelegramMethod,
+)
 from aiogram.methods.base import TelegramType
 from aiogram.types import CallbackQuery, Chat, Message
 from aiogram.types import User as TelegramUser
 
 from app.bot.core_handlers import (
     choose_daily_horoscope_sign,
+    daily_delivery_terms,
     daily_horoscope_all_signs,
     daily_horoscope_screen,
     daily_horoscope_settings,
@@ -34,6 +43,7 @@ from app.domain.daily_horoscope import (
     DailyHoroscopePreferenceView,
 )
 from app.domain.natal_chart import ZodiacSign
+from app.services.onboarding import CURRENT_CONSENT_VERSION
 from tests.telegram_doubles import sent, shown_texts
 
 
@@ -66,7 +76,12 @@ class RecordingSession(AiohttpSession):
 
 class FakeOnboarding:
     def __init__(self, *, known: bool = True) -> None:
-        self.user = User(id=uuid4(), telegram_user_id=42, first_name="Reader")
+        self.user = User(
+            id=uuid4(),
+            telegram_user_id=42,
+            first_name="Reader",
+            consent_version=CURRENT_CONSENT_VERSION,
+        )
         self.known = known
 
     async def current_user(self, telegram_user_id: int) -> User | None:
@@ -90,7 +105,7 @@ class FakePreferences:
         return DailyHoroscopePreferenceView(
             self.mode,
             self.timezone,
-            None,
+            datetime.now(UTC) if self.mode is DailyHoroscopeMode.MORNING else None,
             zodiac_sign=self.zodiac_sign,
         )
 
@@ -174,7 +189,11 @@ def _markup_labels(session: RecordingSession) -> list[str]:
     last = [
         method
         for method in session.methods
-        if isinstance(method, SendMessage | SendPhoto) and method.reply_markup is not None
+        if isinstance(
+            method,
+            SendMessage | SendPhoto | EditMessageCaption | EditMessageMedia | EditMessageText,
+        )
+        and method.reply_markup is not None
     ][-1]
     markup = last.reply_markup
     assert markup is not None and hasattr(markup, "inline_keyboard")
@@ -317,7 +336,7 @@ async def test_the_settings_screen_states_the_choice_already_saved(
     assert "Изменить часовой пояс" in _markup_labels(session)
 
 
-async def test_an_unknown_account_sees_the_enabled_default(
+async def test_an_unknown_account_cannot_see_a_false_delivery_promise(
     bot: tuple[Bot, RecordingSession],
 ) -> None:
     instance, session = bot
@@ -329,9 +348,7 @@ async def test_an_unknown_account_sees_the_enabled_default(
         FakePreferences(DailyHoroscopeMode.EVENING),
     )
 
-    assert "Знак: все знаки." in _copy(session)[-1]
-    assert "Ежедневная отправка: включена." in _copy(session)[-1]
-    assert "Разница с Москвой: 0 ч." in _copy(session)[-1]
+    assert _copy(session)[-1] == "Сначала отправьте /start."
 
 
 async def test_a_stale_evening_button_is_normalized_to_the_new_morning_schedule(
@@ -492,3 +509,57 @@ async def test_returning_to_the_settings_closes_the_timezone_prompt(
     )
 
     assert await state.get_state() is None
+
+
+async def test_pending_daily_delivery_shows_terms_without_accepting_them(
+    bot: tuple[Bot, RecordingSession],
+) -> None:
+    instance, session = bot
+    state = _state(instance)
+    onboarding = FakeOnboarding()
+    onboarding.user.consent_version = None
+    preferences = FakePreferences()
+    await daily_horoscope_settings(
+        _callback(instance, "daily:settings"),
+        state,
+        onboarding,
+        preferences,
+    )
+    assert "Ежедневная отправка: ожидает согласия." in _copy(session)[-1]
+    assert "Прогноз в меню доступен" in _copy(session)[-1]
+    assert "Открыть условия" in _markup_labels(session)
+    assert "Отключить ежедневный гороскоп" in _markup_labels(session)
+    await daily_delivery_terms(_callback(instance, "daily:terms"), state, 7)
+    assert "Принять и продолжить" in _markup_labels(session)
+    assert onboarding.user.consent_version is None
+    assert not preferences.configured
+
+
+async def test_reenabling_and_setting_timezone_do_not_promise_unconsented_delivery(
+    bot: tuple[Bot, RecordingSession],
+) -> None:
+    instance, session = bot
+    state = _state(instance)
+    onboarding = FakeOnboarding()
+    onboarding.user.consent_version = "old"
+    preferences = FakePreferences(DailyHoroscopeMode.DISABLED)
+    await daily_horoscope_settings(
+        _callback(instance, "daily:settings"),
+        state,
+        onboarding,
+        preferences,
+    )
+    assert "Ежедневная отправка: отключена." in _copy(session)[-1]
+    assert "Открыть условия" not in _markup_labels(session)
+    await set_daily_horoscope(
+        _callback(instance, "daily:set:morning"),
+        state,
+        onboarding,
+        preferences,
+    )
+    assert "ожидает согласия" in _copy(session)[-1]
+    assert "будет приходить" not in _copy(session)[-1]
+    await set_daily_horoscope_timezone(_message(instance, "+2"), state, onboarding, preferences)
+    assert "ожидает согласия" in _copy(session)[-1]
+    assert "будет приходить" not in _copy(session)[-1]
+    assert onboarding.user.consent_version == "old"

@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Date, cast, delete, func, or_, select
+from sqlalchemy import Date, Select, Time, cast, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.daily_horoscope_models import DailyHoroscopeFeedback, DailyHoroscopePreference
@@ -32,6 +32,7 @@ _DELIVERY_TIMES = {
     DailyHoroscopeMode.EVENING: time(20, 0),
 }
 _FEEDBACK_TIME = time(20, 30)
+_DELIVERY_WINDOW = timedelta(hours=1)
 
 
 class DailyHoroscopePreferenceService:
@@ -98,7 +99,11 @@ class DailyHoroscopePreferenceService:
         current = _utc(now)
         async with self._sessions.begin() as session:
             preference = await _locked_preference(session, user_id, current)
-            preference.zodiac_sign = zodiac_sign.value if zodiac_sign is not None else None
+            selected = zodiac_sign.value if zodiac_sign is not None else None
+            if preference.zodiac_sign != selected:
+                # Invalidate a prepared digest for the old sign without resubscribing.
+                preference.zodiac_sign = selected
+                preference.claim_id = preference.lease_until = None
             await session.flush()
             return _view(preference)
 
@@ -163,52 +168,56 @@ class DailyHoroscopePreferenceService:
             raise ValueError("daily horoscope lease must be positive")
         current = _utc(now)
         async with self._sessions.begin() as session:
-            row = (
-                await session.execute(
-                    select(DailyHoroscopePreference, User.telegram_user_id)
-                    .join(User, User.id == DailyHoroscopePreference.user_id)
-                    .where(
-                        DailyHoroscopePreference.mode.in_(
-                            (DailyHoroscopeMode.MORNING.value, DailyHoroscopeMode.EVENING.value)
-                        ),
-                        DailyHoroscopePreference.next_delivery_at <= current,
-                        or_(
-                            DailyHoroscopePreference.lease_until.is_(None),
-                            DailyHoroscopePreference.lease_until <= current,
-                        ),
-                        or_(
-                            DailyHoroscopePreference.last_delivered_on.is_(None),
-                            DailyHoroscopePreference.last_delivered_on
-                            < cast(
-                                func.timezone(DailyHoroscopePreference.timezone, current),
-                                Date,
-                            ),
-                        ),
-                        User.telegram_user_id.is_not(None),
-                        User.privacy_status != "deleted",
-                        User.consent_version == CURRENT_CONSENT_VERSION,
-                    )
-                    .order_by(DailyHoroscopePreference.next_delivery_at)
-                    .with_for_update(of=DailyHoroscopePreference, skip_locked=True)
-                    .limit(1)
+            due = (
+                select(DailyHoroscopePreference, User.telegram_user_id, User.consent_accepted_at)
+                .join(User, User.id == DailyHoroscopePreference.user_id)
+                .where(
+                    DailyHoroscopePreference.mode.in_(
+                        (DailyHoroscopeMode.MORNING.value, DailyHoroscopeMode.EVENING.value)
+                    ),
+                    DailyHoroscopePreference.next_delivery_at <= current,
+                    or_(
+                        DailyHoroscopePreference.lease_until.is_(None),
+                        DailyHoroscopePreference.lease_until <= current,
+                    ),
+                    or_(
+                        DailyHoroscopePreference.last_delivered_on.is_(None),
+                        DailyHoroscopePreference.last_delivered_on
+                        < cast(func.timezone(DailyHoroscopePreference.timezone, current), Date),
+                    ),
+                    User.telegram_user_id.is_not(None),
+                    User.privacy_status == "active",
+                    User.consent_version == CURRENT_CONSENT_VERSION,
                 )
-            ).one_or_none()
-            if row is None:
-                return None
-            preference, telegram_user_id = row
-            claim_id = uuid4()
-            mode = DailyHoroscopeMode(preference.mode)
-            local_date = current.astimezone(ZoneInfo(preference.timezone)).date()
-            preference.claim_id = claim_id
-            preference.lease_until = current + timedelta(seconds=lease_seconds)
-            await session.flush()
-            return DailyHoroscopeClaim(
-                claim_id=claim_id,
-                user_id=preference.user_id,
-                telegram_user_id=int(telegram_user_id),
-                delivery_date=local_date,
-                mode=mode,
+                .order_by(DailyHoroscopePreference.next_delivery_at)
+                .with_for_update(of=DailyHoroscopePreference, skip_locked=True)
             )
+            # Usually lock only one row. After downtime, advance a bounded batch of
+            # stale slots rather than sleeping for every missed user in the queue.
+            for limit in (1, 64):
+                rows = (await session.execute(due.limit(limit))).all()
+                if not rows:
+                    break
+                for preference, recipient, accepted_at in rows:
+                    mode = DailyHoroscopeMode(preference.mode)
+                    local = current.astimezone(ZoneInfo(preference.timezone))
+                    if not _in_window(mode, local, accepted_at):
+                        preference.next_delivery_at = _next_delivery(
+                            mode, current, preference.timezone
+                        )
+                        preference.claim_id = preference.lease_until = None
+                        continue
+                    preference.claim_id = uuid4()
+                    preference.lease_until = current + timedelta(seconds=lease_seconds)
+                    return DailyHoroscopeClaim(
+                        claim_id=preference.claim_id,
+                        user_id=preference.user_id,
+                        telegram_user_id=int(recipient),
+                        delivery_date=local.date(),
+                        mode=mode,
+                    )
+                await session.flush()
+            return None
 
     async def reserve_send(
         self,
@@ -225,18 +234,8 @@ class DailyHoroscopePreferenceService:
 
         current = _utc(now)
         async with self._sessions.begin() as session:
-            preference = await session.get(
-                DailyHoroscopePreference,
-                claim.user_id,
-                with_for_update=True,
-            )
-            if preference is None or preference.claim_id != claim.claim_id:
-                return False
-            mode = DailyHoroscopeMode(preference.mode)
-            if mode is not claim.mode:
-                return False
-            local_date = current.astimezone(ZoneInfo(preference.timezone)).date()
-            if local_date != claim.delivery_date:
+            preference = await _send_preference(session, claim, current)
+            if preference is None:
                 return False
             if (
                 preference.last_delivered_on is not None
@@ -244,9 +243,17 @@ class DailyHoroscopePreferenceService:
             ):
                 return False
             preference.last_delivered_on = claim.delivery_date
-            preference.next_delivery_at = _next_delivery(mode, current, preference.timezone)
+            preference.next_delivery_at = _next_delivery(claim.mode, current, preference.timezone)
             await session.flush()
             return True
+
+    async def retry_allowed(
+        self, claim: DailyHoroscopeClaim, *, now: datetime | None = None
+    ) -> bool:
+        """A Telegram 429 can outlast the local slot, consent or a delivery preference."""
+        async with self._sessions.begin() as session:
+            preference = await _send_preference(session, claim, _utc(now))
+            return preference is not None and preference.last_delivered_on == claim.delivery_date
 
     async def complete(
         self,
@@ -298,23 +305,13 @@ class DailyHoroscopePreferenceService:
         async with self._sessions.begin() as session:
             row = (
                 await session.execute(
-                    select(DailyHoroscopeFeedback, User.telegram_user_id)
-                    .join(
-                        DailyHoroscopePreference,
-                        DailyHoroscopePreference.user_id == DailyHoroscopeFeedback.user_id,
-                    )
-                    .join(User, User.id == DailyHoroscopeFeedback.user_id)
+                    _eligible_feedback(current)
                     .where(
-                        DailyHoroscopeFeedback.due_at <= current,
                         DailyHoroscopeFeedback.prompted_at.is_(None),
                         or_(
                             DailyHoroscopeFeedback.prompt_lease_until.is_(None),
                             DailyHoroscopeFeedback.prompt_lease_until <= current,
                         ),
-                        DailyHoroscopePreference.feedback_enabled.is_(True),
-                        User.telegram_user_id.is_not(None),
-                        User.privacy_status != "deleted",
-                        User.consent_version == CURRENT_CONSENT_VERSION,
                     )
                     .order_by(DailyHoroscopeFeedback.due_at)
                     .with_for_update(of=DailyHoroscopeFeedback, skip_locked=True)
@@ -345,27 +342,20 @@ class DailyHoroscopePreferenceService:
 
         current = _utc(now)
         async with self._sessions.begin() as session:
-            preference = await session.get(
-                DailyHoroscopePreference,
-                claim.user_id,
-                with_for_update=True,
-            )
-            feedback = await session.get(
-                DailyHoroscopeFeedback,
-                (claim.user_id, claim.forecast_date),
-                with_for_update=True,
-            )
-            if feedback is None or feedback.prompt_claim_id != claim.claim_id:
-                return False
-            if preference is None or not preference.feedback_enabled:
-                if feedback.prompted_at is None:
-                    await session.delete(feedback)
-                return False
-            if feedback.prompted_at is not None:
+            feedback = await session.scalar(_feedback_for_send(claim, current))
+            if feedback is None or feedback.prompted_at is not None:
                 return False
             feedback.prompted_at = current
             await session.flush()
             return True
+
+    async def feedback_retry_allowed(
+        self, claim: DailyHoroscopeFeedbackClaim, *, now: datetime | None = None
+    ) -> bool:
+        """Avoid retrying yesterday's question or contacting an opted-out recipient."""
+        async with self._sessions.begin() as session:
+            feedback = await session.scalar(_feedback_for_send(claim, _utc(now)))
+            return feedback is not None and feedback.prompted_at is not None
 
     async def complete_feedback_prompt(
         self,
@@ -461,6 +451,86 @@ class DailyHoroscopePreferenceService:
             preference.claim_id = None
             preference.lease_until = None
             return True
+
+
+def _eligible_feedback(current: datetime) -> Select[tuple[DailyHoroscopeFeedback, int | None]]:
+    # A zone change can move a stored 20:30 slot into the next local day.
+    local_due = func.timezone(DailyHoroscopePreference.timezone, DailyHoroscopeFeedback.due_at)
+    return (
+        select(DailyHoroscopeFeedback, User.telegram_user_id)
+        .join(
+            DailyHoroscopePreference,
+            DailyHoroscopePreference.user_id == DailyHoroscopeFeedback.user_id,
+        )
+        .join(User, User.id == DailyHoroscopeFeedback.user_id)
+        .where(
+            DailyHoroscopeFeedback.due_at <= current,
+            DailyHoroscopeFeedback.due_at > current - _DELIVERY_WINDOW,
+            cast(local_due, Date) == DailyHoroscopeFeedback.forecast_date,
+            cast(local_due, Time) == _FEEDBACK_TIME,
+            DailyHoroscopePreference.feedback_enabled.is_(True),
+            DailyHoroscopePreference.mode == DailyHoroscopeMode.MORNING.value,
+            User.telegram_user_id.is_not(None),
+            User.privacy_status == "active",
+            User.consent_version == CURRENT_CONSENT_VERSION,
+            or_(
+                User.consent_accepted_at.is_(None),
+                User.consent_accepted_at <= DailyHoroscopeFeedback.due_at,
+            ),
+        )
+    )
+
+
+def _feedback_for_send(
+    claim: DailyHoroscopeFeedbackClaim, current: datetime
+) -> Select[tuple[DailyHoroscopeFeedback, int | None]]:
+    return (
+        _eligible_feedback(current)
+        .where(
+            DailyHoroscopeFeedback.user_id == claim.user_id,
+            DailyHoroscopeFeedback.forecast_date == claim.forecast_date,
+            DailyHoroscopeFeedback.prompt_claim_id == claim.claim_id,
+            DailyHoroscopeFeedback.prompt_lease_until > current,
+            User.telegram_user_id == claim.telegram_user_id,
+        )
+        .with_for_update(of=(DailyHoroscopePreference, DailyHoroscopeFeedback), skip_locked=True)
+    )
+
+
+def _in_window(mode: DailyHoroscopeMode, local: datetime, accepted_at: datetime | None) -> bool:
+    # A legacy consent can have a valid version and no timestamp. The version is
+    # checked in SQL on lease, just before reservation, and after throttling.
+    slot = datetime.combine(local.date(), _DELIVERY_TIMES[mode], tzinfo=local.tzinfo)
+    return slot <= local < slot + _DELIVERY_WINDOW and (accepted_at is None or accepted_at <= slot)
+
+
+async def _send_preference(
+    session: AsyncSession, claim: DailyHoroscopeClaim, current: datetime
+) -> DailyHoroscopePreference | None:
+    row = (
+        await session.execute(
+            select(DailyHoroscopePreference, User.consent_accepted_at)
+            .join(User, User.id == DailyHoroscopePreference.user_id)
+            .where(
+                DailyHoroscopePreference.user_id == claim.user_id,
+                DailyHoroscopePreference.claim_id == claim.claim_id,
+                DailyHoroscopePreference.mode == claim.mode.value,
+                DailyHoroscopePreference.lease_until > current,
+                User.telegram_user_id == claim.telegram_user_id,
+                User.privacy_status == "active",
+                User.consent_version == CURRENT_CONSENT_VERSION,
+            )
+            .with_for_update(of=DailyHoroscopePreference, skip_locked=True)
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    preference: DailyHoroscopePreference
+    preference, accepted_at = row
+    local = current.astimezone(ZoneInfo(preference.timezone))
+    if local.date() != claim.delivery_date or not _in_window(claim.mode, local, accepted_at):
+        return None
+    return preference
 
 
 def _view(preference: DailyHoroscopePreference) -> DailyHoroscopePreferenceView:

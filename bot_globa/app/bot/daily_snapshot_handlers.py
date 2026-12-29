@@ -45,7 +45,7 @@ async def _preference(
     return await daily_horoscopes.current(user.id)
 
 
-async def _show(
+async def show_daily_snapshot(
     message: Message,
     state: FSMContext,
     preference: DailyHoroscopePreferenceView,
@@ -82,7 +82,7 @@ async def daily_from_shared_snapshot(
         return
     await _leave_timezone_input(state)
     preference = await _preference(callback, onboarding, daily_horoscopes)
-    await _show(callback.message, state, preference, daily_snapshots)
+    await show_daily_snapshot(callback.message, state, preference, daily_snapshots)
 
 
 @router.callback_query(F.data == "daily:all")
@@ -98,7 +98,7 @@ async def all_signs_from_shared_snapshot(
         return
     await _leave_timezone_input(state)
     preference = await _preference(callback, onboarding, daily_horoscopes)
-    await _show(callback.message, state, preference, daily_snapshots, all_signs=True)
+    await show_daily_snapshot(callback.message, state, preference, daily_snapshots, all_signs=True)
 
 
 @router.callback_query(F.data.startswith("daily:sign:"))
@@ -123,4 +123,4 @@ async def selected_sign_from_shared_snapshot(
     except (LookupError, ValueError):
         await callback.message.answer("Не удалось сохранить знак. Попробуйте ещё раз.")
         return
-    await _show(callback.message, state, preference, daily_snapshots)
+    await show_daily_snapshot(callback.message, state, preference, daily_snapshots)

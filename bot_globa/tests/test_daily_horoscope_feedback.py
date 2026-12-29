@@ -61,7 +61,7 @@ def test_evening_feedback_is_a_separate_default_off_setting() -> None:
     )
 
     settings_text = render_daily_settings(preference)
-    assert "Ежедневная отправка: включена." in settings_text
+    assert "Ежедневная отправка: не настроена." in settings_text
     assert "Вечерний вопрос о прогнозе: отключён." in settings_text
 
     settings_keyboard = daily_settings_keyboard(preference.mode)

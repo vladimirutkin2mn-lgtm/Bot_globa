@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import logging
 import signal
+from collections.abc import Awaitable, Callable
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
@@ -44,7 +45,8 @@ async def _send_digest(
     zodiac_sign: ZodiacSign | None,
     max_attempts: int,
     stopped: asyncio.Event,
-) -> None:
+    retry_allowed: Callable[[DailyHoroscopeClaim], Awaitable[bool]] | None = None,
+) -> bool:
     """Deliver a prepared text digest, waiting out explicit Telegram throttling.
 
     The caller reserves the local delivery day immediately before entering this function.
@@ -62,7 +64,7 @@ async def _send_digest(
                     claim.delivery_date,
                 ),
             )
-            return
+            return True
         except TelegramRetryAfter as throttled:
             if attempt == max_attempts:
                 raise
@@ -75,6 +77,9 @@ async def _send_digest(
                 await asyncio.wait_for(stopped.wait(), timeout=throttled.retry_after)
             if stopped.is_set():
                 raise
+            if retry_allowed is not None and not await retry_allowed(claim):
+                return False
+    return False
 
 
 async def _send_feedback_prompt(
@@ -83,7 +88,8 @@ async def _send_feedback_prompt(
     *,
     max_attempts: int,
     stopped: asyncio.Event,
-) -> None:
+    retry_allowed: Callable[[DailyHoroscopeFeedbackClaim], Awaitable[bool]],
+) -> bool:
     """Send one lightweight evening prompt, retrying only explicit Telegram throttling."""
 
     for attempt in range(1, max_attempts + 1):
@@ -93,7 +99,7 @@ async def _send_feedback_prompt(
                 DAILY_FEEDBACK_PROMPT,
                 reply_markup=daily_feedback_keyboard(claim.forecast_date.isoformat()),
             )
-            return
+            return True
         except TelegramRetryAfter as throttled:
             if attempt == max_attempts:
                 raise
@@ -106,6 +112,9 @@ async def _send_feedback_prompt(
                 await asyncio.wait_for(stopped.wait(), timeout=throttled.retry_after)
             if stopped.is_set():
                 raise
+            if not await retry_allowed(claim):
+                return False
+    return False
 
 
 async def run(
@@ -142,12 +151,16 @@ async def run(
                     if not reserved:
                         await preferences.release_feedback_prompt(feedback_claim)
                         continue
-                    await _send_feedback_prompt(
+                    sent = await _send_feedback_prompt(
                         bot,
                         feedback_claim,
                         max_attempts=runtime.daily_horoscope_send_max_attempts,
                         stopped=stopped,
+                        retry_allowed=preferences.feedback_retry_allowed,
                     )
+                    if not sent:
+                        await preferences.release_feedback_prompt(feedback_claim)
+                        continue
                 except asyncio.CancelledError:
                     await preferences.release_feedback_prompt(feedback_claim)
                     raise
@@ -217,14 +230,18 @@ async def run(
                 if not reserved:
                     await preferences.release(claim)
                     continue
-                await _send_digest(
+                sent = await _send_digest(
                     bot,
                     claim,
                     text,
                     zodiac_sign=preference.zodiac_sign,
                     max_attempts=runtime.daily_horoscope_send_max_attempts,
                     stopped=stopped,
+                    retry_allowed=preferences.retry_allowed,
                 )
+                if not sent:
+                    await preferences.release(claim)
+                    continue
             except asyncio.CancelledError:
                 await preferences.release(claim)
                 raise
