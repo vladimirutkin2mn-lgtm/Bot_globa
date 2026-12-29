@@ -1,0 +1,165 @@
+case_id	persona	topic	clarify	question
+dev-01	love_oracle	choice	0	В последнее время она стала отвечать реже, мы отдаляемся?
+dev-02	love_oracle	communication	0	Пишет мне раз в неделю, а при встрече словно всё хорошо. В чём дело?
+dev-03	love_oracle	choice	0	Хочу понять, есть ли будущее у нас двоих
+dev-04	love_oracle	choice	0	У наших отношений ещё есть шанс?
+dev-05	love_oracle	choice	0	Нам с ним по пути или лучше разойтись?
+dev-06	love_oracle	choice	0	Стоит ли расстаться с любимым, если мы оба друг от друга устали?
+dev-07	love_oracle	love	0	Любит он меня на самом деле?
+dev-08	love_oracle	love	0	Скучает ли она по мне после разрыва?
+dev-09	love_oracle	communication	0	Вчера впервые встретились, теперь тишина. Стоит ли написать ему ещё раз?
+dev-10	love_oracle	communication	0	Стоит ли ответить бывшей после долгого молчания?
+dev-11	love_oracle	communication	0	Он онлайн, но мне не отвечает. Как к этому относиться?
+dev-12	love_oracle	love	0	Я ему нравлюсь или он просто вежлив?
+dev-13	love_oracle	choice	0	Мы ещё будем вместе?
+dev-14	love_oracle	boundaries	0	Он предложил взять паузу в отношениях. Как мне реагировать?
+dev-15	love_oracle	communication	0	После ссоры мы перестали разговаривать. Сделать первый шаг?
+dev-16	love_oracle	boundaries	0	Как вернуть доверие в паре?
+dev-17	love_oracle	choice	0	Как мы с ней будем жить дальше, если чувства остыли?
+dev-18	love_oracle	communication	0	Она стала холодной, хотя продолжает писать первой
+dev-19	mystical_psychologist	repeating_pattern	0	Опять загораюсь идеей, а через неделю всё бросаю. Как выйти из этого круга?
+dev-20	mystical_psychologist	repeating_pattern	0	Почему каждый раз, когда почти всё готово, я откладываю публикацию?
+dev-21	mystical_psychologist	repeating_pattern	0	Как перестать всё бросать на полпути?
+dev-22	mystical_psychologist	self_reflection	0	Меня тревожит предстоящая встреча. Как с этим быть?
+dev-23	mystical_psychologist	self_reflection	0	Перед выступлением очень волнуюсь и начинаю сомневаться в себе
+dev-24	mystical_psychologist	self_reflection	0	Сама себе мешаю, а потом об этом жалею. С чем это связано?
+dev-25	mystical_psychologist	self_reflection	0	Похоже, я сам саботирую то, к чему так долго шёл
+dev-26	mystical_psychologist	repeating_pattern	0	Хочу разобраться, почему всё время влюбляюсь в недоступных людей
+dev-27	mystical_psychologist	repeating_pattern	0	Меня снова тянет к тем, с кем мне тяжело. Почему так?
+dev-28	mystical_psychologist	repeating_pattern	0	Каждый раз молчу в ответ, а потом прокручиваю разговор до ночи
+dev-29	mystical_psychologist	self_reflection	0	Боюсь разочаровать близких, если откажусь помогать
+dev-30	mystical_psychologist	self_reflection	0	Мне трудно принимать похвалу. Почему я сразу оправдываюсь?
+dev-31	mystical_psychologist	repeating_pattern	0	Постоянно попадаю в одну и ту же ситуацию, как это изменить?
+dev-32	mystical_psychologist	repeating_pattern	0	Почему на работе я опять довожу себя до выгорания?
+dev-33	mystical_psychologist	repeating_pattern	0	Уже в третий раз выбираю человека, которому я не нужна
+dev-34	mystical_psychologist	self_reflection	0	Как перестать сравнивать себя с подругой?
+dev-35	mystical_psychologist	self_reflection	0	Мне страшно начинать сначала, что меня удерживает?
+dev-36	mystical_psychologist	self_reflection	0	Я обесцениваю собственные успехи. С чем это может быть связано?
+dev-37	tarot_reader	decision	0	Соглашаться на переезд или пока остаться в своём городе?
+dev-38	tarot_reader	decision	0	Ехать на встречу или перенести её?
+dev-39	tarot_reader	decision	0	Остаться здесь или рискнуть и уехать за границу?
+dev-40	tarot_reader	decision	0	Поступить в магистратуру сейчас или через год?
+dev-41	tarot_reader	decision	0	Продать квартиру или сдавать?
+dev-42	tarot_reader	decision	0	Решиться ли на поездку в одиночку?
+dev-43	tarot_reader	decision	0	Два вуза, и оба мне нравятся. Как выбрать?
+dev-44	tarot_reader	work	0	Стоит ли соглашаться на новую должность?
+dev-45	tarot_reader	work	0	Предлагают повышение, но придётся переехать. Что учесть?
+dev-46	tarot_reader	work	0	На работе сложные отношения с коллегой. Как наладить общение?
+dev-47	tarot_reader	work	0	Клиент отвечает сухо и недоволен проектом. Как ему написать?
+dev-48	tarot_reader	work	0	Уволиться сейчас или дождаться премии?
+dev-49	tarot_reader	work	0	Что будет с карьерой в этом году?
+dev-50	tarot_reader	work	0	Что мне делать, если начальник игнорирует мои сообщения?
+dev-51	tarot_reader	work	0	Руководитель хочет обсудить мой перевод, как подготовиться?
+dev-52	tarot_reader	work	0	Я люблю свою работу, но платят мало. Стоит ли менять компанию?
+dev-53	tarot_reader	work	0	Насколько удачно пройдут переговоры с заказчиком?
+dev-54	tarot_reader	work	0	Решиться ли открыть своё дело?
+dev-55	tarot_reader	general_forecast	0	На что посмотреть в ближайшие дни?
+dev-56	tarot_reader	general_forecast	0	Чего ждать от этого лета?
+dev-57	tarot_reader	general_forecast	0	Хочется понять общую картину происходящего
+dev-58	tarot_reader	general_forecast	0	В чём сейчас моя точка опоры?
+dev-59	tarot_reader	general_forecast	0	С чем я подойду к концу года?
+dev-60	tarot_reader	general_forecast	0	Что сегодня может приятно удивить?
+dev-61	tarot_reader	general_forecast	0	Расклад на картах на ближайший месяц
+dev-62	tarot_reader	general_forecast	0	Покажи, что сейчас ускользает от моего внимания
+dev-63	astrologer	natal_profile	0	Посмотри по натальной карте, почему меня не устраивает работа
+dev-64	astrologer	month_forecast	0	Что скажет астролог про отношения в этом месяце?
+dev-65	astrologer	week_forecast	0	Личный гороскоп на эту неделю, пожалуйста
+dev-66	astrologer	day_forecast	0	Какой у меня астропрогноз на сегодня?
+dev-67	astrologer	natal_profile	0	Сделай разбор моей наталки
+dev-68	astrologer	ask_scope	1	У меня вопрос к астрологу
+dev-69	astrologer	natal_profile	0	Что звёзды говорят обо мне по натальной карте?
+dev-70	astrologer	ask_scope	1	Гороскоп на сегодня
+dev-71	astrologer	ask_scope	1	Хочу гороскоп для всех знаков
+dev-72	astrologer	ask_scope	1	Покажи общий гороскоп на сегодня, пожалуйста
+dev-73	astrologer	month_forecast	0	Хочу личный гороскоп на месяц
+dev-74	astrologer	month_forecast	0	Не хочу Таро, хочу личный гороскоп на месяц
+dev-75	tarot_reader	general_forecast	0	Мне нужен расклад на картах, без гороскопа
+dev-76	tarot_reader	general_forecast	0	Гороскоп не нужен, сделай Таро на неделю
+dev-77	tarot_reader	work	0	Не про отношения, а про работу. Менять ли отдел?
+dev-78	tarot_reader	work	0	Я по гороскопу Телец. Примут ли меня на работу?
+dev-79	love_oracle	choice	0	Мне нужно понять отношения
+dev-80	love_oracle	love	0	Что сейчас между нами? Он мой коллега и мне очень нравится
+dev-81	love_oracle		1	У меня роман с коллегой, как это скажется на карьере?
+dev-82	astrologer	ask_scope	1	Посмотри по Таро или гороскопу, что будет с карьерой на этой неделе
+dev-83	astrologer	ask_scope	1	Я не знаю, хочу посмотреть на это через астрологию или через Таро
+dev-84	tarot_reader	love	0	Сделай расклад на отношения с бывшим
+check-01	astrologer	ask_scope	1	Для Рыб на сегодня есть гороскоп без всяких данных рождения?
+check-02	astrologer	ask_scope	1	В ноябре что ждёт Раков в любви по гороскопу?
+check-03	astrologer	ask_scope	1	Какой настрой дня у Овнов по звёздам?
+check-04	tarot_reader	work	0	Стоит ли из найма переходить на фриланс уже к осени?
+check-05	tarot_reader	general_forecast	0	переезд уже завтра, что меня ждёт в новом доме?
+check-06	tarot_reader	general_forecast	0	С сестрой спорим о том, как организовать семейный праздник. Как нам найти общий язык?
+check-07	mystical_psychologist	self_reflection	0	Мне неловко даже думать о выходном. Как отпустить чувство вины за отдых?
+check-08	tarot_reader	general_forecast	0	Вытяни, пожалуйста, одну карту. На что мне опереться сегодня?
+check-09	astrologer	ask_scope	1	А для весов что там на завтра по гороскопу?
+check-10	astrologer	week_forecast	0	Какой у меня личный астропрогноз на эту неделю?
+check-11	tarot_reader	general_forecast	0	О чём мне стоит помнить, когда начнётся новая глава в жизни?
+check-12	love_oracle	choice	0	После третьего свидания она пишет только по ночам. Как понять, есть ли у нас шанс на что-то серьёзное?
+check-13	love_oracle	communication	0	У нас с женихом спор из-за моего переезда по работе. Как сохранить близость на расстоянии?
+check-14	mystical_psychologist	self_reflection	0	Когда всё хорошо, мне тревожнее всего. Как разобраться с этим чувством?
+check-15	astrologer	ask_scope	1	Я Близнецы. Какой сегодня общий прогноз по знаку?
+check-16	love_oracle	communication	0	Моя девушка по знаку Лев. Как помириться с ней после вчерашней ссоры?
+check-17	astrologer	natal_profile	0	Как узнать, в каком доме у меня Венера в натальной карте?
+check-18	tarot_reader	work	0	Мой партнёр по бизнесу сорвал сделку. Можно ли ему дальше доверять в работе?
+check-19	astrologer	week_forecast	0	Время рождения помню примерно. Можно персональный гороскоп на ближайшие семь дней?
+check-20	mystical_psychologist	repeating_pattern	0	По гороскопу мы вроде подходим друг другу, но почему я боюсь сближения в каждых отношениях?
+check-21	astrologer	natal_profile	0	Что в моей натальной карте говорит о склонности менять профессию?
+check-22	tarot_reader	work	0	Как наладить отношения с заказчиком, который каждую пятницу меняет требования?
+check-23	tarot_reader	general_forecast	0	Что сейчас ускользает от моего внимания?
+check-24	tarot_reader	general_forecast	0	Какое неожиданное событие может задать тон моему лету?
+check-25	mystical_psychologist	repeating_pattern	0	вечно обещаю помочь, а потом злюсь на себя... как научиться отказывать?
+check-26	tarot_reader	general_forecast	0	Хочу расклад Таро на неделю, гороскоп мне не нужен. Что будет главным?
+check-27	astrologer	day_forecast	0	Я Близнецы. Какой сегодня прогноз именно по моей карте рождения?
+check-28	tarot_reader	decision	0	Какой путь выбрать, остаться в родном городе или перебраться к морю?
+check-29	mystical_psychologist	repeating_pattern	0	Почему я каждый раз принимаю молчание друзей на свой счёт?
+check-30	astrologer	week_forecast	0	Не хочу гадать на картах. Какой у меня личный астропрогноз на эту неделю?
+check-31	tarot_reader	decision	0	Продолжить учиться на дизайнера или всё-таки пойти в языки?
+check-32	mystical_psychologist	self_reflection	0	Можно с мистическим психологом разобраться, почему меня так задевает чужой успех?
+check-33	astrologer	natal_profile	0	Какой у меня асцендент и что он означает?
+check-34	astrologer	ask_scope	1	Можно гороскоп для Козерогов на сегодня?
+check-35	love_oracle	communication	0	Без астрологии, пожалуйста. Мы с парнем оба Стрельцы, как нам перестать ссориться из-за пустяков?
+check-36	love_oracle	boundaries	0	Как сказать парню, что в наших отношениях мне нужно больше свободы?
+check-37	tarot_reader	work	0	Мы с напарницей по смене не ладим. Как договориться о распределении задач?
+check-38	tarot_reader	general_forecast	0	Каким будет для меня начало осени, если смотреть по Таро?
+check-39	tarot_reader	work	0	Люблю свою работу, а вот график выматывает. Просить удалёнку или искать другое место?
+check-40	tarot_reader	work	0	По картам Таро, чего мне ждать от нового проекта на работе?
+check-41	astrologer	month_forecast	0	Я не знаю часа рождения. Можно всё равно сделать мне личный астрологический прогноз на месяц?
+check-42	love_oracle	communication	0	Она моя напарница по смене, но я в неё влюбился. Как позвать её на свидание и не давить?
+check-43	mystical_psychologist	repeating_pattern	0	Почему я в каждой паре растворяюсь в другом человеке и забываю о себе?
+check-44	love_oracle	boundaries	0	Можно ли снова доверять моей девушке после той ссоры?
+check-45	astrologer	ask_scope	1	Что показывает мой соляр на следующий год?
+check-46	tarot_reader	work	0	Будет ли толк от моей выставки «Знаки зодиака», получится ли найти новых заказчиков?
+check-47	love_oracle	choice	0	Хочу спросить любовного оракула, куда движется наш роман после отпуска?
+check-48	tarot_reader	general_forecast	0	У нас в книжном клубе назрел конфликт. Какой поворот может всё изменить?
+check-49	tarot_reader	work	0	Он предлагает бросить работу и уехать с ним. Что будет с моей карьерой, если я останусь?
+check-50	love_oracle	communication	0	Вроде расстались, а он всё шлёт мне наши песни. Есть ли смысл говорить о примирении?
+check-51	tarot_reader	general_forecast	0	Хочу расклад Таро на неделю. Что будет главным?
+check-52	love_oracle	choice	0	Он предлагает бросить работу и уехать с ним. Что будет с нашими отношениями, если я останусь?
+check-53	astrologer	ask_scope	1	Что звёзды сулят Водолеям на этой неделе?
+check-54	tarot_reader	work	0	Предлагают вести отдел в филиале. Принимать повышение или остаться в нынешней команде?
+check-55	astrologer	week_forecast	0	Как мои личные транзиты на этой неделе могут отразиться на отношениях?
+check-56	love_oracle		1	Что выбрать для разбора наших ссор, Таро или любовного оракула?
+check-57	astrologer	ask_scope	1	Подскажи по моей натальной карте, к чему присмотреться в любви этой осенью?
+check-58	mystical_psychologist	repeating_pattern	0	Не про него хочу спросить, а про себя. Почему я снова и снова выбираю недоступных мужчин?
+check-59	tarot_reader	work	0	Вопрос не про любовь. Какие у меня шансы стать тимлидом в этом году?
+check-60	love_oracle	choice	0	Идти ли нам с девушкой на новый этап и съезжаться этой весной?
+check-61	tarot_reader	work	0	На собеседовании растерялся. Какой следующий шаг поможет с поиском работы?
+check-62	tarot_reader	general_forecast	0	Не надо разбирать мои чувства, лучше посмотри на Таро, как пройдёт защита диплома?
+check-63	astrologer	day_forecast	0	Хочу индивидуальный астропрогноз на завтра по дате рождения, с чего начнём?
+check-64	mystical_psychologist	repeating_pattern	0	Стоит меня похвалить, тут же ищу подвох. Откуда во мне это?
+check-65	mystical_psychologist	repeating_pattern	0	Как перестать по сто раз прокручивать разговор с руководителем перед сном?
+check-66	mystical_psychologist	repeating_pattern	0	Как только влюбляюсь, начинаю искать повод сбежать. Чего я боюсь?
+check-67	astrologer	ask_scope	1	Только не Таро, пожалуйста. Что у Стрельцов сегодня по гороскопу?
+check-68	astrologer	ask_scope	1	Как у Львов с работой на этой неделе, если судить по звёздам?
+check-69	astrologer	ask_scope	1	Хочу посмотреть обычный гороскоп на сегодня. Где выбрать свой знак?
+check-70	tarot_reader	general_forecast	0	Еду в отпуск впервые за три года. Как сложится эта поездка?
+check-71	tarot_reader		1	Я хочу и расклад Таро, и персональный гороскоп на завтра. Что посмотреть первым?
+check-72	tarot_reader	general_forecast	0	Какую карту дня мне подскажет Таро, если вечером у меня первое свидание?
+check-73	tarot_reader	work	0	Сделаешь расклад Таро про то, как у нас с мужем сложится совместный бизнес?
+check-74	mystical_psychologist	repeating_pattern	0	Я отказываюсь от возможности, как только дело доходит до успеха. Почему это повторяется?
+check-75	mystical_psychologist	self_reflection	0	Мне не нужен совет по карьере. Как справиться с постоянным страхом ошибиться на работе?
+check-76	astrologer	ask_scope	1	Про мой натал не надо. Что у всех Дев сегодня по гороскопу?
+check-77	tarot_reader	general_forecast	0	Какую подсказку дадут карты на ближайшие выходные?
+check-78	love_oracle	communication	0	Мы с мужем стали как соседи, как вернуть в нашу пару нежность?
+check-79	tarot_reader	work	0	Бывший муж предложил мне вакансию у них в студии. Какие перспективы у этой работы?
+check-80	love_oracle	communication	0	Встречаемся полгода. Почему он всякий раз переводит тему, когда я говорю о нас?

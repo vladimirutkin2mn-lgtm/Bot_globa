@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import re
-from dataclasses import dataclass
-
 from aiogram import F, Router
 from aiogram.filters import BaseFilter
 from aiogram.fsm.context import FSMContext
@@ -20,11 +17,17 @@ from app.bot.horoscope_question import (
     SCOPE_PREFIX,
     SCOPES,
     ask_scope,
-    astrology_scope,
 )
-from app.bot.persona_flow import QUESTION_LIMIT, PersonaFlow, ReadingFlow
-from app.bot.persona_flows import LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW, TAROT_FLOW
+from app.bot.persona_flow import QUESTION_LIMIT, PersonaFlow
+from app.bot.persona_flows import LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW
 from app.bot.persona_handlers import PersonaReadingHandlers, PersonaReadings
+from app.bot.personal_routing import (
+    RouteChoice,
+    choose_route,
+    needs_route_clarification,
+    route_from_clarification,
+    route_within_practice,
+)
 from app.bot.safety_intake import SafetyIntake, state_name
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
@@ -33,6 +36,15 @@ from app.providers.analytics import OracleProductEvent
 from app.services.birth_profile import BirthProfileService
 from app.services.onboarding import OnboardingService, TelegramIdentity
 from app.services.oracle_product_analytics import OracleProductAnalytics
+
+__all__ = [
+    "RouteChoice",
+    "choose_route",
+    "needs_route_clarification",
+    "route_from_clarification",
+    "route_within_practice",
+    "router",
+]
 
 router = Router(name="personal_oracle")
 
@@ -58,132 +70,11 @@ ROUTE_CLARIFICATION = "Здесь можно посмотреть на ситу�
 INVALID_QUESTION = "Расскажите ситуацию обычным текстовым сообщением до 8000 символов."
 
 
-@dataclass(frozen=True, slots=True)
-class RouteChoice:
-    flow: ReadingFlow
-    topic: str
-
-
-_STRONG_LOVE_RE = re.compile(
-    r"(любов|люблю|влюб|бывш|муж\b|жена\b|парень|девуш|между нами|свидан|расстал|"
-    r"верн[её]т|ревну|\bизмен(?:а|ы|е|у|ой)\b|"
-    r"(?:изменил|изменила|изменяет)\s+(?:мне|ему|ей)\b|"
-    r"написать (?:ему|ей)|позвонить (?:ему|ей)|"
-    r"\b(?:он|она)\b.{0,30}(?:ко мне )?чувств|любит ли|нравлюсь ли|отношение ко мне)",
-    re.IGNORECASE,
-)
-_BROAD_RELATIONSHIP_RE = re.compile(r"(отношен)", re.IGNORECASE)
-_RELATIONSHIP_CHANGE_RE = re.compile(
-    r"(отношен\w*.{0,40}\bизмен(?:ил|ила|ились|илось|яется|яются)\b)",
-    re.IGNORECASE,
-)
-_REFLECTION_RE = re.compile(
-    r"(почему я|почему у меня|повторя|снова и снова|постоянно одно и то же|паттерн|"
-    r"самосабот|не могу перестать|боюсь|страх|тревог|выгора|тянет к|недоступн\w*|"
-    r"внутренн(?:ий|яя) конфликт)",
-    re.IGNORECASE,
-)
-_COMMUNICATION_RE = re.compile(r"(написать|позвонить|проявит|ответить|связаться)", re.IGNORECASE)
-_FEELINGS_RE = re.compile(r"(чувств|любит|нравлюсь|отношение ко мне)", re.IGNORECASE)
-_RELATIONSHIP_DIRECTION_RE = re.compile(
-    r"(куда (?:вс[её]|это) (?:ид[её]т|движ)|что будет между|будем ли вместе|есть ли будущее)",
-    re.IGNORECASE,
-)
-_DECISION_RE = re.compile(r"(выбрать|выбор|вариант|решени|стоит ли|что лучше)", re.IGNORECASE)
-_WORK_RE = re.compile(
-    r"(работ|начальник|руководител|коллег|карьер|деньг|финанс|бизнес|проект|увол|"
-    r"офер|предложени[ея] по работе)",
-    re.IGNORECASE,
-)
-_REPEAT_RE = re.compile(
-    r"(повторя|\bснова\b|\bопять\b|снова и снова|одно и то же|по кругу|паттерн)",
-    re.IGNORECASE,
-)
-
-
 class PlainTextBeforeConsentFilter(BaseFilter):
     """Match a real question before consent without swallowing slash commands."""
 
     async def __call__(self, message: Message) -> bool:
         return bool(message.text and not message.text.lstrip().startswith("/"))
-
-
-def choose_route(question: str) -> RouteChoice:
-    """Choose the existing mechanic using strong intent and surrounding context."""
-
-    value = _normalized(question)
-    if scope := astrology_scope(value):
-        return RouteChoice(HOROSCOPE_FLOW, scope)
-    if _WORK_RE.search(value):
-        return RouteChoice(TAROT_FLOW, "work")
-    if _STRONG_LOVE_RE.search(value):
-        return _love_route(value)
-    if _REFLECTION_RE.search(value):
-        topic = "repeating_pattern" if _REPEAT_RE.search(value) else "self_reflection"
-        return RouteChoice(MYSTICAL_PSYCHOLOGIST_FLOW, topic)
-    if _DECISION_RE.search(value):
-        return RouteChoice(TAROT_FLOW, "decision")
-    return RouteChoice(TAROT_FLOW, "general_forecast")
-
-
-def needs_route_clarification(question: str) -> bool:
-    """Ask once when relationship intent is broad or materially mixed with another context."""
-
-    value = _normalized(question)
-    if scope := astrology_scope(value):
-        return scope == ASK_SCOPE
-    strong_love = bool(_STRONG_LOVE_RE.search(value))
-    broad_relationship = bool(_BROAD_RELATIONSHIP_RE.search(value))
-    work = bool(_WORK_RE.search(value))
-    reflection = bool(_REFLECTION_RE.search(value))
-    decision = bool(_DECISION_RE.search(value))
-    if strong_love and work:
-        return True
-    if broad_relationship and work:
-        return bool(_RELATIONSHIP_CHANGE_RE.search(value))
-    if strong_love and reflection:
-        return True
-    if not broad_relationship:
-        return False
-    return not any((strong_love, reflection, decision))
-
-
-def route_within_practice(question: str, mode: str) -> RouteChoice | None:
-    """Keep an explicit practice while choosing the most relevant topic inside it."""
-
-    value = _normalized(question)
-    if mode == "love":
-        return _love_route(value)
-    if mode == "astro":
-        return RouteChoice(HOROSCOPE_FLOW, astrology_scope(value, chosen=True) or ASK_SCOPE)
-    if mode != "tarot":
-        return None
-    if _WORK_RE.search(value):
-        topic = "work"
-    elif _DECISION_RE.search(value):
-        topic = "decision"
-    elif _REPEAT_RE.search(value):
-        topic = "repeating_pattern"
-    elif _STRONG_LOVE_RE.search(value) or _BROAD_RELATIONSHIP_RE.search(value):
-        topic = "love"
-    else:
-        topic = "general_forecast"
-    return RouteChoice(TAROT_FLOW, topic)
-
-
-def route_from_clarification(question: str, mode: str) -> RouteChoice | None:
-    """Honor the user's explicit practice choice for one stored ambiguous question."""
-
-    value = _normalized(question)
-    if mode == "love":
-        return _love_route(value)
-    if mode == "reflection":
-        topic = "repeating_pattern" if _REPEAT_RE.search(value) else "self_reflection"
-        return RouteChoice(MYSTICAL_PSYCHOLOGIST_FLOW, topic)
-    if mode == "work":
-        topic = "decision" if _DECISION_RE.search(value) else "work"
-        return RouteChoice(TAROT_FLOW, topic)
-    return None
 
 
 def route_feedback(choice: RouteChoice) -> str:
@@ -716,24 +607,6 @@ def _mechanic_prompt(mode: str) -> str:
         "Расскажите о человеке или ситуации между вами и напишите, что хотите понять. "
         "Numa сама выберет, на какую сторону этой истории посмотреть глубже."
     )
-
-
-def _love_route(value: str) -> RouteChoice:
-    if _COMMUNICATION_RE.search(value):
-        topic = "communication"
-    elif _FEELINGS_RE.search(value):
-        topic = "love"
-    elif _REPEAT_RE.search(value):
-        topic = "repeating_pattern"
-    elif _RELATIONSHIP_DIRECTION_RE.search(value):
-        topic = "choice"
-    else:
-        topic = "boundaries"
-    return RouteChoice(LOVE_ORACLE_FLOW, topic)
-
-
-def _normalized(question: str) -> str:
-    return " ".join(question.casefold().split())
 
 
 def _bounded_text(message: Message) -> str | None:
