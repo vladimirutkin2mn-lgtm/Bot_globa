@@ -163,7 +163,10 @@ async def test_legacy_paid_question_uses_the_displayed_number_but_original_refer
     valid = answer_payload(["symbols.4"])
     unsafe = json.dumps({**json.loads(valid), "answer": "Он точно вернётся."}, ensure_ascii=False)
     unsafe_note = json.dumps({**json.loads(valid), "limitations": ["Возьмите кредит."]})
-    llm = SequenceLLM(valid, unsafe, unsafe_note, unsafe, valid)
+    unsafe_wrong_ref = json.dumps(
+        {**json.loads(unsafe), "reading_refs": ["symbols.9"]}, ensure_ascii=False
+    )
+    llm = SequenceLLM(valid, unsafe, unsafe_note, unsafe_wrong_ref, valid)
     service = ReadingFollowUpService(
         payment_db,
         cipher,

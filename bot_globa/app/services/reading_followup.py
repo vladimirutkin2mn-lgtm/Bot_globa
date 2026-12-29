@@ -693,7 +693,8 @@ class ReadingFollowUpService:
         payload: str, result: ReadingFollowUpResult, is_love: bool, contact_boundary: bool
     ) -> ReadingFollowUpAnswer:
         answer = ReadingFollowUpAnswer.model_validate_json(payload)
-        validate_reading_followup_semantics(answer, result)
+        # Reject unsafe text before checking references. A second error in a
+        # reference must not send the rejected draft back for a format repair.
         if is_love or (isinstance(result, ReadingResult) and result.symbols):
             fields = [
                 ("answer", answer.answer),
@@ -705,6 +706,7 @@ class ReadingFollowUpService:
                     ReadingOutputSafetyValidator.check_love_texts(fields, boundary=contact_boundary)
             except ReadingOutputSafetyError as error:
                 raise ReadingFollowUpSemanticError(list(error.issues)) from error
+        validate_reading_followup_semantics(answer, result)
         return answer
 
     @staticmethod
