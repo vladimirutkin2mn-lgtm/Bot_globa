@@ -49,6 +49,7 @@ from app.services.onboarding import OnboardingService, TelegramIdentity
 logger = logging.getLogger(__name__)
 
 router = Router(name="public-share")
+insight_entry_router = Router(name="shared-insight-entry")
 
 DAILY_SHARE_ENTRY_PAYLOAD = "share_day"
 DAILY_SHARE_FORMAT = "daily_public_inline_card_v4"
@@ -470,7 +471,7 @@ async def open_daily_share_referral(
     )
 
 
-@router.message(CommandStart(deep_link=True, magic=F.args == SHARE_ENTRY_PAYLOAD))
+@insight_entry_router.message(CommandStart(deep_link=True, magic=F.args == SHARE_ENTRY_PAYLOAD))
 async def open_paid_share_referral_with_attribution(
     message: Message,
     state: FSMContext,
@@ -479,15 +480,12 @@ async def open_paid_share_referral_with_attribution(
 ) -> None:
     """Reuse the paid-share landing and add the typed recipient-entry event around it."""
 
-    await open_share_referral(message, state, onboarding)
-    if message.from_user is None:
-        return
-    user = await onboarding.current_user(message.from_user.id)
-    if user is None:
+    recipient_id = await open_share_referral(message, state, onboarding)
+    if recipient_id is None:
         return
     await _track_recipient_entry(
         numa_product_analytics,
-        user.id,
+        recipient_id,
         flow=ProductFlow.PERSONAL,
         source=ProductSource.SHARED_INSIGHT,
         scenario_version=SHARE_RENDERER_VERSION,
