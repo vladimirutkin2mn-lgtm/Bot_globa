@@ -7,6 +7,7 @@ from uuid import UUID
 
 from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased
 
 from app.db.models import Analysis, CreditReservation, CreditTransaction, Subscription, User
 from app.db.reading_models import Reading
@@ -54,6 +55,8 @@ class SpendResult:
     outcome: SpendOutcome
     transaction_id: UUID | None = None
     balance: int = 0
+    refunded_spend_id: UUID | None = None
+    debited_units: int | None = None
 
 
 @dataclass(frozen=True)
@@ -150,7 +153,10 @@ class CreditsService:
         user_id: UUID,
         reading_id: UUID,
         amount: int,
+        *,
+        retry_after_refund: UUID | None = None,
     ) -> SpendResult:
+        """Resume pending access, or start a new debit only after explicit re-confirmation."""
         if amount < 1:
             return SpendResult(SpendOutcome.INVALID_AMOUNT)
         key = f"reading_full_access:{reading_id}"
@@ -163,17 +169,30 @@ class CreditsService:
             if user is None:
                 return SpendResult(SpendOutcome.READING_NOT_FOUND)
             reading = await session.scalar(
-                select(Reading).where(
+                select(Reading)
+                .where(
                     Reading.id == reading_id,
                     Reading.user_id == user_id,
                     Reading.status.in_(("preview_ready", "full_ready")),
                 )
+                .with_for_update()
             )
             if reading is None:
                 return SpendResult(SpendOutcome.READING_NOT_FOUND)
-            existing = await session.scalar(
-                select(CreditTransaction).where(CreditTransaction.idempotency_key == key)
-            )
+            # The user and reading locks serialize debits, reversals and promotion.
+            # Follow the immutable keys, never insertion time or an unordered refund.
+            reversal = aliased(CreditTransaction)
+            rows = (
+                await session.execute(
+                    select(CreditTransaction, reversal)
+                    .outerjoin(reversal, reversal.reverses_transaction_id == CreditTransaction.id)
+                    .where(
+                        CreditTransaction.reading_id == reading_id,
+                        CreditTransaction.type == "spend",
+                    )
+                )
+            ).all()
+            attempts = {spend.idempotency_key: (spend, refund) for spend, refund in rows}
             balance = int(
                 await session.scalar(
                     select(func.coalesce(func.sum(CreditTransaction.amount), 0)).where(
@@ -182,23 +201,38 @@ class CreditsService:
                 )
                 or 0
             )
-            if existing is not None:
-                if not (
-                    existing.user_id == user_id
-                    and existing.reading_id == reading_id
-                    and existing.analysis_id is None
-                    and existing.type == "spend"
-                    and existing.amount == -amount
-                ):
-                    return SpendResult(SpendOutcome.READING_NOT_FOUND, balance=balance)
-                refunded = await session.scalar(
-                    select(CreditTransaction.id).where(
-                        CreditTransaction.reverses_transaction_id == existing.id
+            previous: UUID | None = None
+            while key in attempts:
+                spend, refund = attempts.pop(key)
+                if spend.user_id != user_id or spend.analysis_id is not None or spend.amount >= 0:
+                    return SpendResult(SpendOutcome.READING_NOT_FOUND)
+                if refund is None:
+                    if attempts:
+                        return SpendResult(SpendOutcome.READING_NOT_FOUND)
+                    return SpendResult(
+                        SpendOutcome.ALREADY_SPENT_ACTIVE,
+                        spend.id,
+                        balance,
+                        debited_units=-spend.amount,
                     )
+                if (
+                    refund.user_id != user_id
+                    or refund.reading_id != reading_id
+                    or refund.type != "refund"
+                    or refund.amount != -spend.amount
+                    or refund.idempotency_key != f"refund:{spend.id}"
+                ):
+                    return SpendResult(SpendOutcome.READING_NOT_FOUND)
+                previous = spend.id
+                key = f"reading_full_access:{reading_id}:retry:{previous}"
+            if attempts or reading.status != "preview_ready":
+                return SpendResult(SpendOutcome.READING_NOT_FOUND)
+            if previous is not None and retry_after_refund != previous:
+                return SpendResult(
+                    SpendOutcome.ALREADY_SPENT_REFUNDED, balance=balance, refunded_spend_id=previous
                 )
-                if refunded is not None:
-                    return SpendResult(SpendOutcome.ALREADY_SPENT_REFUNDED, balance=balance)
-                return SpendResult(SpendOutcome.ALREADY_SPENT_ACTIVE, existing.id, balance)
+            if previous is None and retry_after_refund is not None:
+                return SpendResult(SpendOutcome.READING_NOT_FOUND)
             reserved = int(
                 await session.scalar(
                     select(func.coalesce(func.sum(CreditReservation.credit_units), 0)).where(
@@ -220,7 +254,7 @@ class CreditsService:
             )
             session.add(row)
             await session.flush()
-            return SpendResult(SpendOutcome.SPENT, row.id, available - amount)
+            return SpendResult(SpendOutcome.SPENT, row.id, available - amount, debited_units=amount)
 
     async def refund_reading_if_not_full(
         self,

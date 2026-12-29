@@ -31,6 +31,7 @@ from app.bot.persona_flow import (
     QUESTION_PROMPT,
     UNLOCKING,
 )
+from app.bot.reading_refund_retry import offer_retry
 from app.bot.reading_story_context import continuation_story_id, target_story_keyboard
 from app.bot.reading_unlock_guard import mark_full_delivered
 from app.bot.scene_media import Scene
@@ -40,6 +41,7 @@ from app.config import Settings
 from app.domain.billing import BillingCatalog
 from app.domain.birth_profile import BirthProfileConsentStatus
 from app.domain.horoscope import HoroscopeScope
+from app.domain.reading_checkout_resume import ReadingCheckoutTarget
 from app.providers.analytics import OracleProductEvent
 from app.providers.geocoding.base import GeocodedPlace, GeocodingError
 from app.services.birth_place_lookup import (
@@ -987,6 +989,14 @@ class HoroscopeHandlers:
             return
         await show_screen(callback.message, Scene.UNLOCKING, UNLOCKING, state=state)
         unlocked = await horoscope_monetized.unlock_full(reading_id, user.id)
+        if await offer_retry(
+            callback.message,
+            state,
+            unlocked,
+            ReadingCheckoutTarget(reading_id, HOROSCOPE_FLOW.persona_code),
+            horoscope_monetized,
+        ):
+            return
         if unlocked.status is MonetizedReadingStatus.INSUFFICIENT_CREDITS:
             await show_screen(
                 callback.message,

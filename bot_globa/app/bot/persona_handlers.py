@@ -30,6 +30,7 @@ from app.bot.persona_flow import (
     PersonaFlow,
     PersonaReadingBundle,
 )
+from app.bot.reading_refund_retry import offer_retry
 from app.bot.reading_renderer import (
     render_full,
     render_micro_preview,
@@ -43,6 +44,7 @@ from app.bot.screen import forget_screen, show_screen, show_thinking
 from app.bot.tarot_art import card_art
 from app.config import Settings
 from app.domain.billing import BillingCatalog
+from app.domain.reading_checkout_resume import ReadingCheckoutTarget
 from app.providers.analytics import OracleProductEvent
 from app.services.monetized_reading import MonetizedReadingStatus
 from app.services.numa_reading_funnel_signal import record_full_answer_delivered
@@ -508,6 +510,14 @@ class PersonaReadingHandlers:
         await show_screen(callback.message, Scene.UNLOCKING, UNLOCKING, state=state)
         await show_thinking(callback.message)
         unlocked = await bundle.monetized.unlock_full(reading_id, user.id)
+        if await offer_retry(
+            callback.message,
+            state,
+            unlocked,
+            ReadingCheckoutTarget(reading_id, self._flow.persona_code),
+            bundle.monetized,
+        ):
+            return
         if unlocked.status is MonetizedReadingStatus.INSUFFICIENT_CREDITS:
             await show_screen(
                 callback.message,

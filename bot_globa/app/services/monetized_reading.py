@@ -52,6 +52,7 @@ class MonetizedReadingResult:
     result: ReadingResult | AstrologyReadingResult | None = None
     balance: int | None = None
     newly_unlocked: bool = False
+    retry_after_refund: UUID | None = None
 
 
 class MonetizedReadingService:
@@ -78,7 +79,9 @@ class MonetizedReadingService:
     def price_credits(self) -> int:
         return self._price
 
-    async def unlock_full(self, reading_id: UUID, user_id: UUID) -> MonetizedReadingResult:
+    async def unlock_full(
+        self, reading_id: UUID, user_id: UUID, *, retry_after_refund: UUID | None = None
+    ) -> MonetizedReadingResult:
         clear_reading_funnel_signal()
         state = await self._state(reading_id, user_id)
         if state is None:
@@ -97,7 +100,17 @@ class MonetizedReadingService:
         if state.access_level == ReadingAccess.FULL.value:
             return MonetizedReadingResult(MonetizedReadingStatus.FULL_COMPLETED, result)
 
-        spent = await self._credits.spend_reading(user_id, reading_id, self._price)
+        if retry_after_refund is None:
+            spent = await self._credits.spend_reading(user_id, reading_id, self._price)
+        else:
+            spent = await self._credits.spend_reading(
+                user_id, reading_id, self._price, retry_after_refund=retry_after_refund
+            )
+        if spent.outcome is SpendOutcome.ALREADY_SPENT_REFUNDED:
+            return MonetizedReadingResult(
+                MonetizedReadingStatus.TECHNICAL_FAILURE_ALREADY_REFUNDED,
+                retry_after_refund=spent.refunded_spend_id,
+            )
         if spent.outcome is SpendOutcome.INSUFFICIENT_BALANCE:
             record_reading_funnel_signal(
                 ReadingFunnelOutcome.PAYWALL_REQUIRED,
@@ -114,11 +127,13 @@ class MonetizedReadingService:
         }:
             return MonetizedReadingResult(MonetizedReadingStatus.NOT_FOUND)
 
+        # The price can change while a committed debit awaits promotion.
+        cost = spent.debited_units if spent.debited_units is not None else self._price
         try:
             promotion = await self._readings.promote_full_access_with_status(
                 reading_id,
                 user_id,
-                self._price,
+                cost,
                 spent.transaction_id,
             )
         except asyncio.CancelledError:
@@ -127,12 +142,12 @@ class MonetizedReadingService:
                     user_id,
                     reading_id,
                     spent.transaction_id,
-                    self._price,
+                    cost,
                 )
             finally:
                 raise
         except Exception:
-            return await self._refund_result(state, spent.transaction_id)
+            return await self._refund_result(state, spent.transaction_id, cost)
         if not promotion.newly_unlocked:
             return MonetizedReadingResult(MonetizedReadingStatus.FULL_COMPLETED, result)
         record_reading_funnel_signal(
@@ -169,12 +184,13 @@ class MonetizedReadingService:
         self,
         state: Reading,
         spend_id: UUID,
+        cost: int,
     ) -> MonetizedReadingResult:
         refund = await self._credits.refund_reading_if_not_full(
             state.user_id,
             state.id,
             spend_id,
-            self._price,
+            cost,
         )
         if refund is RefundOutcome.ACCESS_ALREADY_GRANTED:
             result = await self._validated_result(state)
@@ -186,5 +202,5 @@ class MonetizedReadingService:
         elif refund is RefundOutcome.ALREADY_REFUNDED:
             status = MonetizedReadingStatus.TECHNICAL_FAILURE_ALREADY_REFUNDED
         else:
-            status = MonetizedReadingStatus.TECHNICAL_FAILURE_REFUND_FAILED
-        return MonetizedReadingResult(status)
+            return MonetizedReadingResult(MonetizedReadingStatus.TECHNICAL_FAILURE_REFUND_FAILED)
+        return MonetizedReadingResult(status, retry_after_refund=spend_id)
