@@ -98,8 +98,7 @@ async def ask_scope(message: Message, state: FSMContext, question: str, *, chose
     token = uuid4().hex[:20]
     value = " ".join(question.casefold().split())
     others = () if chosen else other_practices(value)
-    await state.clear()
-    await state.update_data(
+    await state.set_data(
         {DRAFT_QUESTION_KEY: question, SCOPE_CHOICE_KEY: token, "forecast_options": list(others)}
     )
     await state.set_state(IntakeStates.waiting_for_conversation)

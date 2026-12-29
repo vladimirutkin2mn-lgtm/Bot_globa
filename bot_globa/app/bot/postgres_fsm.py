@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import logging
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from aiogram.fsm.state import State
@@ -18,7 +20,20 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.db.fsm_models import TelegramFSMState
-from app.services.sensitive_content import ContentPurpose, SensitiveContentCipher
+from app.services.pending_question_retention import (
+    DRAFT_STATES,
+    deadline,
+    draft_text,
+    private_state,
+    without_draft,
+)
+from app.services.sensitive_content import (
+    ContentPurpose,
+    SensitiveContentCipher,
+    SensitiveContentError,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class InvalidFSMDataError(ValueError):
@@ -86,9 +101,12 @@ class PostgresFSMStorage(BaseStorage):
         self,
         sessions: async_sessionmaker[AsyncSession],
         cipher: SensitiveContentCipher,
+        *,
+        retention_days: int = 30,
     ) -> None:
         self._sessions = sessions
         self._cipher = cipher
+        self._lifetime = timedelta(days=retention_days)
 
     async def _lock_write(self, session: AsyncSession, key: StorageKey) -> None:
         await session.execute(
@@ -125,6 +143,28 @@ class PostgresFSMStorage(BaseStorage):
             return None
         return self._cipher.encrypt_json(ContentPurpose.TELEGRAM_FSM_DATA, copied)
 
+    def _due(self, row: TelegramFSMState) -> bool:
+        return (
+            private_state(row)
+            and row.data_ciphertext is not None
+            and (row.draft_expires_at is not None or row.draft_checked_at != row.updated_at)
+            and deadline(row, self._lifetime) <= datetime.now(UTC)
+        )
+
+    def _expired(self, row: TelegramFSMState, data: Mapping[str, Any]) -> bool:
+        return self._due(row) and draft_text(data) is not None
+
+    def _read_data(self, row: TelegramFSMState) -> dict[str, Any] | None:
+        # State is loaded before every update, including successful payments.
+        # Fail closed on a broken, overdue draft. Never use this fallback for writes.
+        try:
+            return self._decode_data(row)
+        except (SensitiveContentError, InvalidFSMDataError):
+            if not self._due(row) or (row.state is not None and row.state not in DRAFT_STATES):
+                raise
+            logger.warning("pending_question_unreadable")
+            return None
+
     async def set_state(self, key: StorageKey, state: StateType = None) -> None:
         normalized = state.state if isinstance(state, State) else state
         async with self._sessions.begin() as session:
@@ -134,6 +174,12 @@ class PostgresFSMStorage(BaseStorage):
                 if normalized is not None:
                     session.add(_new_row(key, state=normalized))
                 return
+            if normalized is not None and self._due(row):
+                values = self._decode_data(row)
+                if draft_text(values) is not None:
+                    row.data_ciphertext = self._encode_data(without_draft(values))
+                    row.draft_expires_at = None
+                    row.draft_checked_at = row.updated_at = datetime.now(UTC)
             row.state = normalized
             if row.state is None and row.data_ciphertext is None:
                 await session.delete(row)
@@ -141,44 +187,65 @@ class PostgresFSMStorage(BaseStorage):
     async def get_state(self, key: StorageKey) -> str | None:
         async with self._sessions() as session:
             row = await self._get_row(session, key)
-            return None if row is None else row.state
+            if row is None:
+                return None
+            if row.state in DRAFT_STATES and self._due(row):
+                if row.draft_expires_at is not None and row.draft_checked_at == row.updated_at:
+                    return None
+                values = self._read_data(row)
+                if values is None or draft_text(values) is not None:
+                    return None
+            return row.state
 
     async def set_data(self, key: StorageKey, data: Mapping[str, Any]) -> None:
-        ciphertext = self._encode_data(data)
-        async with self._sessions.begin() as session:
-            await self._lock_write(session, key)
-            row = await self._get_row(session, key, for_update=True)
-            if row is None:
-                if ciphertext is not None:
-                    session.add(_new_row(key, data_ciphertext=ciphertext))
-                return
-            row.data_ciphertext = ciphertext
-            if row.state is None and row.data_ciphertext is None:
-                await session.delete(row)
+        await self._write_data(key, data, replace=True)
 
     async def get_data(self, key: StorageKey) -> dict[str, Any]:
         async with self._sessions() as session:
-            return self._decode_data(await self._get_row(session, key))
+            row = await self._get_row(session, key)
+            if row is None:
+                return {}
+            values = self._read_data(row)
+            if values is None:
+                return {}
+            if self._expired(row, values):
+                return without_draft(values)
+            return values
 
-    async def update_data(
-        self,
-        key: StorageKey,
-        data: Mapping[str, Any],
+    async def update_data(self, key: StorageKey, data: Mapping[str, Any]) -> dict[str, Any]:
+        return await self._write_data(key, data, replace=False)
+
+    async def _write_data(
+        self, key: StorageKey, data: Mapping[str, Any], *, replace: bool
     ) -> dict[str, Any]:
         async with self._sessions.begin() as session:
             await self._lock_write(session, key)
             row = await self._get_row(session, key, for_update=True)
-            merged = self._decode_data(row)
-            merged.update(data)
-            ciphertext = self._encode_data(merged)
+            # An unconditional clear must work even if the old envelope is unreadable.
+            old = {} if replace and draft_text(data) is None else self._decode_data(row)
+            expired = row is not None and self._expired(row, old)
+            values = dict(data) if replace else {**old, **data}
+            if expired and draft_text(values) == draft_text(old):
+                values = without_draft(values)
+                if row is not None and row.state in DRAFT_STATES:
+                    row.state = None
             if row is None:
-                if ciphertext is not None:
-                    session.add(_new_row(key, data_ciphertext=ciphertext))
+                if not values:
+                    return {}
+                row = _new_row(key)
+                session.add(row)
+            if private_state(row) and draft_text(values) is not None:
+                if draft_text(old) == draft_text(values):
+                    row.draft_expires_at = deadline(row, self._lifetime)
+                else:
+                    row.draft_expires_at = datetime.now(UTC) + self._lifetime
             else:
-                row.data_ciphertext = ciphertext
-                if row.state is None and row.data_ciphertext is None:
-                    await session.delete(row)
-            return merged.copy()
+                row.draft_expires_at = None
+            row.draft_checked_at = row.updated_at = datetime.now(UTC)
+            row.data_ciphertext = self._encode_data(values)
+            if row.state is None and row.data_ciphertext is None:
+                await session.delete(row)
+            return values.copy()
 
     async def close(self) -> None:
         """The application owns the shared SQLAlchemy engine lifecycle."""

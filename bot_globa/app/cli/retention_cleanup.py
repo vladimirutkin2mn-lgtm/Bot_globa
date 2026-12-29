@@ -21,7 +21,7 @@ async def main() -> None:
     sessions = create_session_factory(engine)
     async with sessions() as session:
         result = await cleanup_expired_source(
-            session, batch_size=args.batch_size, dry_run=args.dry_run
+            session, settings=settings, batch_size=args.batch_size, dry_run=args.dry_run
         )
     logger.info("retention_cleanup examined=%s cleared=%s", result.examined, result.cleared)
     await engine.dispose()

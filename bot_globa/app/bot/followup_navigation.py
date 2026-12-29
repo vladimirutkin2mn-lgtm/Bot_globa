@@ -61,6 +61,39 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
         data: dict[str, Any],
     ) -> Any:
         raw_state = data.get("raw_state")
+        # Group buttons must reach the existing private-chat handoff. They
+        # cannot resume or cancel a personal question from this chat.
+        if (
+            isinstance(event, CallbackQuery)
+            and event.message is not None
+            and event.message.chat.type != "private"
+            and (event.data or "").startswith(
+                (*PERSONAL_QUESTION_RESUME_PREFIXES, "onboarding:consent")
+            )
+        ):
+            return await handler(event, data)
+        if (
+            isinstance(event, CallbackQuery)
+            and (event.data or "").startswith(PERSONAL_QUESTION_RESUME_PREFIXES)
+            and raw_state is None
+        ):
+            await event.answer("Вопрос уже недоступен. Напишите новый после /start.")
+            return None
+        if isinstance(event, CallbackQuery) and (event.data or "").startswith("onboarding:consent"):
+            # A previous generic or practice-specific button must not approve a
+            # question after expiry or after a personal prompt replaced that screen.
+            state = data.get("state")
+            current = await state.get_data() if state is not None else {}
+            destination = current.get("persona_consent_destination")
+            if (
+                state is None
+                or await state.get_state() != OnboardingStates.waiting_for_consent.state
+                or _DIRECT_MODE_KEY in current
+                or PENDING_QUESTION_KEY in current
+                or (destination and event.data != f"onboarding:consent:{destination}")
+            ):
+                await event.answer("Эта кнопка уже неактуальна. Начните заново с /start.")
+                return None
         command = isinstance(event, Message) and (event.text or "").lstrip().startswith("/")
         if command or isinstance(event, CallbackQuery):
             action = (event.data or "") if isinstance(event, CallbackQuery) else ""
