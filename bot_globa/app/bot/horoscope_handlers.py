@@ -1287,7 +1287,12 @@ class HoroscopeHandlers:
             return
         await state.set_state(HoroscopeStates.generating)
         await show_screen(callback.message, notice_scene, notice, state=state)
-        outcome = await use_case.generate_existing_preview(reading_id, user.id)
+        try:
+            outcome = await use_case.generate_existing_preview(reading_id, user.id)
+        except (LookupError, PermissionError, ValueError):
+            await state.clear()
+            await self._answer_unavailable(callback.message, state)
+            return
         await self._deliver(
             callback.message,
             state,

@@ -1,4 +1,4 @@
-"""Leave a paid question before commands and navigation are routed elsewhere."""
+"""Leave a paid question or story intake before an unrelated action is routed."""
 
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -7,7 +7,42 @@ from aiogram import BaseMiddleware
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
 from app.bot.reading_followup_handlers import CONTEXT_PREFIX, REPLAY_PREFIX
-from app.bot.states import ReadingFollowUpStates
+from app.bot.reading_story_context import continuation_story_id
+from app.bot.states import (
+    HoroscopeStates,
+    LoveOracleStates,
+    MysticalPsychologistStates,
+    OnboardingStates,
+    ReadingFollowUpStates,
+    TarotStates,
+)
+
+# Keep the story only for actions inside the current question or birth-profile step.
+_STORY_ACTIONS: dict[str | None, tuple[str, ...]] = {
+    OnboardingStates.waiting_for_consent.state: (
+        "onboarding:consent:astro",
+        "privacy:details:astro",
+        "privacy:back:astro",
+    ),
+    HoroscopeStates.waiting_for_consent.state: ("astro:consent:",),
+    HoroscopeStates.waiting_for_birth_date.state: (),
+    HoroscopeStates.waiting_for_birth_place.state: ("astro:place:retry",),
+    HoroscopeStates.waiting_for_place_choice.state: ("astro:place:pick:", "astro:place:retry"),
+    HoroscopeStates.waiting_for_birth_time.state: ("astro:time:unknown",),
+    HoroscopeStates.waiting_for_time_choice.state: ("astro:offset:pick:",),
+    HoroscopeStates.waiting_for_question.state: (
+        "astro:example",
+        "astro:day:focus:",
+        "astro:day:custom",
+    ),
+    HoroscopeStates.waiting_for_context.state: ("astro:context:skip",),
+    TarotStates.waiting_for_question.state: ("tarot:example",),
+    TarotStates.waiting_for_context.state: ("tarot:context:skip",),
+    LoveOracleStates.waiting_for_question.state: ("love:example",),
+    LoveOracleStates.waiting_for_context.state: ("love:context:skip",),
+    MysticalPsychologistStates.waiting_for_question.state: ("psy:example",),
+    MysticalPsychologistStates.waiting_for_context.state: ("psy:context:skip",),
+}
 
 
 class FollowUpNavigationMiddleware(BaseMiddleware):
@@ -17,13 +52,17 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
         event: TelegramObject,
         data: dict[str, Any],
     ) -> Any:
-        if data.get("raw_state") == ReadingFollowUpStates.waiting_for_question.state:
-            command = isinstance(event, Message) and (event.text or "").lstrip().startswith("/")
-            # The two in-place actions validate the question screen themselves.
-            leaving = isinstance(event, CallbackQuery) and not (event.data or "").startswith(
-                (CONTEXT_PREFIX, REPLAY_PREFIX)
-            )
-            if command or leaving:
+        raw_state = data.get("raw_state")
+        command = isinstance(event, Message) and (event.text or "").lstrip().startswith("/")
+        if command or isinstance(event, CallbackQuery):
+            action = (event.data or "") if isinstance(event, CallbackQuery) else ""
+            if raw_state == ReadingFollowUpStates.waiting_for_question.state:
+                leaving = not action.startswith((CONTEXT_PREFIX, REPLAY_PREFIX))
+            elif raw_state in _STORY_ACTIONS and not action.startswith(_STORY_ACTIONS[raw_state]):
+                leaving = continuation_story_id(await data["state"].get_data()) is not None
+            else:
+                leaving = False
+            if leaving:
                 await data["state"].clear()
                 data["raw_state"] = None
         return await handler(event, data)

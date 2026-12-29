@@ -10,7 +10,8 @@ from aiogram.types import CallbackQuery
 
 from app.bot import consent, horoscope_handlers, horoscope_intent
 from app.bot import reading_story_continuation_handlers as stories
-from app.bot.horoscope_flow import history_scope
+from app.bot.followup_navigation import FollowUpNavigationMiddleware
+from app.bot.horoscope_flow import HOROSCOPE_FLOW, history_scope
 from app.bot.horoscope_handlers import HoroscopeHandlers
 from app.bot.reading_story_context import STORY_CONTINUATION_ID_KEY
 from app.bot.reading_story_handlers import _reading_button
@@ -201,3 +202,67 @@ async def test_forecast_continuation_preserves_story_without_reusing_old_date(
         prompt.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
         == f"stories:open:{story_id}:0"
     )
+
+
+@pytest.mark.parametrize(
+    "action", ["menu:more", "daily:settings", "menu:daily", "stories:continue:stale", "/help"]
+)
+async def test_navigation_discards_story_before_routing(
+    action: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chat = ChatSession(monkeypatch)
+    await chat.state.set_state(HoroscopeStates.waiting_for_question)
+    await chat.state.update_data({STORY_CONTINUATION_ID_KEY: str(uuid4()), "topic": "day_forecast"})
+    event = (
+        _message().model_copy(update={"text": action})
+        if action.startswith("/")
+        else CallbackQuery(
+            id="cb", chat_instance="chat", from_user=_USER, message=_message(), data=action
+        )
+    )
+    handler = AsyncMock()
+    data = {"state": chat.state, "raw_state": await chat.state.get_state()}
+    await FollowUpNavigationMiddleware()(handler, event, data)
+    handler.assert_awaited_once()
+    assert data["raw_state"] is None
+    assert await chat.state.get_state() is None
+    assert not await chat.state.get_data()
+
+
+@pytest.mark.parametrize("action", ["astro:day:focus:work", "astro:day:custom"])
+async def test_old_quick_choice_preserves_context_for_the_question_handler(
+    action: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chat = ChatSession(monkeypatch)
+    await chat.state.set_state(HoroscopeStates.waiting_for_question)
+    story_id = str(uuid4())
+    await chat.state.update_data({STORY_CONTINUATION_ID_KEY: story_id})
+    event = CallbackQuery(
+        id="cb", chat_instance="chat", from_user=_USER, message=_message(), data=action
+    )
+    data = {"state": chat.state, "raw_state": await chat.state.get_state()}
+    await FollowUpNavigationMiddleware()(AsyncMock(), event, data)
+    assert (await chat.state.get_data())[STORY_CONTINUATION_ID_KEY] == story_id
+    assert await chat.state.get_state() == HoroscopeStates.waiting_for_question.state
+
+
+async def test_foreign_history_is_unavailable_and_does_not_leave_generating(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chat = ChatSession(monkeypatch)
+    monkeypatch.setattr(horoscope_handlers, "show_screen", chat.screen)
+    callback = CallbackQuery(
+        id="cb",
+        chat_instance="chat",
+        from_user=_USER,
+        message=_message(),
+        data=f"astro:history:open:{uuid4()}",
+    )
+    use_case = AsyncMock()
+    use_case.generate_existing_preview.side_effect = LookupError("not owned")
+    await HoroscopeHandlers().open_from_history(
+        callback, chat.state, chat.onboarding, use_case, AsyncMock(), "1 сеанс"
+    )
+    use_case.generate_existing_preview.assert_awaited_once()
+    assert chat.screen.await_args_list[-1].args[2] == HOROSCOPE_FLOW.texts.unavailable
+    assert await chat.state.get_state() is None
