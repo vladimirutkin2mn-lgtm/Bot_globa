@@ -6,7 +6,7 @@ from typing import cast
 from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, literal_column, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -165,18 +165,39 @@ class PostgresAnalyticsClient:
         idempotency_key: str,
         correlation_id: str,
     ) -> bool:
-        result = await session.execute(
-            insert(AnalyticsEvent)
-            .values(
-                event_name=event,
-                subject_id=subject_id,
-                properties=dict(properties),
-                idempotency_key=idempotency_key,
-                correlation_id=correlation_id,
-            )
-            .on_conflict_do_nothing(index_elements=[AnalyticsEvent.idempotency_key])
-            .returning(AnalyticsEvent.id)
+        statement = insert(AnalyticsEvent).values(
+            event_name=event,
+            subject_id=subject_id,
+            properties=dict(properties),
+            idempotency_key=idempotency_key,
+            correlation_id=correlation_id,
         )
+        if event == ProductFunnelEvent.FULL_ANSWER_DELIVERED.value:
+            # Two ACKs can reach the store out of order. The contract guarantees
+            # fixed-width UTC times. Never move the first ACK later or unmark a test.
+            old, new = AnalyticsEvent.properties, statement.excluded.properties
+            old_at, new_at = old["accepted_at"].astext, new["accepted_at"].astext
+            old_test, new_test = old["test_traffic"].astext, new["test_traffic"].astext
+            changes = func.jsonb_build_object(
+                literal_column("'accepted_at'"),
+                func.least(old_at, new_at),
+                literal_column("'test_traffic'"),
+                func.greatest(old_test, new_test),
+            )
+            statement = statement.on_conflict_do_update(
+                index_elements=[AnalyticsEvent.idempotency_key],
+                set_={"properties": old.concat(changes)},
+                where=and_(
+                    AnalyticsEvent.event_name == event,
+                    AnalyticsEvent.subject_id == subject_id,
+                    or_(old_at > new_at, old_test < new_test),
+                ),
+            )
+        else:
+            statement = statement.on_conflict_do_nothing(
+                index_elements=[AnalyticsEvent.idempotency_key]
+            )
+        result = await session.execute(statement.returning(AnalyticsEvent.id))
         return result.scalar_one_or_none() is not None
 
     @staticmethod

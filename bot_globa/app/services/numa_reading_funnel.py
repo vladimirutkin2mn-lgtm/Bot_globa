@@ -1,5 +1,6 @@
-"""Privacy-safe analytics for paywall exposure and durable full unlocks."""
+"""Privacy-safe analytics for paywall, full access and Telegram acceptance."""
 
+import logging
 from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
@@ -8,13 +9,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.analytics import AnalyticsEvent
+from app.db.models import User
 from app.db.reading_models import Reading
 from app.domain.products import ProductCode
+from app.domain.reading import ReadingStatus
 from app.providers.numa_product_analytics import (
     ProductFlow,
     ProductFunnelEvent,
     ProductSource,
     UnlockKind,
+    validate_numa_product_event,
 )
 from app.services.numa_product_analytics import NumaProductAnalytics, ProductAttribution
 from app.services.numa_reading_funnel_signal import (
@@ -22,12 +26,15 @@ from app.services.numa_reading_funnel_signal import (
     consume_reading_funnel_signal,
 )
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True, slots=True)
 class ReadingFunnelCandidate:
     user_id: UUID
     reading_id: UUID
-    attribution: ProductAttribution
+    attribution: ProductAttribution | None
+    paid: bool = False
 
 
 class NumaReadingFunnelStore(Protocol):
@@ -50,44 +57,51 @@ class SqlAlchemyNumaReadingFunnelStore:
         user_id: UUID,
     ) -> ReadingFunnelCandidate | None:
         async with self._sessions() as session:
-            reading = await session.get(Reading, reading_id)
-            if reading is None or reading.user_id != user_id:
+            status = await session.scalar(
+                select(Reading.status)
+                .join(User, User.id == Reading.user_id)
+                .where(
+                    Reading.id == reading_id,
+                    Reading.user_id == user_id,
+                    User.privacy_status == "active",
+                )
+            )
+            if status not in (ReadingStatus.PREVIEW_READY.value, ReadingStatus.FULL_READY.value):
                 return None
 
-            events = (
-                await session.scalars(
-                    select(AnalyticsEvent)
-                    .where(
-                        AnalyticsEvent.event_name == ProductFunnelEvent.FREE_ANSWER_READY.value,
-                        AnalyticsEvent.subject_id == str(user_id),
-                    )
-                    .order_by(AnalyticsEvent.created_at.desc())
-                    .limit(50)
+            # FULL_READY requires positive cost, full access and a spend transaction.
+            paid = status == ReadingStatus.FULL_READY.value
+            name = ProductFunnelEvent.FREE_ANSWER_READY.value
+            event = await session.scalar(
+                select(AnalyticsEvent).where(
+                    AnalyticsEvent.idempotency_key == f"{name}:{reading_id}",
+                    AnalyticsEvent.event_name == name,
+                    AnalyticsEvent.subject_id == str(user_id),
                 )
-            ).all()
-            event = next(
-                (item for item in events if item.properties.get("entity_id") == str(reading_id)),
-                None,
             )
             if event is None:
-                return None
+                return ReadingFunnelCandidate(user_id, reading_id, None, paid)
             try:
+                validate_numa_product_event(name, event.properties)
+                if event.properties["entity_id"] != str(reading_id):
+                    return None
                 attribution = ProductAttribution(
                     flow=ProductFlow(event.properties["flow"]),
                     source=ProductSource(event.properties["source"]),
                     scenario_version=event.properties["scenario_version"],
                     experiment_assignment=event.properties["experiment_assignment"],
                     conversion_hook=event.properties["conversion_hook"],
-                    test_traffic=event.properties["test_traffic"] == "true",
+                    test_traffic=event.properties["test_traffic"] == "true"
+                    or event.properties["source"] == ProductSource.TEST_CAMPAIGN.value,
                     calculation_timezone=event.properties["calculation_timezone"],
                 )
             except (KeyError, ValueError):
                 return None
-            return ReadingFunnelCandidate(user_id, reading_id, attribution)
+            return ReadingFunnelCandidate(user_id, reading_id, attribution, paid)
 
 
 class NumaReadingFunnelAnalytics:
-    """Turn a request-local unlock outcome into one idempotent product event."""
+    """Track access independently of acceptance, including a replay from history."""
 
     def __init__(
         self,
@@ -107,6 +121,34 @@ class NumaReadingFunnelAnalytics:
         candidate = await self._store.candidate(signal.reading_id, signal.user_id)
         if candidate is None:
             return False
+
+        delivered = False
+        if signal.accepted_at is not None and candidate.paid:
+            # A later screen can fail after the complete answer was already accepted.
+            try:
+                await self._analytics.track(
+                    user_id=candidate.user_id,
+                    entity_id=candidate.reading_id,
+                    event=ProductFunnelEvent.FULL_ANSWER_DELIVERED,
+                    attribution=candidate.attribution
+                    or ProductAttribution(
+                        flow=ProductFlow.PERSONAL,
+                        source=ProductSource.UNATTRIBUTED,
+                        scenario_version="unknown",
+                        experiment_assignment="unknown",
+                        conversion_hook="unknown",
+                        calculation_timezone="UTC",
+                    ),
+                    properties={
+                        "delivery_status": "telegram_accepted",
+                        "accepted_at": signal.accepted_at.isoformat(timespec="microseconds"),
+                    },
+                )
+                delivered = True
+            except Exception:
+                logger.warning("numa_full_delivery_analytics_failed")
+        if signal.outcome is ReadingFunnelOutcome.FULL_REOPENED or candidate.attribution is None:
+            return delivered
 
         if signal.outcome is ReadingFunnelOutcome.PAYWALL_REQUIRED:
             event = ProductFunnelEvent.PAYWALL_SHOWN

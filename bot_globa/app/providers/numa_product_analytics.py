@@ -8,6 +8,7 @@ part of the contract.
 
 import re
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from enum import StrEnum
 from uuid import UUID
 
@@ -34,6 +35,7 @@ class ProductSource(StrEnum):
     SHARED_INSIGHT = "shared_insight"
     SHARED_DAILY = "shared_daily"
     TEST_CAMPAIGN = "test_campaign"
+    UNATTRIBUTED = "unattributed"
 
 
 class UnlockKind(StrEnum):
@@ -50,6 +52,7 @@ class ProductFunnelEvent(StrEnum):
     CHECKOUT_STARTED = "numa_checkout_started"
     PURCHASE_CONFIRMED = "numa_purchase_confirmed"
     FULL_UNLOCKED = "numa_full_unlocked"
+    FULL_ANSWER_DELIVERED = "numa_full_answer_delivered"
     REPEAT_ACTIVITY = "numa_repeat_activity"
     DAILY_PREPARED = "numa_daily_prepared"
     DAILY_DELIVERED = "numa_daily_delivered"
@@ -96,6 +99,7 @@ _EVENT_PROPERTIES: dict[str, frozenset[str]] = {
     ProductFunnelEvent.PURCHASE_CONFIRMED.value: _COMMON
     | {"product_code", "provider", "purchase_kind", "amount_minor", "currency"},
     ProductFunnelEvent.FULL_UNLOCKED.value: _COMMON | {"unlock_kind", "product_code"},
+    ProductFunnelEvent.FULL_ANSWER_DELIVERED.value: _COMMON | {"delivery_status", "accepted_at"},
     ProductFunnelEvent.REPEAT_ACTIVITY.value: _COMMON | {"activity_kind", "day_bucket"},
     ProductFunnelEvent.DAILY_PREPARED.value: _COMMON | {"local_date"},
     ProductFunnelEvent.DAILY_DELIVERED.value: _COMMON | {"local_date", "delivery_status"},
@@ -134,6 +138,8 @@ _REQUIRED.update(
         ProductFunnelEvent.PURCHASE_CONFIRMED.value: _REQUIRED_COMMON
         | {"product_code", "provider", "purchase_kind", "amount_minor", "currency"},
         ProductFunnelEvent.FULL_UNLOCKED.value: _REQUIRED_COMMON | {"unlock_kind", "product_code"},
+        ProductFunnelEvent.FULL_ANSWER_DELIVERED.value: _REQUIRED_COMMON
+        | {"delivery_status", "accepted_at"},
         ProductFunnelEvent.REPEAT_ACTIVITY.value: _REQUIRED_COMMON
         | {"activity_kind", "day_bucket"},
         ProductFunnelEvent.DAILY_PREPARED.value: _REQUIRED_COMMON | {"local_date"},
@@ -209,6 +215,23 @@ def validate_numa_product_event(event: str, properties: Mapping[str, str] | None
         raise ProductAnalyticsContractError
     if supplied.get("source") not in {value.value for value in ProductSource}:
         raise ProductAnalyticsContractError
+    if event == ProductFunnelEvent.FULL_ANSWER_DELIVERED.value:
+        if (
+            supplied["flow"] != ProductFlow.PERSONAL.value
+            or supplied["delivery_status"] != "telegram_accepted"
+        ):
+            raise ProductAnalyticsContractError
+        try:
+            accepted_at = datetime.fromisoformat(supplied["accepted_at"])
+        except (TypeError, ValueError):
+            raise ProductAnalyticsContractError from None
+        if (
+            accepted_at.tzinfo != UTC
+            or accepted_at.isoformat(timespec="microseconds") != supplied["accepted_at"]
+        ):
+            raise ProductAnalyticsContractError
+    elif supplied["source"] == ProductSource.UNATTRIBUTED.value:
+        raise ProductAnalyticsContractError
     if supplied.get("test_traffic") not in {"true", "false"}:
         raise ProductAnalyticsContractError
     if "unlock_kind" in supplied and supplied["unlock_kind"] not in {
@@ -241,6 +264,8 @@ def numa_product_event_identity(
 
     safe = validate_numa_product_event(event, properties)
     subject = _validated_optional_uuid(user_id)
+    if event == ProductFunnelEvent.FULL_ANSWER_DELIVERED.value and subject is None:
+        raise ProductAnalyticsContractError
     entity_id = safe["entity_id"]
     return subject, f"{event}:{entity_id}"
 

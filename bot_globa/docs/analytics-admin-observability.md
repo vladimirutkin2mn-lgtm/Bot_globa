@@ -151,3 +151,38 @@ pytest tests/test_observability.py \
   tests/test_analytics_postgres.py \
   tests/test_admin_observability_postgres.py
 ```
+
+## Paid Numa answers and the five-minute window
+
+Run the read-only report with PostgreSQL analytics enabled. Supply an inclusive start
+at or after the release that enabled `numa_full_answer_delivered` and an optional
+exclusive end. Use ISO timestamps with a zone. The default end is the observation time.
+
+```sh
+python -m scripts.numa_paid_delivery_report --start "$START_WITH_ZONE" --end "$END_WITH_ZONE"
+```
+
+The command prints aggregate JSON, without identifiers or message contents. Two distinct
+cohorts use the same interval.
+
+* Orders completed in the interval are matched by owner and order ID to their purchase
+  credit. A missing credit or a different number of units counts as a discrepancy.
+  An order may pay for a pack consumed over many dates. Grants are not purchases.
+* A reading enters the delivery cohort on its first ledger spend. The denominator contains
+  unique charged readings that have had five minutes of observation. Refunds remain in it
+  and are also counted separately. A charge with less than five minutes of observation is
+  pending, even if a confirmation is already recorded. An empty denominator returns null.
+
+The numerator counts those readings where Telegram accepted the last part within 300 seconds
+of the first debit, endpoints included. An explicit reopening can supply the first complete
+confirmation after a failed send, including beyond the interval end. Matching requires the
+same owner and reading. The earliest accepted UTC timestamp wins. Later confirmations and
+missing confirmations are reported separately. The optional memory prompt is outside the
+answer. No event is produced by a partial send alone.
+
+This measures observed Bot API acceptance. It cannot establish human attention. A crash or
+an analytics outage may leave a delivered reading unconfirmed. Use the metric only for
+intervals with instrumentation enabled and inspect collection health before attributing a
+change to delivery. No historical backfill is attempted. The report excludes configured test
+users and accounts with test traffic, a test campaign or a sandbox order known by observation
+time. Mixed sandbox and live accounts are excluded as a whole.
