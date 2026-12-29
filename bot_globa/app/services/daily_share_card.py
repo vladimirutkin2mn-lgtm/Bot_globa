@@ -1,13 +1,19 @@
-"""Render a public daily horoscope card from the same deterministic editorial snapshot."""
+"""Render a public daily horoscope card from a published theme or the legacy editorial."""
 
 from datetime import date
 from functools import lru_cache
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from app.services.daily_horoscope_editorial import build_editorial_daily_horoscope
+
+DAILY_SHARE_V9_ROUTE = "/public/share/numa-daily-v9/{forecast_date}/{theme_hash}.jpg"
+DAILY_SHARE_V9_THUMBNAIL_ROUTE = (
+    "/public/share/numa-daily-v9/{forecast_date}/{theme_hash}-thumb.jpg"
+)
 
 CARD_SIZE = (1200, 1200)
 THUMBNAIL_SIZE = (320, 320)
@@ -33,6 +39,12 @@ def daily_share_card_theme(forecast_date: date) -> str:
     return build_editorial_daily_horoscope(forecast_date).theme
 
 
+def daily_share_theme_hash(theme: str) -> str:
+    """Version immutable image URLs and Telegram IDs without embedding any text."""
+
+    return sha256(theme.encode("utf-8")).hexdigest()[:16]
+
+
 def load_daily_share_font(
     size: int,
     *,
@@ -53,10 +65,11 @@ def load_daily_share_font(
 
 
 @lru_cache(maxsize=64)
-def render_daily_share_card(forecast_date: date) -> bytes:
+def render_daily_share_card(forecast_date: date, theme: str | None = None) -> bytes:
     """Render one immutable premium-editorial baseline JPEG for a forecast date."""
 
-    snapshot = build_editorial_daily_horoscope(forecast_date)
+    if theme is None:
+        theme = daily_share_card_theme(forecast_date)
     with Image.open(DAILY_SHARE_BASE_PATH) as source:
         fitted = ImageOps.fit(
             source.convert("RGB"),
@@ -106,7 +119,7 @@ def render_daily_share_card(forecast_date: date) -> bytes:
 
     theme_font, theme_lines = _fit_wrapped_text(
         draw,
-        _display_theme(snapshot.theme),
+        _display_theme(theme),
         max_width=_HEADLINE_MAX_WIDTH,
         max_lines=4,
     )
@@ -131,10 +144,10 @@ def render_daily_share_card(forecast_date: date) -> bytes:
 
 
 @lru_cache(maxsize=64)
-def render_daily_share_thumbnail(forecast_date: date) -> bytes:
+def render_daily_share_thumbnail(forecast_date: date, theme: str | None = None) -> bytes:
     """Render a small dedicated JPEG thumbnail for Telegram inline results."""
 
-    with Image.open(BytesIO(render_daily_share_card(forecast_date))) as source:
+    with Image.open(BytesIO(render_daily_share_card(forecast_date, theme))) as source:
         thumbnail = ImageOps.fit(
             source.convert("RGB"),
             THUMBNAIL_SIZE,

@@ -35,7 +35,13 @@ from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.config import get_settings
 from app.providers.numa_product_analytics import ProductFlow, ProductFunnelEvent, ProductSource
-from app.services.daily_horoscope_editorial import build_editorial_daily_horoscope
+from app.services.daily_horoscope_snapshot import DailyShareThemeReader
+from app.services.daily_share_card import (
+    DAILY_SHARE_V9_ROUTE,
+    DAILY_SHARE_V9_THUMBNAIL_ROUTE,
+    daily_share_card_theme,
+    daily_share_theme_hash,
+)
 from app.services.numa_product_analytics import NumaProductAnalytics, ProductAttribution
 from app.services.onboarding import OnboardingService, TelegramIdentity
 
@@ -52,7 +58,8 @@ DAILY_SHARE_CONFIRM_CALLBACK = "pubshare:daily:confirm"
 DAILY_SHARE_MEDIA_PATH_TEMPLATE = "/public/share/numa-daily-v8/{forecast_date}.jpg"
 DAILY_SHARE_THUMBNAIL_PATH_TEMPLATE = "/public/share/numa-daily-v8/{forecast_date}-thumb.jpg"
 DAILY_SHARE_TITLE_PREFIX = "Гороскоп на сегодня · "
-DAILY_SHARE_INLINE_PREFIX = "daily-v8:"
+DAILY_SHARE_INLINE_PREFIX = "daily-v9:"
+DAILY_SHARE_V8_INLINE_PREFIX = "daily-v8:"
 DAILY_SHARE_PREVIOUS_INLINE_PREFIX = "daily-v7:"
 DAILY_SHARE_V6_INLINE_PREFIX = "daily-v6:"
 DAILY_SHARE_V5_INLINE_PREFIX = "daily-v5:"
@@ -133,26 +140,28 @@ def render_daily_share_message(public_text: str, referral: str) -> str:
     return f"{public_text}\n\nОстальное — в Numa ✨\n{referral}"
 
 
-def build_daily_share_media_url(public_base_url: str, forecast_date: date) -> str:
-    """Build the immutable public image URL for one forecast date."""
-
+def _daily_share_asset_url(
+    public_base_url: str, forecast_date: date, template: str, theme_hash: str | None = None
+) -> str:
     base_url = public_base_url.strip().rstrip("/")
     if not base_url.startswith(("http://", "https://")):
         raise ValueError("public base URL must be HTTP(S)")
-    media_path = DAILY_SHARE_MEDIA_PATH_TEMPLATE.format(forecast_date=forecast_date.isoformat())
-    return f"{base_url}{media_path}"
+    path = template.format(forecast_date=forecast_date.isoformat(), theme_hash=theme_hash)
+    return f"{base_url}{path}"
+
+
+def build_daily_share_media_url(public_base_url: str, forecast_date: date) -> str:
+    """Build the legacy deterministic image URL for one forecast date."""
+
+    return _daily_share_asset_url(public_base_url, forecast_date, DAILY_SHARE_MEDIA_PATH_TEMPLATE)
 
 
 def build_daily_share_thumbnail_url(public_base_url: str, forecast_date: date) -> str:
     """Build the dedicated small thumbnail URL used by Telegram inline results."""
 
-    base_url = public_base_url.strip().rstrip("/")
-    if not base_url.startswith(("http://", "https://")):
-        raise ValueError("public base URL must be HTTP(S)")
-    thumbnail_path = DAILY_SHARE_THUMBNAIL_PATH_TEMPLATE.format(
-        forecast_date=forecast_date.isoformat()
+    return _daily_share_asset_url(
+        public_base_url, forecast_date, DAILY_SHARE_THUMBNAIL_PATH_TEMPLATE
     )
-    return f"{base_url}{thumbnail_path}"
 
 
 def build_daily_share_inline_query(public_text: str) -> str:
@@ -166,6 +175,8 @@ def parse_daily_share_inline_query(query: str) -> date | None:
 
     if query.startswith(DAILY_SHARE_INLINE_PREFIX):
         raw_date = query.removeprefix(DAILY_SHARE_INLINE_PREFIX).strip()
+    elif query.startswith(DAILY_SHARE_V8_INLINE_PREFIX):
+        raw_date = query.removeprefix(DAILY_SHARE_V8_INLINE_PREFIX).strip()
     elif query.startswith(DAILY_SHARE_PREVIOUS_INLINE_PREFIX):
         raw_date = query.removeprefix(DAILY_SHARE_PREVIOUS_INLINE_PREFIX).strip()
     elif query.startswith(DAILY_SHARE_V6_INLINE_PREFIX):
@@ -186,24 +197,36 @@ def build_daily_inline_result(
     bot_username: str,
     public_base_url: str,
     forecast_date: date,
+    theme: str | None = None,
 ) -> InlineQueryResultPhoto:
     """Build the actual photo result Telegram inserts into the chosen chat."""
 
     username = bot_username.removeprefix("@").strip()
     if not username:
         raise ValueError("bot username is required for sharing")
-    media_url = build_daily_share_media_url(public_base_url, forecast_date)
-    thumbnail_url = build_daily_share_thumbnail_url(public_base_url, forecast_date)
+    if theme is None:
+        theme = daily_share_card_theme(forecast_date)
+        result_id = f"daily-v8-{forecast_date.isoformat()}"
+        media_url = build_daily_share_media_url(public_base_url, forecast_date)
+        thumbnail_url = build_daily_share_thumbnail_url(public_base_url, forecast_date)
+    else:
+        theme_hash = daily_share_theme_hash(theme)
+        result_id = f"daily-v9-{forecast_date.isoformat()}-{theme_hash}"
+        media_url = _daily_share_asset_url(
+            public_base_url, forecast_date, DAILY_SHARE_V9_ROUTE, theme_hash
+        )
+        thumbnail_url = _daily_share_asset_url(
+            public_base_url, forecast_date, DAILY_SHARE_V9_THUMBNAIL_ROUTE, theme_hash
+        )
     referral = f"https://t.me/{username}?start={DAILY_SHARE_ENTRY_PAYLOAD}"
-    snapshot = build_editorial_daily_horoscope(forecast_date)
     return InlineQueryResultPhoto(
-        id=f"daily-v8-{forecast_date.isoformat()}",
+        id=result_id,
         photo_url=media_url,
         thumbnail_url=thumbnail_url,
         photo_width=1200,
         photo_height=1200,
         title=f"Гороскоп на сегодня · {forecast_date.strftime('%d.%m.%Y')}",
-        description=snapshot.theme,
+        description=theme,
         caption=DAILY_SHARE_INLINE_CAPTION,
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
@@ -381,11 +404,19 @@ async def confirm_daily_public_card(
 
 
 @router.inline_query(F.query.startswith("daily"))
-async def answer_daily_share_inline(query: InlineQuery, bot: Bot) -> None:
+async def answer_daily_share_inline(
+    query: InlineQuery, bot: Bot, daily_share_themes: DailyShareThemeReader
+) -> None:
     """Return one public daily card as an actual Telegram photo result."""
 
     forecast_date = parse_daily_share_inline_query(query.query)
     if forecast_date is None:
+        await query.answer([], cache_time=0, is_personal=True)
+        return
+    try:
+        theme = await daily_share_themes.get(forecast_date)
+    except Exception:
+        logger.warning("numa_daily_share_snapshot_read_failed")
         await query.answer([], cache_time=0, is_personal=True)
         return
     try:
@@ -396,13 +427,15 @@ async def answer_daily_share_inline(query: InlineQuery, bot: Bot) -> None:
             bot_user.username,
             get_settings().payment_public_base_url,
             forecast_date,
+            theme,
         )
-    except (TelegramAPIError, ValueError):
-        logger.warning("numa_daily_share_inline_failed", exc_info=True)
+    except (TelegramAPIError, ValueError, OverflowError):
+        logger.warning("numa_daily_share_inline_failed")
         await query.answer([], cache_time=0, is_personal=True)
         return
 
-    await query.answer([result], cache_time=86400, is_personal=False)
+    # The query contains only a date and may outlive publication or correction of a snapshot.
+    await query.answer([result], cache_time=60, is_personal=False)
 
 
 @router.message(CommandStart(deep_link=True, magic=F.args == DAILY_SHARE_ENTRY_PAYLOAD))

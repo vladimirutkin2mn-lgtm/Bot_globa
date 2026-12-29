@@ -64,6 +64,7 @@ from app.services.birth_place_lookup import BirthPlaceLookupService
 from app.services.birth_profile import BirthProfileService
 from app.services.checkout_service import CheckoutService
 from app.services.credits_service import CreditsService
+from app.services.daily_horoscope_snapshot import DailyShareThemeReader
 from app.services.horoscope_facts import HoroscopeFactService
 from app.services.horoscope_generation import HoroscopeGenerationService
 from app.services.horoscope_reading import HoroscopeReadingUseCase
@@ -240,6 +241,7 @@ def create_dispatcher(
     dispatcher.include_router(core_router)
     restrict_personal_routes(dispatcher, telegram_stars_router)
     dispatcher["database_engine"] = resolved_engine
+    dispatcher["daily_share_themes"] = DailyShareThemeReader(sessions)
     dispatcher["owns_database_engine"] = engine is None
     dispatcher["llm_client"] = llm
     dispatcher["analytics"] = analytics

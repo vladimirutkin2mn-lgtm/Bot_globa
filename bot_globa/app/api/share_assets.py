@@ -1,12 +1,21 @@
 """Public, cacheable visual assets used by Numa share flows."""
 
+import re
 from datetime import date
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 
-from app.services.daily_share_card import render_daily_share_card, render_daily_share_thumbnail
+from app.services.daily_horoscope_snapshot import DailyShareThemeReader
+from app.services.daily_share_card import (
+    DAILY_SHARE_V9_ROUTE,
+    DAILY_SHARE_V9_THUMBNAIL_ROUTE,
+    daily_share_theme_hash,
+    render_daily_share_card,
+    render_daily_share_thumbnail,
+)
 
 router = APIRouter()
 
@@ -107,18 +116,7 @@ def numa_daily_share_card_v7(forecast_date: date) -> Response:
     return _render_dynamic_daily_share_card(forecast_date)
 
 
-@router.get(
-    DAILY_SHARE_DYNAMIC_ROUTE,
-    include_in_schema=False,
-    name="numa_daily_share_card_v8",
-    response_class=Response,
-)
-def numa_daily_share_card_v8(forecast_date: date) -> Response:
-    """Return the current baseline-JPEG share card on a cache-versioned URL."""
-
-    return _render_dynamic_daily_share_card(forecast_date)
-
-
+# Register each -thumb.jpg first so the generic .jpg route does not swallow it.
 @router.get(
     DAILY_SHARE_THUMBNAIL_ROUTE,
     include_in_schema=False,
@@ -129,3 +127,52 @@ def numa_daily_share_thumbnail_v8(forecast_date: date) -> Response:
     """Return a small dedicated thumbnail for Telegram inline-result previews."""
 
     return _render_dynamic_daily_share_thumbnail(forecast_date)
+
+
+@router.get(
+    DAILY_SHARE_DYNAMIC_ROUTE,
+    include_in_schema=False,
+    name="numa_daily_share_card_v8",
+    response_class=Response,
+)
+def numa_daily_share_card_v8(forecast_date: date) -> Response:
+    """Keep the deterministic card available for old URLs and dates without a snapshot."""
+
+    return _render_dynamic_daily_share_card(forecast_date)
+
+
+async def _published_daily_asset(
+    request: Request, forecast_date: str, theme_hash: str, *, thumbnail: bool
+) -> Response:
+    """A URL selects a published revision, never supplies the text to render."""
+
+    try:
+        day = date.fromisoformat(forecast_date)
+    except ValueError:
+        raise HTTPException(status_code=404) from None
+    if day.isoformat() != forecast_date or not re.fullmatch("[0-9a-f]{16}", theme_hash):
+        raise HTTPException(status_code=404)
+
+    reader: DailyShareThemeReader = request.app.state.daily_share_themes
+    try:
+        theme = await reader.get(day)
+    except Exception:
+        raise HTTPException(status_code=503, headers={"Cache-Control": "no-store"}) from None
+    if theme is None or daily_share_theme_hash(theme) != theme_hash:
+        raise HTTPException(status_code=404)
+    render = render_daily_share_thumbnail if thumbnail else render_daily_share_card
+    return _jpeg_response(await run_in_threadpool(render, day, theme))
+
+
+@router.get(DAILY_SHARE_V9_THUMBNAIL_ROUTE, include_in_schema=False, response_class=Response)
+async def numa_daily_share_thumbnail_v9(
+    request: Request, forecast_date: str, theme_hash: str
+) -> Response:
+    return await _published_daily_asset(request, forecast_date, theme_hash, thumbnail=True)
+
+
+@router.get(DAILY_SHARE_V9_ROUTE, include_in_schema=False, response_class=Response)
+async def numa_daily_share_card_v9(
+    request: Request, forecast_date: str, theme_hash: str
+) -> Response:
+    return await _published_daily_asset(request, forecast_date, theme_hash, thumbnail=False)

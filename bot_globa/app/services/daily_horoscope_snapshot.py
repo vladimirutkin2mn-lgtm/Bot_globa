@@ -24,6 +24,30 @@ _HISTORY_DAYS = 60
 _DAILY_LOCK_NAMESPACE = 5_607_000_000
 
 
+class DailyShareThemeReader:
+    """Read a published public theme without creating a snapshot or initializing an editor."""
+
+    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
+        self._sessions = sessions
+
+    async def get(self, forecast_date: date) -> str | None:
+        async with self._sessions() as session:
+            row = await session.get(DailyHoroscopeSnapshotRow, forecast_date)
+            if row is None or not isinstance(row.payload, dict):
+                return None
+            try:
+                snapshot = _snapshot(row)
+            except (TypeError, ValueError):
+                return None
+        if (
+            snapshot.forecast_date != forecast_date
+            or not _is_current(snapshot)
+            or not snapshot.theme.strip()
+        ):
+            return None
+        return snapshot.theme
+
+
 class DailyHoroscopeSnapshotService:
     """Reuse one shared snapshot per date and keep LLM work out of per-user delivery."""
 
