@@ -6,7 +6,11 @@ from typing import Any
 from aiogram import BaseMiddleware
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
-from app.bot.personal_oracle_handlers import PENDING_QUESTION_KEY, PERSONAL_QUESTION_RESUME_PREFIXES
+from app.bot.personal_oracle_handlers import (
+    _DIRECT_MODE_KEY,
+    PENDING_QUESTION_KEY,
+    PERSONAL_QUESTION_RESUME_PREFIXES,
+)
 from app.bot.reading_followup_handlers import CONTEXT_PREFIX, REPLAY_PREFIX
 from app.bot.reading_share_handlers import SHARE_INTAKE_KEY
 from app.bot.reading_story_context import continuation_story_id
@@ -77,6 +81,9 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
                     if PENDING_QUESTION_KEY not in draft or not expected:
                         await event.answer("Эта кнопка устарела. Продолжите с текущего экрана.")
                         return None
+            elif PENDING_QUESTION_KEY in draft or _DIRECT_MODE_KEY in draft:
+                # Clarification rebuilds the draft without the original entry marker.
+                leaving = not action.startswith(PERSONAL_QUESTION_RESUME_PREFIXES)
             elif raw_state == ReadingFollowUpStates.waiting_for_question.state:
                 leaving = not action.startswith((CONTEXT_PREFIX, REPLAY_PREFIX))
             elif raw_state in _STORY_ACTIONS and not action.startswith(_STORY_ACTIONS[raw_state]):

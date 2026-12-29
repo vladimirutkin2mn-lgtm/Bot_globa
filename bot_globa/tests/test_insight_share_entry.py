@@ -107,6 +107,9 @@ async def _exercise() -> None:
             assert (await state.get_data())[PENDING_QUESTION_KEY] == question
             await send("menu:more", click=True)
             assert await state.get_state() is None and not await state.get_data()
+            await send("oracle:consent:auto", click=True)
+            onboarding.accept_consent.assert_not_awaited()
+            generate.assert_not_awaited()
 
             await send("/start share")
             await send(question)
@@ -116,6 +119,7 @@ async def _exercise() -> None:
             generate.assert_awaited_once()
             assert (await state.get_data())["question"] == question
             await send("oracle:consent:auto", click=True)
+            onboarding.accept_consent.assert_awaited_once_with(actor.id)
             generate.assert_awaited_once()
 
             onboarding.start.return_value = recipient, OnboardingStep.COMPLETE
@@ -128,6 +132,29 @@ async def _exercise() -> None:
             await send("/start share")
             await send("menu:home", click=True)
             assert await state.get_state() is None
+            ambiguous = "Что мне делать с отношениями?"
+            for step, exit_action in (
+                (OnboardingStep.CONSENT, "menu:more"),
+                (OnboardingStep.COMPLETE, "/help"),
+            ):
+                onboarding.start.return_value = recipient, step
+                await send("/start share")
+                await send(ambiguous)
+                if step is OnboardingStep.CONSENT:
+                    await send("oracle:consent:auto", click=True)
+                assert await state.get_state() == IntakeStates.waiting_for_conversation.state
+                assert (await state.get_data())[PENDING_QUESTION_KEY] == ambiguous
+                await send(exit_action, click=not exit_action.startswith("/"))
+                assert PENDING_QUESTION_KEY not in await state.get_data()
+                await send("oracle:route:work", click=True)
+                assert generate.await_count == 2
+
+            for exit_action in ("/start", "menu:more"):
+                await state.set_state(OnboardingStates.waiting_for_consent)
+                await state.update_data(personal_oracle_mode="astro")
+                await send(exit_action, click=not exit_action.startswith("/"))
+                assert "personal_oracle_mode" not in await state.get_data()
+
             for step in OnboardingStep:
                 onboarding.start.return_value = recipient, step
                 await send("/start share")
