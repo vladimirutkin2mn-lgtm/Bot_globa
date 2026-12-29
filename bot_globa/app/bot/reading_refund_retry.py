@@ -103,12 +103,8 @@ async def offer_retry(
         }
     )
     await state.set_state(ReadingRetryStates.confirming)
-    units = "сеансов"
-    if cost % 100 not in (11, 12, 13, 14):
-        if cost % 10 == 1:
-            units = "сеанс"
-        elif cost % 10 in (2, 3, 4):
-            units = "сеанса"
+    # The balance screen counts complete sessions. The raw cost is private
+    # and is retained above only to invalidate a confirmation after repricing.
     await show_screen(
         message,
         Scene.GENERATION_FAILED,
@@ -117,7 +113,7 @@ async def offer_retry(
         state=state,
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text=f"Открыть за {cost} {units}", callback_data=token)],
+                [InlineKeyboardButton(text="Открыть за 1 сеанс", callback_data=token)],
                 [_back_to_readings()],
             ]
         ),

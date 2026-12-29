@@ -137,7 +137,7 @@ async def test_retry_screen_is_single_use_scoped_and_explicit(
             assert screen.await_args is not None
             markup: InlineKeyboardMarkup = screen.await_args.kwargs["reply_markup"]
             button = markup.inline_keyboard[0][0]
-            assert button.text == f"Открыть за {PRICE} сеанса"
+            assert PRICE > 1 and button.text == "Открыть за 1 сеанс"
             data = button.callback_data
             assert data and len(data.encode()) <= 64 and str(failed.retry_after_refund) not in data
             return data
