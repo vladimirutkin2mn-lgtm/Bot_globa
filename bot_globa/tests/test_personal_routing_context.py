@@ -101,3 +101,48 @@ async def test_sign_request_offers_public_forecast_before_birth_intake(question:
     buttons = screen.await_args.kwargs["reply_markup"].inline_keyboard
     assert buttons[0][0].callback_data == "daily:all"
     assert all(not str(b.callback_data).endswith(":tarot") for row in buttons for b in row)
+
+
+@pytest.mark.parametrize(
+    ("question", "persona", "topic"),
+    [
+        ("Кинь карты на нас с мужем, получится ли помириться", "tarot_reader", "love"),
+        ("Разложите мне карты на любимого парня", "tarot_reader", "love"),
+        ("Он работает в банке. Что он ко мне чувствует?", "love_oracle", "love"),
+        ("Хочу личный гороскоп на месяц без асцендента", "astrologer", "month_forecast"),
+        ("Хочу личный гороскоп на неделю без карты рождения", "astrologer", "week_forecast"),
+        ("Не гадай на картах, дай гороскоп на месяц", "astrologer", "month_forecast"),
+        ("Не хочу гадать на Таро, нужен личный гороскоп на месяц", "astrologer", "month_forecast"),
+        ("Хочу личный гороскоп на следующие 7 дней", "astrologer", "ask_scope"),
+        ("Что звёзды обещают Весам завтра?", "astrologer", "ask_scope"),
+    ],
+)
+def test_practice_and_scope_are_specific_to_the_request(
+    question: str, persona: str, topic: str
+) -> None:
+    choice = choose_route(question)
+    assert (choice.flow.persona_code, choice.topic) == (persona, topic)
+    assert choice.clarify == (topic == "ask_scope")
+
+
+@pytest.mark.parametrize("person", ["отцом", "учителем", "тренером"])
+def test_contact_by_itself_is_not_a_romantic_signal(person: str) -> None:
+    choice = choose_route(f"У нас сложные отношения с {person}. Он мне не пишет")
+    assert choice.clarify
+
+
+def test_affection_cannot_be_inferred_from_workplace_feedback_or_family() -> None:
+    assert choose_route("У меня новый руководитель. Ему нравится мой отчёт?").topic == "work"
+    assert choose_route("Я работаю с папой. Что он ко мне чувствует?").clarify
+    assert choose_route("Почему я боюсь маму?").topic == "self_reflection"
+    assert (
+        choose_route("Я поссорилась с мамой. Почему я боюсь ей возражать?").topic
+        == "self_reflection"
+    )
+
+
+@pytest.mark.parametrize(
+    "refusal", ["без расклада таро", "расклад таро не нужен", "не хочу расклад на картах"]
+)
+def test_a_refused_spread_is_one_expression(refusal: str) -> None:
+    assert other_practices(f"{refusal}, покажи гороскоп") == ()

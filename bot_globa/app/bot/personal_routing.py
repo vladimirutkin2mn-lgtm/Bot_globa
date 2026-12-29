@@ -54,6 +54,10 @@ _BEHAVIOUR = _words(
     r"загораюсь|по одному сценарию|одно и то же|не получается"
 )
 _RELATIONSHIP = _words(r"отношени\w*")
+_NON_ROMANTIC = _words(
+    r"мам\w*|пап\w*|отец|отц\w*|родител\w*|сын\w*|доч\w*|брат\w*|сестр\w*|"
+    r"учител\w*|преподавател\w*|тренер\w*|врач\w*"
+)
 _CHANGED = _words(r"отношени\w*.{0,40}\bизмен(?:ил|ила|ились|илось|яется|яются)")
 _COUPLE = _words(
     r"любов\w*|влюб\w*|роман с|бывш\w*(?!\w| (?:началь|коллег|руковод|работод))|"
@@ -167,6 +171,14 @@ def choose_route(question: str) -> RouteChoice:
     if work and couple and "между нами" in value and _AFFECTION.search(value):
         return RouteChoice(LOVE_ORACLE_FLOW, _love_topic(value))
     if work and focus != value:
+        if (
+            _AFFECTION.search(focus)
+            and re.search(r"\b(?:ко мне|нравлюсь|любит ли (?:он |она )?меня)\b", focus)
+            and not _WORK.search(focus)
+        ):
+            if _NON_ROMANTIC.search(value):
+                return RouteChoice(TAROT_FLOW, "work", clarify=True)
+            return RouteChoice(LOVE_ORACLE_FLOW, _love_topic(focus))
         if (_DIRECTION.search(focus) and (couple or relationship)) or _END_RELATIONSHIP.search(
             focus
         ):
@@ -188,11 +200,20 @@ def choose_route(question: str) -> RouteChoice:
 
     if reflective and repeat:
         return RouteChoice(MYSTICAL_PSYCHOLOGIST_FLOW, "repeating_pattern")
+    if _NON_ROMANTIC.search(value) and not couple:
+        if reflective:
+            return RouteChoice(MYSTICAL_PSYCHOLOGIST_FLOW, _reflection_topic(value))
+        if relationship:
+            return RouteChoice(TAROT_FLOW, "general_forecast", clarify=True)
     if (
         couple
         or _DIRECTION.search(value)
         or _END_RELATIONSHIP.search(value)
-        or (_PERSON.search(value) and (_CONTACT.search(value) or _AFFECTION.search(value)))
+        or (
+            not _NON_ROMANTIC.search(value)
+            and _PERSON.search(value)
+            and (_CONTACT.search(value) or _AFFECTION.search(value))
+        )
     ):
         return RouteChoice(LOVE_ORACLE_FLOW, _love_topic(value))
     if reflective:

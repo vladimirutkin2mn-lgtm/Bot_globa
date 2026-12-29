@@ -34,7 +34,7 @@ _EXCLUDED = re.compile(
 )
 _SIGN = (
     r"(?:овен|овн\w*|телец|тельц\w*|близнец\w*|рак\w*|лев|льв\w*|дев(?:а|ы|ам|у|е|ой)?|"
-    r"весы|весов|скорпион\w*|стрелец|стрельц\w*|козерог\w*|водоле\w*|рыб\w*)"
+    r"весы|весов|весам|весами|весах|скорпион\w*|стрелец|стрельц\w*|козерог\w*|водоле\w*|рыб\w*)"
 )
 _ZODIAC = re.compile(rf"\b{_SIGN}\b")
 _STAR_FORECAST = re.compile(r"\b(?:по зв[её]здам|что (?:говорят )?зв[её]зды|прогноз по знаку)\b")
@@ -52,15 +52,22 @@ _MENTION = re.compile(
 )
 _NATAL_REQUEST = re.compile(rf"\b{_NATAL}\b")
 _DAY = re.compile(r"\b(?:сегодня\w*|на (?:этот )?день|дневн\w+|ежедневн\w+)\b")
-_WEEK = re.compile(r"\b(?:недел[яиюе]|еженедельн\w+|недельн\w+|(?:семь|7) дней)\b")
+_WEEK = re.compile(r"\b(?:недел[яиюе]|еженедельн\w+|недельн\w+)\b")
 _MONTH = re.compile(r"\b(?:месяц[ае]?|ежемесячн\w+|месячн\w+)\b")
 _UNAVAILABLE = re.compile(
     r"\b(?:завтра|послезавтра|вчера|(?:следующ|прошл|будущ)\w* (?:недел|месяц)\w*|"
-    r"через (?:неделю|месяц)|"
+    r"через (?:неделю|месяц)|(?:7|семь) дней|"
     r"на (?:(?:этот|следующий|будущий) )?год|этой (?:осенью|зимой|весной)|этим летом)\b"
 )
 _ALTERNATIVES = {
-    "tarot": ("Таро", re.compile(r"\b(?:таро|расклад\w*|по картам|на картах)\b")),
+    "tarot": (
+        "Таро",
+        re.compile(
+            r"\b(?:таро|расклад\w*(?: (?:таро|на картах|по картам))?|"
+            r"по картам|на картах|"
+            r"(?:кинь|брось|раскинь|разложи|вытяни|покажи)(?:те)? (?:мне )?карт[ыу])\b"
+        ),
+    ),
     "love": ("Любовный оракул", re.compile(r"\bлюбовн\w+ оракул\w*\b")),
     "reflection": ("Внутренний разбор", re.compile(r"\bвнутренн\w* разбор\w*\b")),
 }
@@ -68,7 +75,7 @@ _ALTERNATIVES = {
 
 _REJECT_BEFORE = re.compile(
     r"\b(?:без|вместо|не(?: хочу| нужно| надо| нужен| нужна| по| через| надо мне)?)"
-    r"(?: (?:мне|никак\w*|гадать|гадан\w* на|расклад\w* на|карт\w*))? $"
+    r"(?: (?:мне|никак\w*|гада(?:й|йте|ть)(?: на)?|гадан\w* на|расклад\w* на|карт\w*))? $"
 )
 _REJECT_AFTER = re.compile(r"^ (?:мне )?не (?:нуж\w*|хочу|надо|интерес\w*)\b")
 
@@ -92,11 +99,11 @@ def _sign_forecast(value: str) -> bool:
 
 def astrology_scope(value: str, *, chosen: bool = False) -> str | None:
     """Return a supported current period or ask when the words do not identify one."""
-    if not chosen and _sign_forecast(value) and not _EXCLUDED.search(value):
+    # Remove only the refused method. Another method in the same sentence can be wanted.
+    value = _EXCLUDED.sub(" ", value)
+    if not chosen and _sign_forecast(value):
         return ASK_SCOPE
-    if not chosen and (
-        not _EXPLICIT.search(value) or _EXCLUDED.search(value) or _MENTION.search(value)
-    ):
+    if not chosen and (not _EXPLICIT.search(value) or _MENTION.search(value)):
         return None
     if _UNAVAILABLE.search(value) or (
         not chosen and (_GENERAL.search(value) or other_practices(value))
