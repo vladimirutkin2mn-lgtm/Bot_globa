@@ -8,7 +8,7 @@ from app.prompts.oracle import load_oracle_reading_prompts
 
 def test_active_personas_use_the_new_prompt_versions() -> None:
     expected = {
-        "tarot_reader": "tarot-reader-v5",
+        "tarot_reader": "tarot-reader-v6",
         "love_oracle": "love-oracle-v4",
         "mystical_psychologist": "mystical-psychologist-v3",
         "astrologer": "astrologer-v3",
@@ -22,7 +22,7 @@ def test_active_personas_use_the_new_prompt_versions() -> None:
 
 def test_every_active_persona_requires_russian_user_facing_prose() -> None:
     systems = (
-        load_oracle_reading_prompts("tarot-reader-v5").system,
+        load_oracle_reading_prompts("tarot-reader-v6").system,
         load_oracle_reading_prompts("love-oracle-v4").system,
         load_oracle_reading_prompts("mystical-psychologist-v3").system,
         load_horoscope_prompts("astrologer-v3").system,

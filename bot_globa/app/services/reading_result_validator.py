@@ -74,6 +74,14 @@ class ReadingResultValidator:
             self._output_safety.validate(result)
         except ReadingOutputSafetyError as exc:
             raise InvalidReadingResultError("unsafe_output", exc.issues) from exc
+        # Validation above proves a one-to-one match including ID and orientation.
+        # Model array order is not the draw order. Restore it before storing a new
+        # reading or rendering a replay, without rewriting older paid records.
+        if len(expected_symbols) > 1:
+            by_position = {item.position: item for item in result.symbols}
+            result = result.model_copy(
+                update={"symbols": [by_position[item.position] for item in expected_symbols]}
+            )
         return ReadingResultValidation(result=result, schema_version=self.schema_version)
 
     @staticmethod

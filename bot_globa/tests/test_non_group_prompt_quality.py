@@ -26,6 +26,7 @@ def test_legacy_and_new_individual_prompt_versions_are_both_loadable() -> None:
     for version in (
         "tarot-reader-v4",
         "tarot-reader-v5",
+        "tarot-reader-v6",
         "love-oracle-v2",
         "love-oracle-v3",
         "love-oracle-v4",
@@ -44,7 +45,7 @@ def test_persona_defaults_use_new_prompt_versions() -> None:
     love = persona_definition("love_oracle")
     psych = persona_definition("mystical_psychologist")
     astro = persona_definition("astrologer")
-    assert tarot is not None and tarot.prompt_version == "tarot-reader-v5"
+    assert tarot is not None and tarot.prompt_version == "tarot-reader-v6"
     assert love is not None and love.prompt_version == "love-oracle-v4"
     assert psych is not None and psych.prompt_version == "mystical-psychologist-v3"
     assert astro is not None and astro.prompt_version == "astrologer-v3"

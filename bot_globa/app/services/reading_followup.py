@@ -34,12 +34,14 @@ from app.domain.reading_followup import (
     allowed_reading_refs,
     validate_reading_followup_semantics,
 )
+from app.domain.reading_result import ReadingResult
 from app.prompts.reading_followup import (
     KNOWN_READING_FOLLOWUP_PROMPT_VERSIONS,
     LOVE_FOLLOWUP_GUIDANCE,
     ReadingFollowUpPromptNotFoundError,
     ReadingFollowUpPromptSet,
     load_reading_followup_prompts,
+    tarot_numbering_guidance,
 )
 from app.providers.analytics import AnalyticsClient, OracleProductEvent
 from app.providers.llm.base import (
@@ -120,6 +122,7 @@ class _Reservation:
     claim_id: UUID | None = None
     context_json: str = field(default="[]", repr=False)
     is_love: bool = False
+    symbol_set_code: str = "none"
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,6 +302,8 @@ class ReadingFollowUpService:
                 contact_boundary = has_contact_boundary(parsed.question, reservation.context_json)
                 contact_boundary |= has_contact_boundary(reading_json)
                 system += LOVE_FOLLOWUP_GUIDANCE
+            elif isinstance(result, ReadingResult) and result.symbols:
+                system += tarot_numbering_guidance(result, reservation.symbol_set_code)
             allowed = ",".join(sorted(allowed_reading_refs(result)))
             variables = {
                 "question": parsed.question,
@@ -338,16 +343,19 @@ class ReadingFollowUpService:
                             ReadingFollowUpStatus.FAILED_RELEASED, failure_code="claim_expired"
                         ),
                     )
+                # A safety failure calls for a fresh answer grounded in the reading.
+                # Keep the error codes but do not ask the repair to preserve unsafe text.
+                prior_output = completion.payload[:20_000]
+                if isinstance(error.__cause__, ReadingOutputSafetyError):
+                    prior_output = "{}"
                 completion = await self._llm.generate_structured(
                     LLMRequest(
                         system,
                         prompts.repair.format(
                             **variables,
                             validation_errors=",".join(self._safe_errors(error)),
-                            prior_output=completion.payload[:20_000],
-                            prior_output_json=json.dumps(
-                                completion.payload[:20_000], ensure_ascii=False
-                            ),
+                            prior_output=prior_output,
+                            prior_output_json=json.dumps(prior_output, ensure_ascii=False),
                         ),
                         request.schema,
                         request.message_ids,
@@ -492,6 +500,7 @@ class ReadingFollowUpService:
                 claim_id,
                 self._context.prompt_json(previous) if include_session_context else "[]",
                 is_love=is_love,
+                symbol_set_code=reading.symbol_set_code,
             )
 
     async def _load_result(
@@ -685,14 +694,15 @@ class ReadingFollowUpService:
     ) -> ReadingFollowUpAnswer:
         answer = ReadingFollowUpAnswer.model_validate_json(payload)
         validate_reading_followup_semantics(answer, result)
-        if is_love:
+        if is_love or (isinstance(result, ReadingResult) and result.symbols):
             fields = [
                 ("answer", answer.answer),
                 *(("limitations", item) for item in answer.limitations),
             ]
             try:
                 ReadingOutputSafetyValidator().validate_texts(fields)
-                ReadingOutputSafetyValidator.check_love_texts(fields, boundary=contact_boundary)
+                if is_love:
+                    ReadingOutputSafetyValidator.check_love_texts(fields, boundary=contact_boundary)
             except ReadingOutputSafetyError as error:
                 raise ReadingFollowUpSemanticError(list(error.issues)) from error
         return answer

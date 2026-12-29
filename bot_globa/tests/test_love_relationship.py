@@ -226,11 +226,13 @@ async def test_unsafe_followup_after_block_releases_its_turn(payment_db: Session
     user, rid = await paid_love(payment_db)
     bad = json.loads(answer_payload())
     bad["answer"] = "Напиши ему с нового номера."
-    llm = SequenceLLM(json.dumps(bad), json.dumps(bad))
+    rejected = json.dumps(bad, ensure_ascii=False)
+    llm = SequenceLLM(rejected, rejected)
     followups = love_session(payment_db, llm)
     outcome = await followups.ask(rid, user, "Он меня заблокировал. Как отпустить эту историю?")
     assert outcome.status is ReadingFollowUpStatus.FAILED_RELEASED
     assert llm.calls == 2 and llm.requests[-1].repair
+    assert bad["answer"] not in llm.requests[-1].user_prompt
     after = await followups.inspect(rid, user)
     assert after.view is None and after.remaining_questions == 3
 
