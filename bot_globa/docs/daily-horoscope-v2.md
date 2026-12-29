@@ -60,7 +60,9 @@ A missing or failed AI editor uses a local library with 320 short lines grouped 
 the calculated topic. The date and sign set the first choice. The fallback now
 uses the same 60 prior calendar dates already loaded for the editor. Each sign
 prefers a line absent from its own history, including lines from AI-edited days.
-When its pool is exhausted it uses the least recently shown eligible line. No two
+Ties prefer the line shown least recently across all signs, so the full digest
+also changes. When its pool is exhausted a sign uses the least recently shown
+eligible line from its own history. No two
 signs share a line in one digest. A topic or similar thought can still recur.
 
 For both the AI editor and the local fallback, the headline is checked against

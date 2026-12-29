@@ -80,9 +80,24 @@ def test_rolling_history_prevents_repeats_on_sixty_day_regression_window() -> No
         snapshot = build_editorial_daily_horoscope(day, tuple(history))
         assert len({item.text for item in snapshot.signs}) == len(ZodiacSign)
         assert len(render_daily_horoscope(snapshot)) <= TELEGRAM_CAPTION_LIMIT
+        recent = {line.text for issue in history[-7:] for line in issue.signs}
+        assert recent.isdisjoint(item.text for item in snapshot.signs)
         history.append(snapshot)
 
     for metric in evaluate_longitudinal_daily(tuple(history)):
         assert metric.sample_days == 60
         assert metric.exact_duplicate_ratio == 0
         assert metric.passes
+
+
+def test_fallback_avoids_moving_the_same_advice_to_another_sign() -> None:
+    today = date(2026, 12, 27)
+    expected = build_editorial_daily_horoscope(today)
+    # Simulate all of today's first choices having appeared at different signs.
+    shifted = tuple(
+        replace(line, text=expected.signs[i - 1].text) for i, line in enumerate(expected.signs)
+    )
+    previous = replace(expected, forecast_date=today - timedelta(days=1), signs=shifted)
+    actual = build_editorial_daily_horoscope(today, (previous,))
+    assert {line.text for line in previous.signs}.isdisjoint(line.text for line in actual.signs)
+    assert actual.sky_digest == expected.sky_digest

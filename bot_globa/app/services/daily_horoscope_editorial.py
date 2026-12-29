@@ -31,10 +31,19 @@ def build_editorial_daily_horoscope(
 
     base = build_daily_horoscope(forecast_date)
     last_seen: dict[ZodiacSign, dict[str, date]] = {sign: {} for sign in ZodiacSign}
+    last_shared: dict[str, date] = {}
     for prior in sorted(history, key=lambda item: item.forecast_date):
         if 0 < (forecast_date - prior.forecast_date).days <= DAILY_HISTORY_DAYS:
             for line in prior.signs:
-                last_seen[line.sign][_normalized(line.text)] = prior.forecast_date
+                key = _normalized(line.text)
+                last_seen[line.sign][key] = prior.forecast_date
+                last_shared[key] = prior.forecast_date
+
+    def priority(sign: ZodiacSign, text: str) -> tuple[date, date]:
+        # Protect the selected sign first. Break ties across the whole digest
+        # to avoid moving yesterday's message from one sign to the next.
+        key = _normalized(text)
+        return last_seen[sign].get(key, date.min), last_shared.get(key, date.min)
 
     used: set[str] = set()
     signs: list[DailySignForecast] = []
@@ -49,7 +58,7 @@ def build_editorial_daily_horoscope(
         # available line for this sign, never a different topic or a prefixed copy.
         choice = min(
             (story for story in rotated if story not in used),
-            key=lambda story: last_seen[item.sign].get(_normalized(story), date.min),
+            key=lambda story: priority(item.sign, story),
         )
         used.add(choice)
         signs.append(DailySignForecast(item.sign, choice))
