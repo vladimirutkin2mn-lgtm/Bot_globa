@@ -8,6 +8,7 @@ personal natal transits belong to the astrologer flow instead.
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 from types import MappingProxyType
@@ -134,6 +135,53 @@ _NEUTRAL_THEME_VARIANTS = (
     "спокойный ритм даст больше, чем попытка ускорить события",
     "лучше оставить запас времени и действовать без суеты",
     "последовательность сегодня полезнее резких поворотов",
+)
+
+# The four original themes still determine the calculated digest and the AI input.
+# Extra choices are reserved for collisions with actually published headlines.
+_PUBLICATION_THEMES = (
+    (
+        *_ASPECT_THEME_VARIANTS[NatalAspectKind.CONJUNCTION],
+        "две похожие задачи можно объединить в одну",
+        "для важного дела стоит выделить час без отвлечений",
+        "несколько разговоров могут подсказать одну общую цель",
+        "полезно решить, чему сегодня вы готовы сказать да",
+    ),
+    (
+        *_ASPECT_THEME_VARIANTS[NatalAspectKind.SEXTILE],
+        "случайную идею стоит проверить на простом примере",
+        "пара слов знакомому может стать началом общего дела",
+        "если появится свободный час, попробуйте что-то новое",
+        "полезную подсказку можно найти в обычной беседе",
+    ),
+    (
+        *_ASPECT_THEME_VARIANTS[NatalAspectKind.SQUARE],
+        "если дело застопорилось, стоит попробовать другой подход",
+        "в споре полезно уточнить, о чём именно вы не согласны",
+        "трудный разговор можно начать с одного вопроса",
+        "там, где хочется надавить, стоит взять паузу",
+    ),
+    (
+        *_ASPECT_THEME_VARIANTS[NatalAspectKind.TRINE],
+        "удачный приём из прошлого можно применить к новой задаче",
+        "если дело идёт легко, самое время завершить начатое",
+        "знакомый навык может пригодиться в неожиданном месте",
+        "стоит заметить, в чём вы с кем-то хорошо дополняете друг друга",
+    ),
+    (
+        *_ASPECT_THEME_VARIANTS[NatalAspectKind.OPPOSITION],
+        "разные мнения могут опираться на один общий интерес",
+        "прежде чем согласиться, сверьтесь со своими планами",
+        "стоит спросить, каким видит решение другая сторона",
+        "если два дела спорят за ваше время, пересмотрите сроки",
+    ),
+    (
+        *_NEUTRAL_THEME_VARIANTS,
+        "короткая пауза между делами поможет переключиться",
+        "в планах стоит оставить место для небольших перемен",
+        "мелкие дела удобно собрать в один короткий список",
+        "сегодня можно обойтись без жёсткого расписания",
+    ),
 )
 
 _SUPPORTIVE_FORECAST = MappingProxyType(
@@ -373,6 +421,30 @@ def build_daily_horoscope(forecast_date: date) -> DailyHoroscopeSnapshot:
         theme=theme,
         signs=signs,
     )
+
+
+def publication_theme(
+    base: DailyHoroscopeSnapshot,
+    candidate: str,
+    history: tuple[DailyHoroscopeSnapshot, ...],
+) -> str:
+    """Rotate only a repeated headline, within the calculated aspect's own group."""
+
+    def key(text: str) -> str:
+        return " ".join(re.findall(r"[^\W_]+", text.casefold().replace("ё", "е")))
+
+    seen: dict[str, date] = {}
+    for prior in history:
+        if 0 < (base.forecast_date - prior.forecast_date).days <= 7:
+            title = key(prior.theme)
+            seen[title] = max(seen.get(title, date.min), prior.forecast_date)
+    if key(candidate) not in seen:
+        return candidate
+
+    # Use the unedited calculated theme, never model text, to identify the group.
+    # Prefer the base theme on ties. Eight options cover seven previous dates.
+    options = next(group for group in _PUBLICATION_THEMES if base.theme in group)
+    return min((base.theme, *options), key=lambda item: seen.get(key(item), date.min))
 
 
 def _theme_for_date(

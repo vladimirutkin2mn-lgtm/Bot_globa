@@ -54,6 +54,29 @@ The row stores:
 
 When the product methodology version changes, an older snapshot for the same date is regenerated and atomically replaced. Concurrent workers use a PostgreSQL upsert, so they converge on the same deterministic content for the current version. Ordinary worker restarts do not change a current-version digest.
 
+## Fallback rotation
+
+A missing or failed AI editor uses a local library with 320 short lines grouped by
+the calculated topic. The date and sign set the first choice. The fallback now
+uses the same 60 prior calendar dates already loaded for the editor. Each sign
+prefers a line absent from its own history, including lines from AI-edited days.
+Ties prefer the line shown least recently across all signs, so the full digest
+also changes. When its pool is exhausted a sign uses the least recently shown
+eligible line from its own history. No two
+signs share a line in one digest. A topic or similar thought can still recur.
+
+For both the AI editor and the local fallback, the headline is checked against
+the seven previous calendar dates. On a match only the headline rotates within
+the same calculated aspect group. This keeps all validated sign lines and makes
+no second model request. Without published history the original title remains.
+
+The offline builder is v8. Persisted rows keep the existing AI and fallback
+methodology labels so a release or rollback will not replace a published forecast.
+A date-scoped PostgreSQL lock and a second lookup protect the shared generation.
+To measure how often the fallback was used, count distinct published dates with
+the fallback label divided by published dates with either label over the same
+interval. This does not measure message views or retries.
+
 ## Personal daily forecast
 
 The personal CTA uses the existing fact-bound Astrologer pipeline with the versioned scope:

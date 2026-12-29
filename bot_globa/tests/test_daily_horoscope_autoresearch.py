@@ -20,7 +20,7 @@ def test_v7_action_language_is_recognized_by_benchmark() -> None:
     assert metrics.actionable_ratio == 1.0
 
 
-def test_autoresearch_candidate_starts_from_production_v7_copy() -> None:
+def test_autoresearch_candidate_starts_from_production_v8_copy() -> None:
     forecast_date = date(2026, 9, 1)
     candidate = build_candidate_daily_horoscope(forecast_date)
     production = build_editorial_daily_horoscope(forecast_date)
@@ -30,7 +30,7 @@ def test_autoresearch_candidate_starts_from_production_v7_copy() -> None:
     assert candidate.sky_digest == production.sky_digest
 
 
-def test_autoresearch_v7_baseline_passes_sample_product_gates() -> None:
+def test_autoresearch_v8_baseline_passes_sample_product_gates() -> None:
     evaluation = evaluate_builder(build_editorial_daily_horoscope, days=14)
 
     assert evaluation.gates_passed
@@ -93,6 +93,14 @@ def test_semantic_review_catches_paraphrased_repetition_without_exact_duplicates
     assert not evaluation.hard_gates["fourteen_day_per_sign_semantic_repeat_rate"]
     assert evaluation.metrics.max_semantic_near_repeat_rate_per_sign == 1.0
     assert evaluation.semantic_repeats
-    assert evaluation.semantic_repeats[0].sign == ZodiacSign.ARIES.value
-    assert evaluation.semantic_repeats[0].first_text != evaluation.semantic_repeats[0].second_text
+    # Other signs can tie the synthetic pair at 1.0. Alphabetical tie-breaking
+    # must not decide whether the injected repetition was correctly detected.
+    assert any(
+        finding.sign == ZodiacSign.ARIES.value
+        and finding.similarity == 1.0
+        and finding.first_text != finding.second_text
+        and "расходы и бюджет" in finding.first_text
+        and "расходы и бюджет" in finding.second_text
+        for finding in evaluation.semantic_repeats
+    )
     assert evaluation.numa_score == 0.0

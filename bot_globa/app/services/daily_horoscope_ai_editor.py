@@ -24,6 +24,7 @@ from app.services.daily_sky import (
     DailyHoroscopeSnapshot,
     DailySignForecast,
     build_daily_horoscope,
+    publication_theme,
 )
 
 DAILY_AI_METHOD_VERSION = "solar-sign-daily-ai-v1"
@@ -163,7 +164,7 @@ class DailyHoroscopeAIEditor:
         return DailyHoroscopeSnapshot(
             forecast_date=base.forecast_date,
             sky_digest=base.sky_digest,
-            theme=clean_theme,
+            theme=publication_theme(base, clean_theme, history),
             signs=tuple(forecasts),
             sky_version=base.sky_version,
             methodology_version=DAILY_AI_METHOD_VERSION,
