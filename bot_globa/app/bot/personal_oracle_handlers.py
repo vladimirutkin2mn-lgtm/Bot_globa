@@ -193,6 +193,9 @@ async def capture_question_before_consent(
         return
     data = await state.get_data()
     raw_mode = data.get(DIRECT_MODE_KEY) or data.get(consent.DESTINATION)
+    if raw_mode == "psy" and question.casefold().rstrip(".!? ") == "нет":
+        await answer_love_hint(message, state, CANCEL_HINT)
+        return
     if raw_mode in ("love", "psy", "auto", None):
         hint = love_input_hint(question, message)
         if (

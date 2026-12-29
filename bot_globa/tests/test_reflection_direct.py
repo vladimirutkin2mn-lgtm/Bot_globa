@@ -12,7 +12,7 @@ from aiogram import Bot
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import CallbackQuery, Chat, Message, User
+from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message, User
 
 from app.bot.consent import PERSONAL_ACCEPT
 from app.bot.home_question import HOME_QUESTION
@@ -105,7 +105,14 @@ async def _exercise() -> None:
         with patch("app.bot.rate_limit.FixedWindowRateLimiter.allow", return_value=True):
             for entry in ("menu:psy", "/psy", "/start psy", "psy:new"):
                 await enter(entry)
-                await send("oracle:route:love", click=True)
+                for stale in (
+                    "oracle:route:love",
+                    "psy:example",
+                    "psy:context:skip",
+                    "psy:topic:old",
+                ):
+                    await send(stale, click=True)
+                    assert await state.get_state() == IntakeStates.waiting_for_conversation.state
                 await expect_preview(question, "repeating_pattern")
 
             # A foreign message or button must not even replace a private draft.
@@ -134,6 +141,15 @@ async def _exercise() -> None:
             await expect_preview(question, "repeating_pattern")
 
             onboarding.analysis_allowed.return_value = False
+            await send("menu:psy", click=True)
+            buttons = getattr(session.methods[-1], "reply_markup", None)
+            assert isinstance(buttons, InlineKeyboardMarkup)
+            back = buttons.inline_keyboard[-1][0].callback_data
+            assert back == "menu:home"
+            await send(back, click=True)
+            assert (await state.get_data())[HOME_QUESTION] is True
+            await send("onboarding:consent:psy", click=True)
+            onboarding.accept_consent.assert_not_awaited()
             await send("/start psy")
             assert await state.get_state() == OnboardingStates.waiting_for_consent.state
             await send("onboarding:consent:love", click=True)
@@ -163,6 +179,15 @@ async def _exercise() -> None:
             for refusal in (
                 "Я отказываюсь от внутреннего разбора.",
                 "Не согласна на обработку данных",
+                "Нет",
+                "Не даю согласие на обработку данных",
+                "Не согласен",
+                "Не даю согласие",
+                "Не хочу продолжать",
+                "Отмени",
+                "Остановись",
+                "Отказываюсь",
+                "Без внутреннего разбора",
                 "Нет, спасибо.",
                 "Внутренний разбор не нужен",
                 "Мне не нужен внутренний разбор",
