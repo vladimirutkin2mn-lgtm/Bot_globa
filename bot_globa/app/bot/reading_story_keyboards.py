@@ -218,17 +218,3 @@ def story_continuation_cancel_keyboard(story_id: UUID) -> InlineKeyboardMarkup:
             ]
         ]
     )
-
-
-def story_astrology_profile_keyboard(story_id: UUID) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="🪐 Открыть астролога", callback_data="menu:astro")],
-            [
-                InlineKeyboardButton(
-                    text="← Назад к истории",
-                    callback_data=f"stories:open:{story_id}:0",
-                )
-            ],
-        ]
-    )

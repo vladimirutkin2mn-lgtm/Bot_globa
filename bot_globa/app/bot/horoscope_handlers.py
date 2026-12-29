@@ -143,6 +143,7 @@ class HoroscopeHandlers:
     ) -> None:
         if message.from_user is None:
             return
+        await state.clear()
         await self._start(
             message,
             message.from_user.id,
@@ -168,6 +169,7 @@ class HoroscopeHandlers:
     ) -> None:
         await callback.answer()
         if isinstance(callback.message, Message):
+            await state.clear()
             await self._start(
                 callback.message,
                 callback.from_user.id,
@@ -708,7 +710,7 @@ class HoroscopeHandlers:
                 OracleProductEvent.PERSONA_SELECTED,
                 {"persona_code": HOROSCOPE_FLOW.persona_code, "topic_code": topic},
             )
-        await state.update_data(topic=topic)
+        await state.set_data({"topic": topic})
         await state.set_state(HoroscopeStates.waiting_for_question)
         await show_screen(
             callback.message,
@@ -1044,17 +1046,7 @@ class HoroscopeHandlers:
             await state.clear()
             await message.answer(NOT_ONBOARDED)
             return
-        consent = await birth_profile_service.consent_state(user.id)
-        if consent is None or consent.status is not BirthProfileConsentStatus.GRANTED:
-            await self._ask_consent(message, state)
-            return
-        try:
-            view = await birth_profile_service.load(user.id)
-        except BirthProfileConsentRequiredError:
-            await self._ask_consent(message, state)
-            return
-        if view is None:
-            await self._ask_birth_date(message, state)
+        if not await self.ensure_birth_profile(message, state, birth_profile_service, user.id):
             return
         if await horoscope_intent.resume_horoscope_intent(message, state):
             return
@@ -1066,6 +1058,27 @@ class HoroscopeHandlers:
             reply_markup=flow.topics_keyboard(),
             state=state,
         )
+
+    async def ensure_birth_profile(
+        self,
+        message: Message,
+        state: FSMContext,
+        birth_profile_service: BirthProfileService,
+        user_id: UUID,
+    ) -> bool:
+        consent = await birth_profile_service.consent_state(user_id)
+        if consent is None or consent.status is not BirthProfileConsentStatus.GRANTED:
+            await self._ask_consent(message, state)
+            return False
+        try:
+            view = await birth_profile_service.load(user_id)
+        except BirthProfileConsentRequiredError:
+            await self._ask_consent(message, state)
+            return False
+        if view is None:
+            await self._ask_birth_date(message, state)
+            return False
+        return True
 
     async def _ask_consent(self, message: Message, state: FSMContext) -> None:
         await state.set_state(HoroscopeStates.waiting_for_consent)
@@ -1185,7 +1198,7 @@ class HoroscopeHandlers:
         labels = [
             (
                 item.reading_id,
-                f"{_history_label(item.topic)} · {item.created_at:%d.%m.%Y}",
+                flow.history_label(item.topic, item.created_at),
             )
             for item in history_page.items
         ]
@@ -1446,11 +1459,6 @@ def _renderable(outcome: HoroscopePreviewOutcome) -> bool:
         and outcome.generation.result is not None
         and outcome.generation.facts is not None
     )
-
-
-def _history_label(topic: str) -> str:
-    scope = topic.split(":", 1)[0]
-    return flow.HOROSCOPE_TOPIC_LABELS.get(scope, HOROSCOPE_FLOW.texts.history_fallback)
 
 
 def _profile_summary(place: str, birth_date: date, birth_time: time | None) -> str:

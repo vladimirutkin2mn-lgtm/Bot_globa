@@ -1,11 +1,13 @@
 """Application use case for calculated, fact-bound Horoscope previews."""
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Protocol
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from app.db.reading_models import Reading
+from app.domain.daily_horoscope import DEFAULT_DAILY_HOROSCOPE_TIMEZONE
 from app.domain.horoscope import HoroscopeScope
 from app.domain.horoscope_topic import HoroscopeTopic
 from app.domain.oracle_safety import (
@@ -16,6 +18,7 @@ from app.domain.oracle_safety import (
 )
 from app.domain.persona import PersonaDefinition, PersonaEngine, persona_definition
 from app.domain.reading import ReadingDraftRequest
+from app.services.daily_horoscope import DailyHoroscopePreferenceService
 from app.services.horoscope_generation import (
     HoroscopeGenerationResult,
     HoroscopeGenerationService,
@@ -93,8 +96,11 @@ class HoroscopeReadingUseCase:
         generation: HoroscopePreviewGeneration,
         entitlements: HoroscopePreviewEntitlement | None = None,
         safety_classifier: OracleInputSafetyClassifier | None = None,
+        *,
+        preferences: DailyHoroscopePreferenceService | None = None,
     ) -> None:
         self._readings = readings
+        self._preferences = preferences
         self._generation = generation
         self._entitlements = entitlements
         self._safety = safety_classifier or OracleInputSafetyClassifier()
@@ -107,8 +113,10 @@ class HoroscopeReadingUseCase:
         generation: HoroscopeGenerationService,
         entitlements: HoroscopePreviewEntitlement | None = None,
         safety_classifier: OracleInputSafetyClassifier | None = None,
+        *,
+        preferences: DailyHoroscopePreferenceService | None = None,
     ) -> "HoroscopeReadingUseCase":
-        return cls(readings, generation, entitlements, safety_classifier)
+        return cls(readings, generation, entitlements, safety_classifier, preferences=preferences)
 
     def classify_input(
         self,
@@ -128,10 +136,19 @@ class HoroscopeReadingUseCase:
         safety = self.classify_input(request.question, request.context)
         if not safety.may_reach_persona_prompt:
             raise UnsafeHoroscopeInputError(safety.action, safety.categories)
-        persisted_topic = HoroscopeTopic.for_request(
-            request.topic,
-            request.reference_date,
-        )
+        reference = request.reference_date
+        if reference is None and request.topic in (
+            HoroscopeScope.DAY_FORECAST,
+            HoroscopeScope.WEEK_FORECAST,
+            HoroscopeScope.MONTH_FORECAST,
+        ):
+            # The daily menu uses this zone even when scheduled messages are off.
+            # Birthplace timezone only belongs to the natal calculation.
+            zone = DEFAULT_DAILY_HOROSCOPE_TIMEZONE
+            if self._preferences is not None:
+                zone = (await self._preferences.current(user_id)).timezone
+            reference = datetime.now(ZoneInfo(zone)).date()
+        persisted_topic = HoroscopeTopic.for_request(request.topic, reference)
         reading = await self._readings.create_draft(
             user_id,
             ReadingDraftRequest(
