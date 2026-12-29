@@ -24,7 +24,13 @@ from app.bot.personal_oracle_handlers import (
 from app.bot.reading_followup_handlers import followup_safety_intake
 from app.bot.reading_story_link_handlers import ReadingStoryLinkStates
 from app.bot.safety_intake import SafetyIntake
-from app.bot.states import HoroscopeStates, MemoryStates, OnboardingStates, ReadingStoryStates
+from app.bot.states import (
+    HoroscopeStates,
+    MemoryStates,
+    OnboardingStates,
+    ReadingStoryStates,
+    ReadingUpdateStates,
+)
 from app.domain.oracle_safety import OracleInputSafetyClassifier
 from app.services.oracle_crisis_handoff import OracleCrisisHandoffService
 
@@ -41,6 +47,8 @@ _PRIVATE_TEXT_STATES = frozenset(
         HoroscopeStates.waiting_for_birth_time.state,
         MemoryStates.waiting_for_correction.state,
         ReadingStoryStates.waiting_for_title.state,
+        ReadingUpdateStates.choosing.state,
+        ReadingUpdateStates.waiting_for_change.state,
         ReadingStoryLinkStates.waiting_for_title.state,
     }
 )

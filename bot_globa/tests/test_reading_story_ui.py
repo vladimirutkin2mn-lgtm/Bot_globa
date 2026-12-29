@@ -8,10 +8,10 @@ from aiogram.types import InlineKeyboardMarkup
 from app.bot.reading_story_handlers import _parse_story_page, _reading_button
 from app.bot.reading_story_keyboards import (
     StoryReadingButton,
-    stories_hub_keyboard,
     story_add_readings_keyboard,
     story_delete_confirmation_keyboard,
     story_detail_keyboard,
+    story_folders_keyboard,
 )
 from app.domain.reading_history import ReadingHistoryChoice
 from app.domain.reading_story import ReadingStoryView
@@ -36,8 +36,8 @@ def test_story_callbacks_keep_private_titles_out_and_fit_telegram_limit() -> Non
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
     )
-    hub = stories_hub_keyboard((story,))
-    callbacks = _callbacks(hub)
+    folders = story_folders_keyboard((story,), page=0, has_next=True)
+    callbacks = _callbacks(folders)
 
     assert f"stories:open:{story_id}:0" in callbacks
     assert all(secret not in callback for callback in callbacks)
@@ -93,5 +93,8 @@ def test_story_page_parser_rejects_malformed_payloads_and_clamps_negative_page()
     story_id = uuid4()
     assert _parse_story_page(f"stories:open:{story_id}:3", "stories:open:") == (story_id, 3)
     assert _parse_story_page(f"stories:open:{story_id}:-4", "stories:open:") == (story_id, 0)
+    assert (
+        _parse_story_page(f"stories:add:{story_id.hex}:9999999999999999999", "stories:add:") is None
+    )
     assert _parse_story_page("stories:open:not-a-uuid:1", "stories:open:") is None
     assert _parse_story_page(f"wrong:{story_id}:1", "stories:open:") is None

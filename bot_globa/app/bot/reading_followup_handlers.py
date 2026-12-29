@@ -10,6 +10,7 @@ from base64 import urlsafe_b64decode, urlsafe_b64encode
 from binascii import Error as Base64Error
 from datetime import datetime
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from aiogram import F, Router
 from aiogram.enums import ChatType
@@ -18,14 +19,25 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.bot.keyboards import main_menu_keyboard
-from app.bot.love_intake import BOUNDARY_HINT, answer_love_hint, love_input_hint
+from app.bot.love_intake import (
+    BOUNDARY_HINT,
+    CANCEL_HINT,
+    PRIVACY_HINT,
+    answer_love_hint,
+    love_input_hint,
+)
 from app.bot.persona_flow import FOLLOWUP_NAMESPACE, MENU_BUTTON, NOT_ONBOARDED
 from app.bot.reading_renderer import chunk_sections
-from app.bot.reading_story_context import STORY_CONTINUATION_ID_KEY, continuation_story_id
+from app.bot.reading_story_context import (
+    STORY_CONTINUATION_ID_KEY,
+    continuation_story_id,
+    story_question_callback,
+)
+from app.bot.reading_update import back_to_readings, prepare_choice, session_ended, update_source
 from app.bot.safety_intake import SafetyIntake, state_name
 from app.bot.scene_media import Scene
 from app.bot.screen import send_artifact, show_screen, show_thinking
-from app.bot.states import ReadingFollowUpStates
+from app.bot.states import ReadingFollowUpStates, ReadingUpdateStates
 from app.bot.typography import quote
 from app.config import Settings
 from app.services.onboarding import OnboardingService
@@ -35,6 +47,7 @@ from app.services.reading_followup import (
     ReadingFollowUpStatus,
     ReadingFollowUpView,
 )
+from app.services.reading_service import ReadingService
 
 logger = logging.getLogger(__name__)
 
@@ -57,22 +70,20 @@ DELIVERY_FAILED = (
 )
 
 PROMPT = (
-    "Что хотите уточнить? Напишите одним сообщением.\n\n"
-    "Осталось вопросов — {remaining}. Сеанс длится 24 часа с открытия полного разбора. "
-    "Доплачивать не нужно."
+    "Что изменилось или что хотите уточнить? Напишите одним сообщением.\n\n"
+    "Осталось вопросов — {remaining}. {terms}"
 )
 LOVE_PROMPT = (
     "Что произошло после разбора или что хочется уточнить? Напишите одним сообщением.\n\n"
     "Например, «В этот раз он сам предложил встречу. Что это меняет?» "
     "Перескажите событие своими словами, без имён и контактов.\n\n"
-    "Осталось вопросов — {remaining}. Сеанс длится 24 часа с открытия полного разбора. "
-    "Доплачивать не нужно."
+    "Осталось вопросов — {remaining}. {terms}"
 )
 NOT_ELIGIBLE = "Сеанс с уточнениями доступен только для оплаченного полного разбора."
-SESSION_EXHAUSTED = "Сеанс завершён: 3 уточняющих вопроса уже использованы."
+SESSION_EXHAUSTED = "Вы использовали все 3 уточнения. Полный разбор можно перечитать без списания."
 SESSION_EXPIRED = (
     "24 часа для уточняющих вопросов уже прошли. Сам полный разбор остаётся доступен "
-    "в «Моих историях». Для новой ситуации можно начать новый разбор."
+    "в «Моих разборах» без повторного списания."
 )
 PROCESSING = "Вопрос уже обрабатывается. Откройте разбор немного позже."
 WORKING = "Собираю ответ по разбору…"
@@ -129,6 +140,7 @@ class ReadingFollowUpHandlers:
         state: FSMContext,
         onboarding: OnboardingService,
         reading_followups: ReadingFollowUpService,
+        reading_service: ReadingService | None = None,
     ) -> None:
         await callback.answer()
         if (
@@ -144,30 +156,19 @@ class ReadingFollowUpHandlers:
             return
         reading_id = _reading_id(callback.data)
         if reading_id is None:
+            await state.clear()
             await callback.message.answer(UNAVAILABLE, reply_markup=main_menu_keyboard())
             return
         current = await reading_followups.inspect(reading_id, user.id)
         if current.status is ReadingFollowUpStatus.NOT_ELIGIBLE:
+            await state.clear()
             await callback.message.answer(NOT_ELIGIBLE, reply_markup=main_menu_keyboard())
             return
         # Never leave a different reading waiting for input behind the new screen.
         await state.clear()
-        if current.status is ReadingFollowUpStatus.EXPIRED:
-            await show_screen(
-                callback.message,
-                Scene.FOLLOW_UP_ALREADY_USED,
-                SESSION_EXPIRED,
-                reply_markup=main_menu_keyboard(),
-                state=state,
-            )
-            return
-        if current.status is ReadingFollowUpStatus.COMPLETED and current.remaining_questions <= 0:
-            await show_screen(
-                callback.message,
-                Scene.FOLLOW_UP_ALREADY_USED,
-                SESSION_EXHAUSTED,
-                reply_markup=_with_replay(current, main_menu_keyboard()),
-                state=state,
+        if session_ended(current):
+            await offer_new_reading(
+                callback.message, state, reading_id, current, user.id, reading_service
             )
             return
         if current.status is ReadingFollowUpStatus.PROCESSING:
@@ -277,10 +278,14 @@ class ReadingFollowUpHandlers:
         active_state = await state.get_state()
         if active_state is not None:
             data = await state.get_data()
-            if (
-                active_state != ReadingFollowUpStates.waiting_for_question.state
-                or _stored_reading_id(data.get("reading_id")) != reading_id
-            ):
+            same_prompt = (
+                active_state == ReadingFollowUpStates.waiting_for_question.state
+                and _stored_reading_id(data.get("reading_id")) == reading_id
+            ) or (
+                active_state == ReadingUpdateStates.choosing.state
+                and update_source(data) == reading_id
+            )
+            if not same_prompt:
                 await message.answer("Сначала завершите текущий шаг или отмените его.")
                 return
             await state.clear()
@@ -334,7 +339,7 @@ class ReadingFollowUpHandlers:
                 # Old prompts have no marker. Telegram metadata is lost once we pass
                 # plain text to ask(), so check the owned reading while it is available.
                 is_love = (await reading_followups.inspect(reading_id, user.id)).is_love
-            if is_love is True:
+            if is_love is True or hint in (CANCEL_HINT, PRIVACY_HINT):
                 await answer_love_hint(message, state, hint)
                 return
         await state.clear()
@@ -450,6 +455,40 @@ class ReadingFollowUpHandlers:
         )
 
 
+async def offer_new_reading(
+    message: Message,
+    state: FSMContext,
+    reading_id: UUID,
+    current: ReadingFollowUpResultView,
+    user_id: UUID,
+    reading_service: ReadingService | None,
+    *,
+    story_id: UUID | None = None,
+) -> None:
+    reason = (
+        SESSION_EXPIRED if current.status is ReadingFollowUpStatus.EXPIRED else SESSION_EXHAUSTED
+    )
+    can_include = reading_service is not None and await reading_service.can_continue_from(
+        reading_id, user_id
+    )
+    text = (
+        f"{reason}\n\nДля полной версии нового разбора нужен 1 сеанс. "
+        "Он спишется только после подтверждения.\n\n"
+    )
+    if can_include:
+        text += "Учесть ваш прошлый вопрос? Предыдущий ответ и уточнения не перенесу."
+    else:
+        text += "Текст прошлого вопроса недоступен. Можно начать заново."
+    keyboard = await prepare_choice(state, reading_id, story_id, can_include=can_include)
+    await show_screen(
+        message,
+        Scene.FOLLOW_UP_ALREADY_USED,
+        text,
+        reply_markup=_with_replay(current, keyboard, story_id),
+        state=state,
+    )
+
+
 async def show_followup_question(
     message: Message,
     state: FSMContext,
@@ -468,8 +507,12 @@ async def show_followup_question(
         data[STORY_CONTINUATION_ID_KEY] = str(story_id)
     keyboard = _cancel_keyboard(story_id)
     data["love_followup"] = current.is_love
+    terms = "Сеанс длится 24 часа с открытия полного разбора. Доплачивать не нужно."
+    if current.session_expires_at is not None:
+        until = current.session_expires_at.astimezone(ZoneInfo("Europe/Moscow"))
+        terms = f"Без доплаты до {until:%d.%m %H:%M} МСК."
     text = (LOVE_PROMPT if current.is_love else PROMPT).format(
-        remaining=current.remaining_questions
+        remaining=current.remaining_questions, terms=terms
     )
     if story_context:
         text = f"{story_context}\n\n{text}"
@@ -634,7 +677,7 @@ def _followup_result_keyboard(
     rows: list[list[InlineKeyboardButton]] = []
     if remaining > 0:
         callback = (
-            f"stories:continue:{story_id}"
+            story_question_callback(story_id, reading_id)
             if story_id is not None
             else f"{FOLLOWUP_NAMESPACE}:ask:{reading_id}"
         )
@@ -686,13 +729,14 @@ def _return_keyboard(story_id: UUID | None) -> InlineKeyboardMarkup:
 
 def _retry_keyboard(reading_id: UUID, story_id: UUID | None = None) -> InlineKeyboardMarkup:
     callback = (
-        f"stories:continue:{story_id}"
+        story_question_callback(story_id, reading_id)
         if story_id is not None
         else f"{FOLLOWUP_NAMESPACE}:ask:{reading_id}"
     )
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text=RETRY_BUTTON, callback_data=callback)],
+            *back_to_readings(story_id).inline_keyboard,
             [InlineKeyboardButton(text=MENU_BUTTON, callback_data="report:menu")],
         ]
     )

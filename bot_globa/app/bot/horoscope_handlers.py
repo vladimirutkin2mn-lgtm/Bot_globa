@@ -776,6 +776,8 @@ class HoroscopeHandlers:
         reading_full_price_label: str,
         privacy_retention_days: int,
         oracle_memory: OracleMemoryService | None = None,
+        *,
+        continuation_reading_id: UUID | None = None,
     ) -> None:
         if message.from_user is None:
             return
@@ -807,6 +809,7 @@ class HoroscopeHandlers:
             horoscope_use_case,
             horoscope_renderer,
             context=None,
+            continuation_reading_id=continuation_reading_id,
             price_label=reading_full_price_label,
             oracle_memory=oracle_memory,
         )
@@ -1323,6 +1326,7 @@ class HoroscopeHandlers:
         context: str | None,
         price_label: str,
         oracle_memory: OracleMemoryService | None,
+        continuation_reading_id: UUID | None = None,
     ) -> None:
         user = await onboarding.current_user(telegram_user_id)
         data = await state.get_data()
@@ -1342,6 +1346,7 @@ class HoroscopeHandlers:
                     topic=HoroscopeScope(topic),
                     question=question,
                     context=context,
+                    continuation_reading_id=continuation_reading_id,
                 ),
             )
         except (LookupError, ValueError, PermissionError):

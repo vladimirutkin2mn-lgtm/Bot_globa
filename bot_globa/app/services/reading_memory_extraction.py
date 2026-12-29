@@ -27,7 +27,7 @@ from app.domain.oracle_memory import (
 )
 from app.domain.reading import ReadingStatus
 from app.providers.llm.base import LLMClient, LLMRequest
-from app.repositories.readings import reading_source_expired
+from app.repositories.readings import CONTINUATION_CONTEXT_VERSION, reading_source_expired
 from app.services.horoscope_storage import (
     InvalidStoredHoroscopeError,
     horoscope_memory_source,
@@ -251,7 +251,9 @@ class ReadingMemoryExtractionService:
 
             reading, persona, private = row
             if (
-                private.question_ciphertext is None
+                # Even the generated result could repeat the one-off question.
+                private.context_format_version == CONTINUATION_CONTEXT_VERSION
+                or private.question_ciphertext is None
                 or private.result_ciphertext is None
                 or private.content_deleted_at is not None
                 or reading_source_expired(private)

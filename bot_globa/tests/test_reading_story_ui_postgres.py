@@ -139,7 +139,10 @@ async def test_unlink_owned_reading_cannot_remove_another_users_story_link(
         payment_db,
         AESGCMSensitiveContentCipher("reading-story-ui-owner-key"),
     )
+    assert not await stories.has_stories(owner_id)
     story = await stories.create(owner_id, "Работа")
+    assert await stories.has_stories(owner_id)
+    assert not await stories.has_stories(stranger_id)
     await stories.link_reading(owner_id, story.id, reading_id)
 
     assert await stories.unlink_owned_reading(stranger_id, reading_id) is None
@@ -147,3 +150,70 @@ async def test_unlink_owned_reading_cannot_remove_another_users_story_link(
 
     assert await stories.unlink_owned_reading(owner_id, reading_id) == story.id
     assert (await stories.get(owner_id, story.id)).reading_ids == ()
+
+
+async def test_old_picker_and_unlink_never_switch_to_a_different_story(
+    payment_db: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aiogram.types import CallbackQuery, InlineKeyboardMarkup
+
+    from app.bot import reading_story_handlers as handlers
+    from tests.test_reading_followup_delivery import _USER, ChatSession, _message
+    from tests.test_reading_story_postgres import _persona, _reading, _user
+
+    owner = await _user(payment_db, _USER.id)
+    persona = await _persona(payment_db, "tarot_reader")
+    reading = await _reading(payment_db, user_id=owner.id, persona_id=persona.id, ready=True)
+    history = ReadingHistoryService(payment_db)
+    stories = ReadingStoryService(payment_db, AESGCMSensitiveContentCipher("story-test-pair"))
+    a, b = await stories.create(owner.id, "А"), await stories.create(owner.id, "Б")
+    chat = ChatSession(monkeypatch)
+    chat.onboarding.current_user.return_value = owner
+    monkeypatch.setattr(handlers, "show_screen", chat.screen)
+
+    async def click(data: str) -> None:
+        await handlers.router.propagate_event(
+            "callback_query",
+            CallbackQuery(
+                id="cb", chat_instance="chat", from_user=_USER, message=_message(), data=data
+            ),
+            state=chat.state,
+            onboarding=chat.onboarding,
+            reading_stories=stories,
+            reading_history=history,
+            reading_followups=chat.service,
+        )
+
+    def action(prefix: str) -> str:
+        keyboard: InlineKeyboardMarkup = chat.screen.await_args_list[-1].kwargs["reply_markup"]
+        return next(
+            b.callback_data
+            for row in keyboard.inline_keyboard
+            for b in row
+            if b.callback_data and b.callback_data.startswith(prefix)
+        )
+
+    await click(f"stories:add:{a.id}:0")
+    pick_a = action("stories:pick:")
+    await click(pick_a)
+    unlink_a = action("stories:unlink:")
+    assert (await stories.get(owner.id, a.id)).reading_ids == (reading.id,)
+
+    await click(f"stories:add:{b.id}:0")
+    pick_b = action("stories:pick:")
+    for stale in (pick_a, f"stories:pick:{reading.id}"):
+        await click(stale)
+        assert (await stories.get(owner.id, a.id)).reading_ids == (reading.id,)
+        assert (await stories.get(owner.id, b.id)).reading_ids == ()
+    await click(pick_b)
+    unlink_b = action("stories:unlink:")
+    assert (await stories.get(owner.id, a.id)).reading_ids == ()
+    for stale in (unlink_a, f"stories:unlink:{reading.id}"):
+        await click(stale)
+        assert (await stories.get(owner.id, b.id)).reading_ids == (reading.id,)
+        back = chat.text.await_args_list[-1].kwargs["reply_markup"]
+        assert back.inline_keyboard[0][0].callback_data == "menu:readings"
+
+    await click(unlink_b)
+    assert (await stories.get(owner.id, b.id)).reading_ids == ()
+    assert await history.owns_ready(owner.id, reading.id)

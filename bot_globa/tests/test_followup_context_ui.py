@@ -12,6 +12,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup
 
 from app.bot import reading_followup_handlers as handlers
 from app.bot import reading_story_continuation_handlers as stories
+from app.bot.reading_story_context import story_question_callback
 from app.bot.states import ReadingFollowUpStates
 from app.prompts.reading_followup import load_reading_followup_prompts
 from app.services.reading_followup import ReadingFollowUpResultView, ReadingFollowUpStatus
@@ -64,7 +65,11 @@ async def test_consent_is_per_question_and_scoped_to_this_reading(
         store, history = AsyncMock(), AsyncMock()
         store.get.return_value = story
         history.ready_metadata.return_value = [
-            replace(_reading(created_at=_ANSWER.completed_at), reading_id=_ANSWER.reading_id)
+            replace(
+                _reading(created_at=_ANSWER.completed_at),
+                reading_id=_ANSWER.reading_id,
+                status="full_ready",
+            )
         ]
         await stories.continue_story(
             CallbackQuery(
@@ -72,15 +77,13 @@ async def test_consent_is_per_question_and_scoped_to_this_reading(
                 from_user=_USER,
                 chat_instance="private",
                 message=_message(),
-                data=f"stories:continue:{story.id}",
+                data=story_question_callback(story.id, _ANSWER.reading_id),
             ),
             chat.state,
             chat.onboarding,
             store,
             history,
             chat.service,
-            AsyncMock(),
-            privacy_retention_days=30,
         )
     else:
         await chat.click(_START)

@@ -7,20 +7,24 @@ from aiogram.types import InlineKeyboardMarkup
 
 from app.bot.horoscope_flow import HOROSCOPE_FLOW, cancel_keyboard, consent_keyboard
 from app.bot.persona_flows import LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW, TAROT_FLOW
-from app.bot.reading_story_context import STORY_CONTINUATION_ID_KEY
+from app.bot.reading_story_context import (
+    STORY_CONTINUATION_ID_KEY,
+    parse_story_question,
+    story_question_callback,
+)
 from app.bot.reading_story_continuation_handlers import (
     _CONTINUATION_FLOWS,
-    _NEW_SESSION_PROMPT,
     _continuation_context,
     _has_included_followup,
-    _latest_anchor,
     _parse_uuid,
+    _selected_anchor,
 )
 from app.bot.reading_story_keyboards import (
     StoryReadingButton,
     story_continuation_cancel_keyboard,
     story_detail_keyboard,
 )
+from app.bot.reading_update import NEW_SESSION_PROMPT, STORY_NOTE
 from app.domain.reading_history import ReadingHistoryChoice
 from app.services.reading_followup import ReadingFollowUpStatus
 
@@ -70,17 +74,23 @@ def test_current_personas_continue_through_their_existing_question_states() -> N
         ),
         HOROSCOPE_FLOW.persona_code: HOROSCOPE_FLOW.states.waiting_for_question,
     }
-    assert {code: flow.question_state for code, flow in _CONTINUATION_FLOWS.items()} == expected
+    assert {
+        code: flow.states.waiting_for_question for code, flow in _CONTINUATION_FLOWS.items()
+    } == expected
 
 
-def test_continuation_anchor_is_newest_by_date_not_story_insertion_order() -> None:
+def test_continuation_requires_an_unambiguous_selection_regardless_of_order() -> None:
     now = datetime(2026, 9, 14, 8, 0, tzinfo=UTC)
     older = _reading(created_at=now - timedelta(days=7))
     newest = _reading(created_at=now)
 
-    assert _latest_anchor((newest, older)) == newest
-    assert _latest_anchor((older, newest)) == newest
-    assert _latest_anchor(()) is None
+    assert _selected_anchor((newest, older), None) is None
+    assert _selected_anchor((older, newest), None) is None
+    assert _selected_anchor((newest, older), older.reading_id) == older
+    assert _selected_anchor((newest,), older.reading_id) is None
+    assert _selected_anchor((older,), None) is None
+    assert _selected_anchor((older,), older.reading_id) == older
+    assert _selected_anchor((), None) is None
 
 
 def test_selected_story_context_names_story_and_anchor_without_old_answer_text() -> None:
@@ -95,13 +105,12 @@ def test_selected_story_context_names_story_and_anchor_without_old_answer_text()
 
 
 def test_new_story_session_copy_explains_the_next_user_action_without_internal_details() -> None:
-    assert "{context}" in _NEW_SESSION_PROMPT
-    assert "новый отдельный разбор" in _NEW_SESSION_PROMPT
-    assert "расходуется отдельно" in _NEW_SESSION_PROMPT
-    assert "добавить к этой истории" in _NEW_SESSION_PROMPT
-    assert "Старые тексты из истории" not in _NEW_SESSION_PROMPT
-    assert "память используется" not in _NEW_SESSION_PROMPT.casefold()
-    assert "prompt" not in _NEW_SESSION_PROMPT.casefold()
+    assert "новый отдельный разбор" in NEW_SESSION_PROMPT
+    assert "нужен 1 сеанс" in NEW_SESSION_PROMPT
+    assert "добавить к этой истории" in STORY_NOTE
+    assert "Старые тексты из истории" not in NEW_SESSION_PROMPT
+    assert "память используется" not in NEW_SESSION_PROMPT.casefold()
+    assert "prompt" not in NEW_SESSION_PROMPT.casefold()
 
 
 def test_story_continuation_callbacks_fit_telegram_limit() -> None:
@@ -114,13 +123,16 @@ def test_story_continuation_callbacks_fit_telegram_limit() -> None:
                 reading_id,
                 "🔮 Выбор · 11.09.2026",
                 f"tarot:history:open:{reading_id}",
+                full=True,
             ),
         ),
         page=0,
         has_next=False,
     )
     callbacks = _callbacks(detail)
-    assert f"stories:continue:{story_id}" in callbacks
+    action = story_question_callback(story_id, reading_id)
+    assert action in callbacks
+    assert parse_story_question(action) == (story_id, reading_id)
 
     for keyboard in (
         detail,

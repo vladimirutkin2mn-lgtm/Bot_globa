@@ -7,6 +7,7 @@ from aiogram import BaseMiddleware
 from aiogram.dispatcher.event.bases import UNHANDLED
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
+from app.bot.consent import DESTINATION
 from app.bot.home_question import HOME_QUESTION
 from app.bot.horoscope_question import ROUTED_QUESTION
 from app.bot.personal_oracle_handlers import (
@@ -19,6 +20,7 @@ from app.bot.personal_oracle_handlers import (
 from app.bot.reading_followup_handlers import CONTEXT_PREFIX, REPLAY_PREFIX
 from app.bot.reading_share_handlers import SHARE_INTAKE_KEY
 from app.bot.reading_story_context import continuation_story_id
+from app.bot.reading_update import UPDATE_PREFIX, UPDATE_SOURCE
 from app.bot.states import (
     HoroscopeStates,
     IntakeStates,
@@ -26,6 +28,7 @@ from app.bot.states import (
     MysticalPsychologistStates,
     OnboardingStates,
     ReadingFollowUpStates,
+    ReadingUpdateStates,
     TarotStates,
 )
 
@@ -88,7 +91,7 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
             # question after expiry or after a personal prompt replaced that screen.
             state = data.get("state")
             current = await state.get_data() if state is not None else {}
-            destination = current.get("persona_consent_destination")
+            destination = current.get(DESTINATION)
             if (
                 state is None
                 or await state.get_state() != OnboardingStates.waiting_for_consent.state
@@ -132,7 +135,21 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
                     await data["state"].set_state(raw_state)
                     await data["state"].set_data(draft)
                 return result
-            if command and raw_state in _STORY_ACTIONS:
+            if raw_state in (
+                ReadingUpdateStates.choosing.state,
+                ReadingUpdateStates.waiting_for_change.state,
+            ):
+                # A stale choice cannot replace a newer one. The handler checks its exact nonce.
+                leaving = not action.startswith((UPDATE_PREFIX, REPLAY_PREFIX))
+            elif raw_state == OnboardingStates.waiting_for_consent.state and UPDATE_SOURCE in draft:
+                # Resume the chosen reading only through this practice's consent screens.
+                destination = draft.get(DESTINATION)
+                leaving = not destination or action not in {
+                    f"onboarding:consent:{destination}",
+                    f"privacy:details:{destination}",
+                    f"privacy:back:{destination}",
+                }
+            elif command and raw_state in _STORY_ACTIONS:
                 # /start and other commands must never be saved as a question or a birthplace.
                 leaving = True
             elif action in (CONSENT_DETAILS, CONSENT_BACK):
@@ -157,9 +174,13 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
                 leaving = not action.startswith((CONTEXT_PREFIX, REPLAY_PREFIX))
             elif raw_state in _STORY_ACTIONS and not action.startswith(_STORY_ACTIONS[raw_state]):
                 context = await data["state"].get_data()
-                leaving = continuation_story_id(context) is not None or (
-                    ROUTED_QUESTION in context
-                    and not action.startswith(PERSONAL_QUESTION_RESUME_PREFIXES)
+                leaving = (
+                    UPDATE_SOURCE in context
+                    or continuation_story_id(context) is not None
+                    or (
+                        ROUTED_QUESTION in context
+                        and not action.startswith(PERSONAL_QUESTION_RESUME_PREFIXES)
+                    )
                 )
             else:
                 leaving = False

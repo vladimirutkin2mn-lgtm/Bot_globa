@@ -17,7 +17,8 @@ from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message, Us
 
 from app.bot import reading_followup_handlers as handlers
 from app.bot.reading_renderer import TELEGRAM_LIMIT
-from app.bot.states import ReadingFollowUpStates
+from app.bot.reading_story_context import story_question_callback
+from app.bot.states import ReadingFollowUpStates, ReadingUpdateStates
 from app.services.reading_followup import (
     ReadingFollowUpResultView,
     ReadingFollowUpStatus,
@@ -91,7 +92,7 @@ async def test_reopen_saved_answer_from_full_reading_without_asking_again(
     if remaining:
         assert await chat.state.get_state() == ReadingFollowUpStates.waiting_for_question.state
     else:
-        assert await chat.state.get_state() is None
+        assert await chat.state.get_state() == ReadingUpdateStates.choosing.state
     data = _replay_button(chat.screen.await_args_list[-1].kwargs["reply_markup"])
     chat.service.inspect.reset_mock()
     await chat.click(data)
@@ -205,8 +206,10 @@ async def test_exhausted_session_leaves_no_question_pending_for_another_reading(
         ReadingFollowUpStatus.COMPLETED, _ANSWER
     )
     await chat.click(_START)
-    assert await chat.state.get_state() is None
-    assert "reading_id" not in await chat.state.get_data()
+    assert await chat.state.get_state() == ReadingUpdateStates.choosing.state
+    pending = await chat.state.get_data()
+    assert "reading_id" not in pending and pending["update_source"] == str(_ANSWER.reading_id)
+    assert str(other) not in str(pending)
     await chat.click(_replay_button(chat.screen.await_args_list[-1].kwargs["reply_markup"]))
     chat.artifact.assert_awaited_once()
     chat.service.ask.assert_not_awaited()
@@ -233,7 +236,10 @@ async def test_partial_failure_keeps_story_navigation_on_replay(
     assert chat.artifact.await_args_list[0].args[2] == chat.artifact.await_args_list[1].args[2]
     rows = chat.text.await_args_list[-1].kwargs["reply_markup"].inline_keyboard
     callbacks = {button.callback_data for row in rows for button in row}
-    assert {f"stories:continue:{story_id}", f"stories:open:{story_id}:0"} <= callbacks
+    assert {
+        story_question_callback(story_id, view.reading_id),
+        f"stories:open:{story_id}:0",
+    } <= callbacks
     chat.service.ask.assert_not_awaited()
 
 

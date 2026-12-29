@@ -15,12 +15,14 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from app.bot import horoscope_flow as flow
 from app.bot.reading_story_context import STORY_CONTINUATION_ID_KEY, continuation_story_id
 from app.bot.reading_story_keyboards import story_continuation_cancel_keyboard
+from app.bot.reading_update import prompt_for_change
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.bot.states import HoroscopeStates
 
 PENDING_HOROSCOPE_INTENT_KEY = "horoscope_pending_intent"
 _STORY_INTENT = "story"
+UPDATE_INTENT = "reading_update"
 DAY_FORECAST_INTENT = "day_forecast"
 
 PERSONAL_DAILY_PROMPT = (
@@ -117,6 +119,9 @@ async def resume_horoscope_intent(message: Message, state: FSMContext) -> bool:
     """Consume a pending intent and restore the exact horoscope question screen."""
 
     data = await state.get_data()
+    if data.get(PENDING_HOROSCOPE_INTENT_KEY) == UPDATE_INTENT:
+        await prompt_for_change(message, state)
+        return True
     if data.get(PENDING_HOROSCOPE_INTENT_KEY) == _STORY_INTENT:
         story_id = continuation_story_id(data)
         topic = data.get("topic")

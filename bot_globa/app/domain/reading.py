@@ -1,9 +1,10 @@
 """Core types and state transitions for oracle readings."""
 
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Self
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 PersonaCode = Annotated[
     str,
@@ -85,6 +86,13 @@ class ReadingDraftRequest(StrictReadingModel):
     schema_version: VersionCode
     symbol_set_code: VersionCode = "none"
     cost_units: int = Field(default=0, ge=0)
+    continuation_reading_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def validate_context(self) -> Self:
+        if self.continuation_reading_id is not None and self.context is not None:
+            raise ValueError("a draft must use only one source of context")
+        return self
 
 
 class ReadingSymbolInput(StrictReadingModel):

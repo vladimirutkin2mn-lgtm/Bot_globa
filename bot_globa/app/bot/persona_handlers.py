@@ -16,7 +16,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from app.bot import texts
-from app.bot.consent import ensure_consent, request_consent
+from app.bot.consent import DESTINATION, ensure_consent, request_consent
 from app.bot.home_question import show_home
 from app.bot.keyboards import products_keyboard
 from app.bot.love_intake import answer_love_hint, love_input_hint
@@ -42,6 +42,7 @@ from app.bot.reading_renderer import (
 )
 from app.bot.reading_story_context import continuation_story_id, target_story_keyboard
 from app.bot.reading_unlock_guard import mark_full_delivered
+from app.bot.reading_update import UPDATE_SOURCE, prompt_for_change
 from app.bot.scene_media import Scene, answer_scene
 from app.bot.screen import forget_screen, show_screen, show_thinking
 from app.bot.tarot_art import card_art
@@ -193,6 +194,10 @@ class PersonaReadingHandlers:
                 )
             )
         await onboarding.accept_consent(callback.from_user.id)
+        data = await state.get_data()
+        if UPDATE_SOURCE in data and data.get(DESTINATION) == self._flow.namespace:
+            await prompt_for_change(callback.message, state)
+            return
         await self._show_topics(callback.message, state)
 
     async def restart(
@@ -252,7 +257,7 @@ class PersonaReadingHandlers:
                     "topic_code": topic,
                 },
             )
-        await state.update_data(topic=topic)
+        await state.set_data({"topic": topic})
         await state.set_state(self._flow.states.waiting_for_question)
         await show_screen(
             callback.message,
@@ -293,6 +298,8 @@ class PersonaReadingHandlers:
         onboarding: OnboardingService,
         persona_readings: PersonaReadings,
         privacy_retention_days: int,
+        *,
+        continuation_reading_id: UUID | None = None,
     ) -> None:
         if message.from_user is None:
             return
@@ -326,6 +333,7 @@ class PersonaReadingHandlers:
             onboarding,
             persona_readings,
             context=None,
+            continuation_reading_id=continuation_reading_id,
         )
 
     async def receive_context(
@@ -638,6 +646,7 @@ class PersonaReadingHandlers:
         persona_readings: PersonaReadings,
         *,
         context: str | None,
+        continuation_reading_id: UUID | None = None,
     ) -> None:
         user = await onboarding.current_user(telegram_user_id)
         data = await state.get_data()
@@ -664,7 +673,12 @@ class PersonaReadingHandlers:
         try:
             reading_id = await bundle.use_case.create_draft(
                 user.id,
-                PersonaPreviewRequest(topic=topic, question=question, context=context),
+                PersonaPreviewRequest(
+                    topic=topic,
+                    question=question,
+                    context=context,
+                    continuation_reading_id=continuation_reading_id,
+                ),
             )
         except (LookupError, ValueError):
             await state.clear()

@@ -36,6 +36,7 @@ from app.bot.reading_story_continuation_handlers import router as reading_story_
 from app.bot.reading_story_handlers import router as reading_story_router
 from app.bot.reading_story_link_handlers import router as reading_story_link_router
 from app.bot.reading_unlock_guard import ReadingUnlockGuard
+from app.bot.reading_update_handlers import router as reading_update_router
 from app.bot.refund_handlers import router as refund_router
 from app.bot.subscription_handlers import router as subscription_router
 from app.bot.telegram_stars_handlers import router as telegram_stars_router
@@ -246,6 +247,7 @@ def create_dispatcher(
     dispatcher.include_router(reading_story_link_router)
     dispatcher.include_router(reading_story_router)
     dispatcher.include_router(reading_story_continuation_router)
+    dispatcher.include_router(reading_update_router)
     dispatcher.include_router(group_router)
     dispatcher.include_router(core_router)
     restrict_personal_routes(dispatcher, telegram_stars_router)
