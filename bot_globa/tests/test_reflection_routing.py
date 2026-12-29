@@ -112,7 +112,11 @@ def test_intro_does_not_assume_a_recurring_pattern() -> None:
     once = route_feedback(choose_route("Почему я так реагирую на критику коллег?"))
     repeated = route_feedback(choose_route("Почему я каждый раз отказываюсь в последний момент?"))
     assert "Внутренний разбор" in once and "повтор" not in once
-    assert "повтор" in repeated
+    assert "Внутренний разбор" in repeated and repeated != once
+    for text in ("Такое раньше не повторялось. Почему я злюсь?", "Впервые начинаю дело и отступаю"):
+        choice = choose_route(text)
+        assert (choice.flow.namespace, choice.topic) == ("psy", "self_reflection")
+        assert "повтор" not in route_feedback(choice)
 
 
 @pytest.mark.parametrize(
@@ -122,3 +126,16 @@ def test_refusing_a_practice_is_not_a_request(question: str) -> None:
     message = _message(question)
     assert not accepts_question(message, home=True)
     assert not accepts_question(message, home=False)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Я передумала менять работу. Как поговорить об этом с руководителем?",
+        "Не хочу Таро, хочу гороскоп на неделю",
+        "Почему я отказываюсь от сложных проектов?",
+        "Не согласна с мужем. Как это обсудить?",
+    ],
+)
+def test_mixed_or_substantive_questions_are_not_cancellations(question: str) -> None:
+    assert accepts_question(_message(question), home=False)

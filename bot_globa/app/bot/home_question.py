@@ -96,22 +96,37 @@ _DECLINE = re.compile(
     rf"(?:{_REFUSAL}(?: (?:никак\w* )?{_METHOD})?|"
     rf"{_METHOD} (?:(?:от вас|по утрам|по вечерам|каждый день) )*{_REFUSAL})[,.! ]*"
 )
-_CANCEL_PERSONAL = re.compile(
-    r"(?:(?:я )?(?:отказываюсь от (?:этого |внутреннего )?разбора|"
-    r"(?:не соглас(?:ен|на)|не даю согласи[ея]|отзываю согласие)"
-    r"(?: на обработку(?: (?:моих )?(?:персональных )?данных)?)?|"
-    r"отказываюсь|не хочу продолжать)|"
-    r"отмени(?:те)?|остановись|остановите|без внутреннего разбора|"
-    r"нет[, ]+спасибо|не хочу[, ]+спасибо|(?:я )?передумал[аи]?|хватит|назад|"
-    r"не (?:надо|хочу|нужно) (?:ничего )?разбирать|"
-    r"(?:мне |я )?не (?:хочу|нужен|надо) внутренний разбор|"
-    r"внутренний разбор (?:мне )?не (?:нужен|надо|хочу))"
+_CANCEL_OBJECT = (
+    r"(?:(?:эт\w* |внутренн\w* |личн\w* )?(?:разбор\w*|анализ\w*|сеанс\w*)|"
+    r"обработк[ауи](?: (?:моих )?(?:персональных )?данных)?)"
 )
+_CANCEL_ACTION = re.compile(
+    rf"(?:я )?(?:(?:не соглас(?:ен|на)|не даю согласи[ея]|отзываю согласие)"
+    rf"(?: на {_CANCEL_OBJECT})?|(?:отказываюсь|отказ)(?: от {_CANCEL_OBJECT})?|"
+    rf"не (?:принимаю (?:эти |ваши )?условия|соглас(?:ен|на) с (?:этими |вашими )?условиями)|"
+    rf"без (?:внутреннего )?разбора|(?:отмени(?:те|ть)?|отмена|остановись|остановите)"
+    rf"(?: {_CANCEL_OBJECT}| все| всё| это)?|передумал[аи]?|хватит|назад|"
+    rf"не (?:надо|хочу|нужно) (?:ничего )?(?:продолжать|разбирать|обсуждать|анализировать)"
+    rf"(?: (?:это|дальше|больше|этот вопрос|эту ситуацию|"
+    rf"(?:(?:мои|свои) )?(?:чувства|эмоции|реакцию)))?)"
+)
+_CANCEL_SEPARATOR = re.compile(r"\s*[,!.?]+\s*")
 
 
 def cancels_personal_input(value: str) -> bool:
-    """Only a standalone refusal cancels a draft. Leave mixed requests to routing."""
-    return _CANCEL_PERSONAL.fullmatch(value.rstrip(".!? ")) is not None
+    """Match a refusal, optionally with courtesy words or another cancel action.
+
+    An additional substantive clause still belongs to routing, e.g. «Не хочу
+    Таро, хочу гороскоп». Do not treat «Я передумала менять работу» as a command.
+    """
+    clauses = _CANCEL_SEPARATOR.split(value.strip(",.!? "))
+    actions = [part for part in clauses if part not in {"пожалуйста", "спасибо"}]
+    if actions == ["нет"]:
+        return len(clauses) > 1
+    return bool(actions) and all(
+        part == "нет" or _CANCEL_ACTION.fullmatch(part) or _DECLINE.fullmatch(part)
+        for part in actions
+    )
 
 
 _REQUEST = re.compile(
@@ -171,7 +186,6 @@ def _eligible_text(message: Message, *, boundary_reply: bool = False) -> str:
         or (_LOOKUP.search(value) and not _DAILY.search(value))
         or (_PRIVATE_DATA.search(value) and _DATA_ACTION.search(value))
         or (_PRODUCT.search(value) and _OPERATION.search(value))
-        or _DECLINE.fullmatch(value)
         or cancels_personal_input(value)
     ):
         return ""

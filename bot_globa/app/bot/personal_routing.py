@@ -37,7 +37,7 @@ _DECISION = _words(
     r"что лучше|что предпочесть|соглашаться ли|либо|или"
 )
 _REPEAT = _words(
-    r"повторя\w*|снова|опять|каждый раз|раз за разом|в (?:второй|третий|очередной) раз|"
+    r"(?<!не )повторя\w*|снова|опять|каждый раз|раз за разом|в (?:второй|третий|очередной) раз|"
     r"вечно|в каждо[йм] (?:паре|союзе)|в каждых отношениях|по сто раз|"
     r"как только|все время|одно и то же|одн\w* и ту же|по (?:одному )?сценарию|по кругу|паттерн\w*"
 )
@@ -142,7 +142,7 @@ def _love_topic(value: str) -> str:
 def _reflection_topic(value: str) -> str:
     if (
         _REPEAT.search(value)
-        or _RETREAT.search(value)
+        or (_RETREAT.search(value) and not re.search(r"\b(?:впервые|в первый раз)\b", value))
         or (_BEHAVIOUR.search(value) and "перестать" in value)
     ):
         return "repeating_pattern"

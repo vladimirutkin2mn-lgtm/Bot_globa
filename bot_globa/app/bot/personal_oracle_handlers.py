@@ -103,7 +103,7 @@ def route_feedback(choice: RouteChoice) -> str:
         return "💞 Любовный оракул · посмотрим, что видно по поступкам и о чём пока рано судить."
     if choice.flow is MYSTICAL_PSYCHOLOGIST_FLOW:
         if choice.topic == "repeating_pattern":
-            return "🌙 Внутренний разбор · посмотрим, что повторяется и в какой момент."
+            return "🌙 Внутренний разбор · посмотрим, с чего начинается эта реакция."
         if choice.topic == "decision":
             return "🌙 Внутренний разбор · посмотрим, что тянет вас в разные стороны."
         return "🌙 Внутренний разбор · посмотрим, что могло вызвать вашу реакцию."
