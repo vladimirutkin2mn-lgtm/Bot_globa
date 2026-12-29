@@ -13,6 +13,7 @@ from app.bot.core_handlers import router as core_router
 from app.bot.daily_conversion_handlers import router as daily_conversion_router
 from app.bot.daily_feedback_handlers import router as daily_feedback_router
 from app.bot.daily_snapshot_handlers import router as daily_snapshot_router
+from app.bot.followup_navigation import FollowUpNavigationMiddleware
 from app.bot.group_handlers import router as group_router
 from app.bot.group_runtime import install_group_runtime
 from app.bot.horoscope_handlers import create_horoscope_router
@@ -211,6 +212,9 @@ def create_dispatcher(
     dispatcher.callback_query.outer_middleware(rate_middleware)
     dispatcher.message.outer_middleware(safety_middleware)
     dispatcher.callback_query.outer_middleware(safety_middleware)
+    followup_navigation = FollowUpNavigationMiddleware()
+    dispatcher.message.outer_middleware(followup_navigation)
+    dispatcher.callback_query.outer_middleware(followup_navigation)
     dispatcher.update.outer_middleware(TelegramObservabilityMiddleware(reporter))
     dispatcher.update.outer_middleware(dependency_middleware)
 
@@ -331,7 +335,7 @@ def create_dispatcher(
         analytics,
         settings.llm_provider,
         settings.llm_model,
-        prompt_version="reading_followup_v2",
+        prompt_version="reading_followup_v3",
         max_repair_attempts=settings.llm_max_repair_attempts,
     )
     return dispatcher

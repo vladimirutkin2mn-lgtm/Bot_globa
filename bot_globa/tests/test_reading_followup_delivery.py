@@ -124,7 +124,13 @@ async def test_third_answer_replays_after_telegram_failure(monkeypatch: pytest.M
     await chat.click(data)
     assert chat.artifact.await_count == 2
     assert _ANSWER.answer in chat.artifact.await_args_list[-1].args[2]
-    chat.service.ask.assert_awaited_once_with(_ANSWER.reading_id, _OWNER, _ANSWER.question)
+    chat.service.ask.assert_awaited_once_with(
+        _ANSWER.reading_id,
+        _OWNER,
+        _ANSWER.question,
+        include_session_context=False,
+        expected_completed_at=None,
+    )
 
 
 async def test_old_foreign_and_expired_buttons_cannot_reveal_or_replace_an_answer(
