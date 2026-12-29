@@ -5,11 +5,14 @@ from uuid import uuid4
 
 import pytest
 
+from app.bot.home_question import accepts_question
+from app.bot.personal_routing import choose_route
 from app.domain.love_oracle import LoveFocus, has_contact_boundary, love_focus
 from app.domain.reading_generation import ReadingGenerationContext
 from app.prompts.oracle import load_oracle_reading_prompts
 from app.prompts.reading import LOVE_BRIEFS
 from app.services.reading_generation import ReadingGenerationService
+from tests.test_reading_followup_delivery import _message
 
 
 @pytest.mark.parametrize(
@@ -27,11 +30,49 @@ from app.services.reading_generation import ReadingGenerationService
         ("Тепло отвечает, но пишу только я. Что между нами?", LoveFocus.RECIPROCITY),
         ("Куда всё движется после этой ссоры?", LoveFocus.OUTLOOK),
         ("Он ответил. Что изменилось?", LoveFocus.CHANGE),
+        ("В этот раз он сам предложил встречу. Что это меняет?", LoveFocus.CHANGE),
+        ("Что между нами изменилось после свидания?", LoveFocus.CHANGE),
+        ("Хочу написать ему ответ, помоги подобрать слова.", LoveFocus.REPLY),
         ("Раньше писала я, а теперь он сам предложил созвониться.", LoveFocus.CHANGE),
     ],
 )
 def test_question_selects_one_focus(question: str, focus: LoveFocus) -> None:
     assert love_focus(question, None, "communication") is focus
+
+
+@pytest.mark.parametrize(
+    ("text", "practice", "topic"),
+    [
+        ("Она предложила встретиться. Как ответить?", "love", "communication"),
+        ("Он впервые сам предложил встретиться. Это знак интереса?", "love", "communication"),
+        (
+            "Он предложил в субботу сходить в кино. "
+            "Хочу написать ему ответ, помоги подобрать слова.",
+            "love",
+            "communication",
+        ),
+        ("Она сама предложила встретиться. Помоги придумать ответ.", "love", "communication"),
+        ("В этот раз он сам предложил встречу. Что это меняет?", "love", "communication"),
+        (
+            "Раньше только я предлагала встречу, а теперь он сам назвал день. Что изменилось?",
+            "love",
+            "communication",
+        ),
+        ("Начальник сам предложил встречу. Что это меняет?", "tarot", "work"),
+        ("Он предложил встретиться по работе. Что ответить?", "tarot", "work"),
+        ("Она сама предложила встретиться. Посмотри на Таро.", "tarot", "general_forecast"),
+    ],
+)
+def test_invitation_question_goes_straight_to_the_selected_practice(
+    text: str, practice: str, topic: str
+) -> None:
+    assert accepts_question(_message().model_copy(update={"text": text}), home=True)
+    route = choose_route(text)
+    assert (route.flow.namespace, route.topic, route.clarify) == (practice, topic, False)
+
+
+def test_reply_is_requested_in_the_field_visible_in_both_first_previews() -> None:
+    assert "opening" in LOVE_BRIEFS[LoveFocus.REPLY]
 
 
 @pytest.mark.parametrize(

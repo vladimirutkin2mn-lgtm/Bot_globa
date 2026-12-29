@@ -11,7 +11,7 @@ from app.bot.keyboards import main_menu_keyboard
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.domain.love_contact import contains_contact, requests_unwanted_contact
-from app.domain.love_oracle import describes_refusal
+from app.domain.love_oracle import asks_about_invitation, describes_refusal
 
 HOME_QUESTION = "accept_question_from_home"
 
@@ -173,7 +173,7 @@ def _has_context(value: str) -> bool:
     words = len(value.split())
     if words < 2:
         return False
-    if _REQUEST.search(value) or _SITUATION.search(value):
+    if _REQUEST.search(value) or _SITUATION.search(value) or asks_about_invitation(value):
         return True
     return words >= 4 and (
         " или " in value

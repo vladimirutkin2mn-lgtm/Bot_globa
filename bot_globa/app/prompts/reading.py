@@ -139,8 +139,8 @@ LOVE_BRIEFS = {
     ),
     LoveFocus.REPLY: (
         "If a reply is welcome and safe, put one short editable Russian sentence in "
-        "practical_step that expresses the user's intent without assumptions or pressure. "
-        "Explain which response or subsequent action would clarify matters."
+        "opening after the observation, so it is visible in either first preview. Avoid "
+        "assumptions or pressure. Use practical_step to say what to watch for next."
     ),
     LoveFocus.MESSAGE: (
         "Paraphrase what the message actually says. Distinguish a plausible reading from what "
