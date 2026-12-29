@@ -25,7 +25,10 @@ from app.repositories.users import SqlAlchemyUserRepository
 from app.services.checkout_service import CheckoutService
 from app.services.credits_service import CreditsService
 from app.services.daily_horoscope import DailyHoroscopePreferenceService
-from app.services.daily_horoscope_snapshot import DailyHoroscopeSnapshotService
+from app.services.daily_horoscope_snapshot import (
+    DailyHoroscopeSnapshotService,
+    DailyShareThemeReader,
+)
 from app.services.data_deletion import DataDeletionService
 from app.services.numa_delivery_analytics import NumaDeliveryAnalytics, SqlAlchemyNumaDeliveryStore
 from app.services.numa_product_analytics import NumaProductAnalytics
@@ -70,6 +73,7 @@ class OracleDependencyMiddleware(BaseMiddleware):
         llm: LLMClient | None = None,
     ) -> None:
         self._sessions = sessions
+        self._daily_share_themes = DailyShareThemeReader(sessions)
         self._analytics = analytics
         self._numa_product_analytics = NumaProductAnalytics(analytics)
         self._numa_delivery_analytics = NumaDeliveryAnalytics(
@@ -149,6 +153,7 @@ class OracleDependencyMiddleware(BaseMiddleware):
             data["data_deletion"] = DataDeletionService(session, self._analytics)
             data["daily_horoscopes"] = daily_horoscopes
             data["daily_snapshots"] = daily_snapshots
+            data["daily_share_themes"] = self._daily_share_themes
             data["privacy_retention_days"] = self._settings.raw_content_retention_days
             try:
                 result = await handler(event, data)

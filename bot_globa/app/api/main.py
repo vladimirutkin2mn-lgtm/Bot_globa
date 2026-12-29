@@ -34,6 +34,7 @@ from app.providers.analytics_postgres import create_analytics_client
 from app.providers.payments.composition import create_payment_components
 from app.services.admin_metrics import AdminMetricsService
 from app.services.checkout_service import CheckoutService
+from app.services.daily_horoscope_snapshot import DailyShareThemeReader
 from app.services.payment_completion_service import PaymentCompletionService
 from app.services.payment_service import PaymentService
 from app.services.sensitive_content import AESGCMSensitiveContentCipher, decode_configured_key
@@ -139,6 +140,7 @@ def create_app(
     application.state.analytics = analytics
     application.state.error_reporter = reporter
     application.state.admin_metrics_service = AdminMetricsService(sessions)
+    application.state.daily_share_themes = DailyShareThemeReader(sessions)
     application.state.product_catalog = catalog
     application.state.payment_provider = payments.legacy
     application.state.payment_service = (

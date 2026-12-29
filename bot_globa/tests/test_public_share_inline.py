@@ -24,11 +24,12 @@ def _public_text() -> str:
 def test_daily_inline_query_round_trips_forecast_date() -> None:
     inline_query = build_daily_share_inline_query(_public_text())
 
-    assert inline_query == "daily-v8:2026-09-15"
+    assert inline_query == "daily-v9:2026-09-15"
     assert parse_daily_share_inline_query(inline_query) == date(2026, 9, 15)
 
 
 def test_daily_inline_query_keeps_old_ready_buttons_working() -> None:
+    assert parse_daily_share_inline_query("daily-v8:2026-09-15") == date(2026, 9, 15)
     assert parse_daily_share_inline_query("daily-v7:2026-09-15") == date(2026, 9, 15)
     assert parse_daily_share_inline_query("daily-v6:2026-09-15") == date(2026, 9, 15)
     assert parse_daily_share_inline_query("daily-v5:2026-09-15") == date(2026, 9, 15)
@@ -36,6 +37,7 @@ def test_daily_inline_query_keeps_old_ready_buttons_working() -> None:
 
 
 def test_daily_inline_query_rejects_unknown_or_invalid_values() -> None:
+    assert parse_daily_share_inline_query("daily-v9:2026-09-15?theme=private") is None
     assert parse_daily_share_inline_query("other:2026-09-15") is None
     assert parse_daily_share_inline_query("daily-v8:not-a-date") is None
 
@@ -49,7 +51,7 @@ def test_daily_share_ready_keyboard_uses_chosen_chat_inline_picker() -> None:
     assert share_button.switch_inline_query_current_chat is None
     chooser = share_button.switch_inline_query_chosen_chat
     assert chooser is not None
-    assert chooser.query == "daily-v8:2026-09-15"
+    assert chooser.query == "daily-v9:2026-09-15"
     assert chooser.allow_user_chats is True
     assert chooser.allow_bot_chats is False
     assert chooser.allow_group_chats is True
@@ -65,7 +67,7 @@ def test_daily_share_fast_path_strips_private_content_and_prepares_picker_immedi
     assert "Овен" not in public_text
     chooser = keyboard.inline_keyboard[0][0].switch_inline_query_chosen_chat
     assert chooser is not None
-    assert chooser.query == "daily-v8:2026-09-15"
+    assert chooser.query == "daily-v9:2026-09-15"
 
 
 def test_daily_inline_result_sends_square_photo_with_separate_thumbnail_and_numa_deeplink() -> None:
