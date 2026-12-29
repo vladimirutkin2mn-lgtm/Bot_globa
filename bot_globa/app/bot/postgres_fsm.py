@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -26,7 +27,13 @@ from app.services.pending_question_retention import (
     private_state,
     without_draft,
 )
-from app.services.sensitive_content import ContentPurpose, SensitiveContentCipher
+from app.services.sensitive_content import (
+    ContentPurpose,
+    SensitiveContentCipher,
+    SensitiveContentError,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class InvalidFSMDataError(ValueError):
@@ -136,14 +143,27 @@ class PostgresFSMStorage(BaseStorage):
             return None
         return self._cipher.encrypt_json(ContentPurpose.TELEGRAM_FSM_DATA, copied)
 
-    def _expired(self, row: TelegramFSMState, data: Mapping[str, Any] | None = None) -> bool:
-        if not private_state(row) or row.data_ciphertext is None:
-            return False
-        if row.draft_expires_at is None and row.draft_checked_at == row.updated_at and data is None:
-            return False
-        if deadline(row, self._lifetime) > datetime.now(UTC):
-            return False
-        return draft_text(data if data is not None else self._decode_data(row)) is not None
+    def _due(self, row: TelegramFSMState) -> bool:
+        return (
+            private_state(row)
+            and row.data_ciphertext is not None
+            and (row.draft_expires_at is not None or row.draft_checked_at != row.updated_at)
+            and deadline(row, self._lifetime) <= datetime.now(UTC)
+        )
+
+    def _expired(self, row: TelegramFSMState, data: Mapping[str, Any]) -> bool:
+        return self._due(row) and draft_text(data) is not None
+
+    def _read_data(self, row: TelegramFSMState) -> dict[str, Any] | None:
+        # State is loaded before every update, including successful payments.
+        # Fail closed on a broken, overdue draft. Never use this fallback for writes.
+        try:
+            return self._decode_data(row)
+        except (SensitiveContentError, InvalidFSMDataError):
+            if not self._due(row) or (row.state is not None and row.state not in DRAFT_STATES):
+                raise
+            logger.warning("pending_question_unreadable")
+            return None
 
     async def set_state(self, key: StorageKey, state: StateType = None) -> None:
         normalized = state.state if isinstance(state, State) else state
@@ -154,10 +174,12 @@ class PostgresFSMStorage(BaseStorage):
                 if normalized is not None:
                     session.add(_new_row(key, state=normalized))
                 return
-            if self._expired(row):
-                row.data_ciphertext = self._encode_data(without_draft(self._decode_data(row)))
-                row.draft_expires_at = None
-                row.draft_checked_at = row.updated_at = datetime.now(UTC)
+            if normalized is not None and self._due(row):
+                values = self._decode_data(row)
+                if draft_text(values) is not None:
+                    row.data_ciphertext = self._encode_data(without_draft(values))
+                    row.draft_expires_at = None
+                    row.draft_checked_at = row.updated_at = datetime.now(UTC)
             row.state = normalized
             if row.state is None and row.data_ciphertext is None:
                 await session.delete(row)
@@ -165,8 +187,14 @@ class PostgresFSMStorage(BaseStorage):
     async def get_state(self, key: StorageKey) -> str | None:
         async with self._sessions() as session:
             row = await self._get_row(session, key)
-            if row is None or (row.state in DRAFT_STATES and self._expired(row)):
+            if row is None:
                 return None
+            if row.state in DRAFT_STATES and self._due(row):
+                if row.draft_expires_at is not None and row.draft_checked_at == row.updated_at:
+                    return None
+                values = self._read_data(row)
+                if values is None or draft_text(values) is not None:
+                    return None
             return row.state
 
     async def set_data(self, key: StorageKey, data: Mapping[str, Any]) -> None:
@@ -175,8 +203,12 @@ class PostgresFSMStorage(BaseStorage):
     async def get_data(self, key: StorageKey) -> dict[str, Any]:
         async with self._sessions() as session:
             row = await self._get_row(session, key)
-            values = self._decode_data(row)
-            if row is not None and self._expired(row, values):
+            if row is None:
+                return {}
+            values = self._read_data(row)
+            if values is None:
+                return {}
+            if self._expired(row, values):
                 return without_draft(values)
             return values
 

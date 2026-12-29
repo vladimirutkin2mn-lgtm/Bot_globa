@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
+from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
 from aiogram.types import CallbackQuery, Chat, Message, User
 from sqlalchemy import select, update
@@ -12,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.followup_navigation import FollowUpNavigationMiddleware
 from app.bot.horoscope_question import DRAFT_QUESTION_KEY, ROUTED_QUESTION
-from app.bot.postgres_fsm import PostgresFSMStorage
+from app.bot.postgres_fsm import InvalidFSMDataError, PostgresFSMStorage
 from app.bot.states import HoroscopeStates, OnboardingStates
 from app.config import Settings
 from app.db.fsm_models import TelegramFSMState
@@ -21,6 +22,7 @@ from app.services.retention import RetentionResult, cleanup_expired_source
 from app.services.sensitive_content import (
     AESGCMSensitiveContentCipher,
     ContentPurpose,
+    SensitiveContentError,
     decode_configured_key,
 )
 from app.workers.maintenance import run_once
@@ -158,6 +160,39 @@ async def test_locked_draft_does_not_block_cleanup_or_erase_new_text(payment_db:
     assert (await run_once(payment_db, DeploymentSettings())).retention == RetentionResult(0, 0)
     assert (await store.get_data(K))[DRAFT_QUESTION_KEY] == "Новый запрос"
     assert await store.get_data(other) == {}
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+@pytest.mark.parametrize("bad_shape", [True, False])
+async def test_unreadable_due_draft_cannot_block_dispatch_or_explicit_reset(
+    payment_db: Sessions, legacy: bool, bad_shape: bool
+) -> None:
+    store = await pending(payment_db)
+    state = FSMContext(storage=store, key=K)
+    broken = (
+        cipher().encrypt_json(ContentPurpose.TELEGRAM_FSM_DATA, []) if bad_shape else b"unreadable"
+    )
+    now = datetime.now(UTC)
+    async with payment_db.begin() as session:
+        await session.execute(
+            update(TelegramFSMState).values(
+                created_at=now - timedelta(days=32),
+                updated_at=now,
+                draft_checked_at=None if legacy else now,
+                draft_expires_at=None if legacy else now,
+                data_ciphertext=broken,
+            )
+        )
+    # Dispatcher loads raw state before Stars, whose optional resume reads data.
+    assert await state.get_state() is None
+    assert await state.get_data() == {}
+    with pytest.raises((SensitiveContentError, InvalidFSMDataError)):
+        await state.update_data(step=1)
+    assert (await fetch(payment_db)).data_ciphertext == broken
+    await state.clear()
+    async with payment_db() as session:
+        assert await session.scalar(select(TelegramFSMState)) is None
+    assert await (await pending(payment_db)).get_data(K) == DRAFT
 
 
 async def test_invalid_envelope_does_not_starve_the_next_draft(payment_db: Sessions) -> None:
