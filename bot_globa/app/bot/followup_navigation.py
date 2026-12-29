@@ -7,6 +7,7 @@ from aiogram import BaseMiddleware
 from aiogram.dispatcher.event.bases import UNHANDLED
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
+from app.bot.consent import DESTINATION
 from app.bot.home_question import HOME_QUESTION
 from app.bot.horoscope_question import ROUTED_QUESTION
 from app.bot.personal_oracle_handlers import (
@@ -90,7 +91,7 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
             # question after expiry or after a personal prompt replaced that screen.
             state = data.get("state")
             current = await state.get_data() if state is not None else {}
-            destination = current.get("persona_consent_destination")
+            destination = current.get(DESTINATION)
             if (
                 state is None
                 or await state.get_state() != OnboardingStates.waiting_for_consent.state
@@ -140,6 +141,14 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
             ):
                 # A stale choice cannot replace a newer one. The handler checks its exact nonce.
                 leaving = not action.startswith((UPDATE_PREFIX, REPLAY_PREFIX))
+            elif raw_state == OnboardingStates.waiting_for_consent.state and UPDATE_SOURCE in draft:
+                # Resume the chosen reading only through this practice's consent screens.
+                destination = draft.get(DESTINATION)
+                leaving = not destination or action not in {
+                    f"onboarding:consent:{destination}",
+                    f"privacy:details:{destination}",
+                    f"privacy:back:{destination}",
+                }
             elif command and raw_state in _STORY_ACTIONS:
                 # /start and other commands must never be saved as a question or a birthplace.
                 leaving = True

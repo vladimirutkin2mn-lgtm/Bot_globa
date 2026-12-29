@@ -1,5 +1,6 @@
 """A separate reading is always an explicit choice tied to one paid source."""
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -8,14 +9,16 @@ import pytest
 from aiogram.fsm.state import State
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup
 
-from app.bot import love_intake
+from app.bot import consent, core_handlers, love_intake
 from app.bot import reading_update as ui
 from app.bot import reading_update_handlers as updates
 from app.bot.followup_navigation import FollowUpNavigationMiddleware
+from app.bot.persona_flow import PersonaFlow
+from app.bot.persona_flows import MVP_READING_FLOWS
 from app.bot.persona_handlers import PersonaReadingHandlers
 from app.bot.reading_followup_handlers import ReadingFollowUpHandlers
 from app.bot.reading_safety_middleware import ReadingSafetyHandoffMiddleware
-from app.bot.states import ReadingFollowUpStates, ReadingUpdateStates
+from app.bot.states import OnboardingStates, ReadingFollowUpStates, ReadingUpdateStates
 from app.domain.reading_history import ReadingHistoryChoice
 from app.services.reading_followup import ReadingFollowUpResultView, ReadingFollowUpStatus
 from tests.test_reading_followup_delivery import _USER, ChatSession, _message
@@ -214,3 +217,58 @@ async def test_new_reading_blocks_forwarded_and_private_text_before_dispatch(
         assert await chat.state.get_state() == ReadingUpdateStates.waiting_for_change.state
     chat.generate.assert_not_awaited()
     chat.service.ask.assert_not_awaited()
+
+
+@pytest.mark.parametrize("flow", MVP_READING_FLOWS, ids=lambda f: f.namespace)
+async def test_consent_details_preserve_the_chosen_question_for_the_matching_practice(
+    monkeypatch: pytest.MonkeyPatch, flow: PersonaFlow
+) -> None:
+    chat = UpdateChat(monkeypatch)
+    for module in (consent, core_handlers):
+        monkeypatch.setattr(module, "show_screen", chat.screen)
+    chat.item = replace(
+        chat.item, persona_code=flow.persona_code, topic=next(iter(flow.topic_labels))
+    )
+    chat.history.ready_metadata.return_value = (chat.item,)
+    chat.onboarding.analysis_allowed.return_value = False
+    await chat.choose((await chat.open_result())["Учесть прошлый вопрос"])
+    assert await chat.state.get_state() == OnboardingStates.waiting_for_consent.state
+    middleware = FollowUpNavigationMiddleware()
+    for action in ("privacy:details", "privacy:back", "onboarding:consent"):
+        cb = chat.query(f"{action}:{flow.namespace}")
+        await middleware(
+            AsyncMock(), cb, {"state": chat.state, "raw_state": await chat.state.get_state()}
+        )
+        assert (await chat.state.get_data())[ui.UPDATE_SOURCE] == str(chat.item.reading_id)
+        if action == "privacy:details":
+            await core_handlers.privacy_screen(cb, chat.state, 30)
+        elif action == "privacy:back":
+            await core_handlers.privacy_back_to_consent(cb, chat.state, 30)
+        else:
+            await PersonaReadingHandlers(flow).accept_onboarding_consent(
+                cb, chat.state, chat.onboarding
+            )
+    assert await chat.state.get_state() == ReadingUpdateStates.waiting_for_change.state
+    chat.onboarding.analysis_allowed.return_value = True
+    await chat.submit()
+    chat.generate.assert_awaited_once()
+    assert (
+        chat.generate.await_args_list[-1].kwargs["continuation_reading_id"] == chat.item.reading_id
+    )
+
+
+async def test_cancel_before_choice_invalidates_both_new_reading_actions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chat = UpdateChat(monkeypatch)
+    home = AsyncMock()
+    monkeypatch.setattr(love_intake, "show_home", home)
+    actions = await chat.open_result()
+    await chat.submit(text="Отмена")
+    home.assert_awaited_once()
+    for key in ("Учесть прошлый вопрос", "Начать без прошлого вопроса"):
+        await chat.choose(actions[key])
+        assert await chat.state.get_state() is None
+        assert not await chat.state.get_data()
+    chat.history.ready_metadata.assert_not_awaited()
+    chat.generate.assert_not_awaited()

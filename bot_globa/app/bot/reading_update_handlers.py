@@ -167,6 +167,9 @@ async def remind_choice(message: Message, state: FSMContext) -> None:
         or message.chat.id != message.from_user.id
     ):
         return
+    if love_input_hint(message.text or "", message) == CANCEL_HINT:
+        await answer_love_hint(message, state, CANCEL_HINT)
+        return
     if update_source(await state.get_data()) is None:
         await state.clear()
         await message.answer(STALE_UPDATE, reply_markup=back_to_readings())

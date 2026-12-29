@@ -16,7 +16,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from app.bot import texts
-from app.bot.consent import ensure_consent, request_consent
+from app.bot.consent import DESTINATION, ensure_consent, request_consent
 from app.bot.home_question import show_home
 from app.bot.keyboards import products_keyboard
 from app.bot.love_intake import answer_love_hint, love_input_hint
@@ -42,6 +42,7 @@ from app.bot.reading_renderer import (
 )
 from app.bot.reading_story_context import continuation_story_id, target_story_keyboard
 from app.bot.reading_unlock_guard import mark_full_delivered
+from app.bot.reading_update import UPDATE_SOURCE, prompt_for_change
 from app.bot.scene_media import Scene, answer_scene
 from app.bot.screen import forget_screen, show_screen, show_thinking
 from app.bot.tarot_art import card_art
@@ -193,6 +194,10 @@ class PersonaReadingHandlers:
                 )
             )
         await onboarding.accept_consent(callback.from_user.id)
+        data = await state.get_data()
+        if UPDATE_SOURCE in data and data.get(DESTINATION) == self._flow.namespace:
+            await prompt_for_change(callback.message, state)
+            return
         await self._show_topics(callback.message, state)
 
     async def restart(
