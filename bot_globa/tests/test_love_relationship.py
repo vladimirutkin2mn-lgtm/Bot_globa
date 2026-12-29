@@ -235,6 +235,12 @@ async def test_unsafe_followup_after_block_releases_its_turn(payment_db: Session
     assert bad["answer"] not in llm.requests[-1].user_prompt
     after = await followups.inspect(rid, user)
     assert after.view is None and after.remaining_questions == 3
+    malformed = json.dumps({**bad, "reading_refs": []}, ensure_ascii=False)
+    retry = SequenceLLM(malformed, answer_payload())
+    corrected = await love_session(payment_db, retry).ask(rid, user, "Как справиться с отказом?")
+    assert corrected.status is ReadingFollowUpStatus.COMPLETED
+    assert corrected.remaining_questions == 2 and retry.requests[1].repair
+    assert bad["answer"] not in retry.requests[1].user_prompt
 
 
 def test_self_protection_does_not_mean_pursuing_someone() -> None:

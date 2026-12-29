@@ -343,10 +343,16 @@ class ReadingFollowUpService:
                             ReadingFollowUpStatus.FAILED_RELEASED, failure_code="claim_expired"
                         ),
                     )
-                # A safety failure calls for a fresh answer grounded in the reading.
-                # Keep the error codes but do not ask the repair to preserve unsafe text.
+                # Never ask the repair to preserve unsafe text. If schema validation
+                # failed first, a Love or Tarot draft did not pass the text check either.
                 prior_output = completion.payload[:20_000]
-                if isinstance(error.__cause__, ReadingOutputSafetyError):
+                if isinstance(error.__cause__, ReadingOutputSafetyError) or (
+                    isinstance(error, ValidationError)
+                    and (
+                        reservation.is_love
+                        or (isinstance(result, ReadingResult) and result.symbols)
+                    )
+                ):
                     prior_output = "{}"
                 completion = await self._llm.generate_structured(
                     LLMRequest(
@@ -715,8 +721,11 @@ class ReadingFollowUpService:
         if isinstance(error, ReadingFollowUpSemanticError):
             return error.issues
         if isinstance(error, ValidationError):
+            # An unknown property name is itself untrusted model output.
             return [
-                f"{'.'.join(str(part) for part in issue['loc'])}:{issue['type']}"
+                "extra_forbidden"
+                if issue["type"] == "extra_forbidden"
+                else f"{'.'.join(str(part) for part in issue['loc'])}:{issue['type']}"
                 for issue in error.errors()
             ][:8]
         return ["payload:invalid_json"]

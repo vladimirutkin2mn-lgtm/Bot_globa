@@ -166,7 +166,11 @@ async def test_legacy_paid_question_uses_the_displayed_number_but_original_refer
     unsafe_wrong_ref = json.dumps(
         {**json.loads(unsafe), "reading_refs": ["symbols.9"]}, ensure_ascii=False
     )
-    llm = SequenceLLM(valid, unsafe, unsafe_note, unsafe_wrong_ref, valid)
+    malformed = json.dumps(
+        {**json.loads(unsafe), "reading_refs": ["symbols.bad"], "PRIVATE_TEST_KEY": "test"},
+        ensure_ascii=False,
+    )
+    llm = SequenceLLM(valid, unsafe, unsafe_note, unsafe_wrong_ref, valid, malformed, valid)
     service = ReadingFollowUpService(
         payment_db,
         cipher,
@@ -190,7 +194,11 @@ async def test_legacy_paid_question_uses_the_displayed_number_but_original_refer
     repaired = await service.ask(rid, owner, "Как связаны эти карты?")
     assert repaired.status is ReadingFollowUpStatus.COMPLETED
     assert repaired.remaining_questions == 1 and len(llm.requests) == 5
-    for request in (llm.requests[2], llm.requests[4]):
+    last = await service.ask(rid, owner, "Что значит третья карта?")
+    assert last.status is ReadingFollowUpStatus.COMPLETED and last.remaining_questions == 0
+    assert "extra_forbidden" in llm.requests[6].user_prompt
+    assert "PRIVATE_TEST_KEY" not in llm.requests[6].user_prompt
+    for request in (llm.requests[2], llm.requests[4], llm.requests[6]):
         assert request.repair and request.system_prompt == instruction
         assert "Он точно вернётся" not in request.user_prompt
     async with payment_db() as db:
