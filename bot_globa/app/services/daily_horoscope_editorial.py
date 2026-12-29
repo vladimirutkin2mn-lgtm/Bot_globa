@@ -10,6 +10,7 @@ from app.services.daily_sky import (
     DailyHoroscopeSnapshot,
     DailySignForecast,
     build_daily_horoscope,
+    publication_theme,
 )
 
 DAILY_EDITORIAL_METHOD_VERSION = "solar-sign-daily-v8"
@@ -53,4 +54,9 @@ def build_editorial_daily_horoscope(
         used.add(choice)
         signs.append(DailySignForecast(item.sign, choice))
 
-    return replace(base, signs=tuple(signs), methodology_version=DAILY_EDITORIAL_METHOD_VERSION)
+    return replace(
+        base,
+        theme=publication_theme(base, base.theme, history),
+        signs=tuple(signs),
+        methodology_version=DAILY_EDITORIAL_METHOD_VERSION,
+    )

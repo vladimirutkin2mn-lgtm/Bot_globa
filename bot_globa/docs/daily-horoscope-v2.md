@@ -63,6 +63,11 @@ prefers a line absent from its own history, including lines from AI-edited days.
 When its pool is exhausted it uses the least recently shown eligible line. No two
 signs share a line in one digest. A topic or similar thought can still recur.
 
+For both the AI editor and the local fallback, the headline is checked against
+the seven previous calendar dates. On a match only the headline rotates within
+the same calculated aspect group. This keeps all validated sign lines and makes
+no second model request. Without published history the original title remains.
+
 The offline builder is v8. Persisted rows keep the existing AI and fallback
 methodology labels so a release or rollback will not replace a published forecast.
 A date-scoped PostgreSQL lock and a second lookup protect the shared generation.
