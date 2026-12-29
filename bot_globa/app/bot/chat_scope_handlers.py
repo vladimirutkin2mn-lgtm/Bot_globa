@@ -191,7 +191,7 @@ async def personal_callback_in_group(callback: CallbackQuery, bot: Bot) -> None:
 # Child routers stay behind the group redirect but ahead of the generic personal routers.
 # This keeps private callbacks private while allowing narrow entry points to override
 # historical handlers without duplicating the dispatcher wiring.
-router.include_router(insight_entry_router)
 router.include_router(daily_entry_router)
 router.include_router(daily_personal_topic_router)
 router.include_router(reading_story_checkout_router)
+router.include_router(insight_entry_router)
