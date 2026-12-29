@@ -19,6 +19,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from app.bot import horoscope_flow as flow
 from app.bot import horoscope_intent, texts
 from app.bot.consent import ensure_consent
+from app.bot.home_question import show_home
 from app.bot.horoscope_flow import HOROSCOPE_FLOW
 from app.bot.horoscope_question import ROUTED_QUESTION, SCOPES
 from app.bot.horoscope_renderer import HoroscopeRenderer
@@ -257,13 +258,7 @@ class HoroscopeHandlers:
         await callback.answer()
         await state.clear()
         if isinstance(callback.message, Message):
-            await show_screen(
-                callback.message,
-                Scene.MAIN_MENU,
-                texts.MAIN_MENU,
-                reply_markup=main_menu_keyboard(),
-                state=state,
-            )
+            await show_home(callback.message, state)
 
     async def grant_consent(
         self,

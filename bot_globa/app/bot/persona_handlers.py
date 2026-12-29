@@ -17,7 +17,8 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from app.bot import texts
 from app.bot.consent import ensure_consent, request_consent
-from app.bot.keyboards import main_menu_keyboard, products_keyboard
+from app.bot.home_question import show_home
+from app.bot.keyboards import products_keyboard
 from app.bot.memory_keyboards import memory_disabled_keyboard
 from app.bot.persona_flow import (
     CONTEXT_LIMIT,
@@ -206,13 +207,7 @@ class PersonaReadingHandlers:
         await callback.answer()
         await state.clear()
         if isinstance(callback.message, Message):
-            await show_screen(
-                callback.message,
-                Scene.MAIN_MENU,
-                texts.MAIN_MENU,
-                state=state,
-                reply_markup=main_menu_keyboard(),
-            )
+            await show_home(callback.message, state)
 
     # ------------------------------------------------------------------ intake ---
 

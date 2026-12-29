@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from aiogram import F, Router
-from aiogram.filters import BaseFilter
+from aiogram.filters import BaseFilter, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from app.bot import texts
+from app.bot import consent, keyboards, texts
+from app.bot.home_question import HOME_QUESTION, HomeQuestionFilter, accepts_question
 from app.bot.horoscope_flow import HOROSCOPE_FLOW
 from app.bot.horoscope_handlers import HoroscopeHandlers, HoroscopeQuestionServices
 from app.bot.horoscope_question import (
@@ -53,7 +54,11 @@ TAROT_CALLBACK = "oracle:tarot"
 LOVE_CALLBACK = "oracle:love"
 ASTRO_CALLBACK = "oracle:astro"
 _CONSENT_PREFIX = "oracle:consent:"
+CONSENT_DETAILS = "privacy:details:oracle"
+CONSENT_BACK = "privacy:back:oracle"
+_DETAILS_OPEN = "oracle_consent_details"
 _ROUTE_PREFIX = "oracle:route:"
+_ROUTE_KEY = "personal_oracle_route_token"
 # The safety middleware rechecks drafts saved by earlier releases on either resume action.
 PERSONAL_QUESTION_RESUME_PREFIXES = (_CONSENT_PREFIX, _ROUTE_PREFIX, SCOPE_PREFIX)
 PENDING_QUESTION_KEY = DRAFT_QUESTION_KEY
@@ -67,6 +72,7 @@ AUTO_PROMPT = (
     "какой способ разбора здесь уместнее."
 )
 ROUTE_CLARIFICATION = "Здесь можно посмотреть на ситуацию по-разному. Что для вас сейчас главное?"
+HOME_HINT = "Напишите здесь, что хотите понять. Например, «Стоит ли мне менять работу?»"
 INVALID_QUESTION = "Расскажите ситуацию обычным текстовым сообщением до 8000 символов."
 
 
@@ -171,19 +177,65 @@ async def capture_question_before_consent(
         await message.answer(INVALID_QUESTION)
         return
     data = await state.get_data()
-    raw_mode = data.get(_DIRECT_MODE_KEY)
+    if not accepts_question(message, home=False):
+        return
+    if data.get(HOME_QUESTION) and not accepts_question(message, home=True):
+        await show_screen(
+            message,
+            Scene.ONBOARDING_START,
+            HOME_HINT,
+            reply_markup=keyboards.onboarding_intro_keyboard(),
+            state=state,
+        )
+        return
+    raw_mode = data.get(_DIRECT_MODE_KEY) or data.get(consent.DESTINATION)
     mode = (
         raw_mode
-        if isinstance(raw_mode, str) and raw_mode in {*_DIRECT_PRACTICES, "astro"}
+        if isinstance(raw_mode, str) and raw_mode in {*_DIRECT_PRACTICES, "astro", "psy"}
         else "auto"
     )
-    await state.update_data({_DIRECT_MODE_KEY: mode, PENDING_QUESTION_KEY: question})
+    if data.get(_DETAILS_OPEN):
+        await message.answer("Вернитесь к условиям, чтобы продолжить.")
+        return
+    await state.update_data(
+        {_DIRECT_MODE_KEY: mode, PENDING_QUESTION_KEY: question, HOME_QUESTION: False}
+    )
     await state.set_state(OnboardingStates.waiting_for_consent)
     await show_screen(
         message,
         Scene.ONBOARDING_CONSENT,
         texts.CONSENT.format(days=privacy_retention_days),
-        reply_markup=_consent_keyboard(mode),
+        reply_markup=_consent_keyboard(await consent.issue_personal_accept(state, mode)),
+        state=state,
+    )
+
+
+@router.callback_query(F.data.in_({CONSENT_DETAILS, CONSENT_BACK}))
+async def personal_consent_details(
+    callback: CallbackQuery, state: FSMContext, privacy_retention_days: int
+) -> None:
+    """Showing or dismissing the privacy policy never grants consent."""
+
+    data = await state.get_data()
+    mode = data.get(_DIRECT_MODE_KEY)
+    opening = callback.data == CONSENT_DETAILS
+    if (
+        not isinstance(callback.message, Message)
+        or await state.get_state() != OnboardingStates.waiting_for_consent.state
+        or mode not in {"auto", "tarot", "love", "astro", "psy"}
+        or opening == bool(data.get(_DETAILS_OPEN))
+    ):
+        await callback.answer("Эта кнопка уже неактуальна.")
+        return
+    await callback.answer()
+    await state.update_data({_DETAILS_OPEN: opening})
+    await show_screen(
+        callback.message,
+        Scene.PRIVACY if opening else Scene.ONBOARDING_CONSENT,
+        (texts.PRIVACY_INFO if opening else texts.CONSENT).format(days=privacy_retention_days),
+        reply_markup=keyboards.privacy_keyboard("oracle")
+        if opening
+        else _consent_keyboard(await consent.issue_personal_accept(state, mode)),
         state=state,
     )
 
@@ -198,14 +250,16 @@ async def accept_personal_oracle_consent(
     persona_readings: PersonaReadings,
     oracle_analytics: OracleProductAnalytics | None = None,
 ) -> None:
-    mode = (callback.data or "").removeprefix(_CONSENT_PREFIX)
-    if mode not in {"auto", "tarot", "love", "astro"}:
+    mode = (callback.data or "").removeprefix(_CONSENT_PREFIX).partition(":")[0]
+    if mode not in {"auto", "tarot", "love", "astro", "psy"}:
         await callback.answer()
         return
     data = await state.get_data()
     if (
         await state.get_state() != OnboardingStates.waiting_for_consent.state
         or data.get(_DIRECT_MODE_KEY) != mode
+        or callback.data != data.get(consent.PERSONAL_ACCEPT, f"{_CONSENT_PREFIX}{mode}")
+        or data.get(_DETAILS_OPEN)
     ):
         await callback.answer("Эта кнопка уже неактуальна.")
         return
@@ -256,10 +310,15 @@ async def choose_personal_route(
     persona_readings: PersonaReadings,
     oracle_analytics: OracleProductAnalytics | None = None,
 ) -> None:
+    data = await state.get_data()
+    mode, _, token = (callback.data or "").removeprefix(_ROUTE_PREFIX).partition(":")
+    # Only drafts created before per-question buttons can have no token.
+    if token != data.get(_ROUTE_KEY, ""):
+        await callback.answer("Эта кнопка уже неактуальна.")
+        return
     await callback.answer()
     if not isinstance(callback.message, Message):
         return
-    data = await state.get_data()
     question = data.get(PENDING_QUESTION_KEY)
     if (
         await state.get_state() != IntakeStates.waiting_for_conversation.state
@@ -279,7 +338,6 @@ async def choose_personal_route(
             state=state,
         )
         return
-    mode = (callback.data or "").removeprefix(_ROUTE_PREFIX)
     choice = route_from_clarification(question, mode)
     if choice is None:
         return
@@ -353,6 +411,7 @@ async def choose_forecast_scope(
         )
 
 
+@router.message(StateFilter(None), HomeQuestionFilter())
 @router.message(IntakeStates.waiting_for_conversation, ~F.text.lstrip().startswith("/"))
 async def receive_personal_question(
     message: Message,
@@ -362,8 +421,18 @@ async def receive_personal_question(
     privacy_retention_days: int,
     horoscope_questions: HoroscopeQuestionServices,
     oracle_analytics: OracleProductAnalytics | None = None,
+    needs_home_hint: bool = False,
 ) -> None:
     if message.from_user is None:
+        return
+    if needs_home_hint:
+        await show_screen(
+            message,
+            Scene.MAIN_MENU,
+            HOME_HINT,
+            reply_markup=keyboards.main_menu_keyboard(),
+            state=state,
+        )
         return
     question = _bounded_text(message)
     if question is None:
@@ -378,6 +447,8 @@ async def receive_personal_question(
     data = await state.get_data()
     raw_mode = data.get(_DIRECT_MODE_KEY)
     mode = raw_mode if isinstance(raw_mode, str) and raw_mode in _DIRECT_PRACTICES else "auto"
+    if mode == "auto" and not data.get(HOME_QUESTION) and not accepts_question(message, home=False):
+        return
     await _continue_pending_question(
         message,
         message.from_user.id,
@@ -408,11 +479,12 @@ async def _continue_pending_question(
         await _ask_consent(message, state, privacy_retention_days, mode)
         await state.update_data({PENDING_QUESTION_KEY: question})
         return
-    choice = (
-        route_within_practice(question, mode)
-        if mode in {*_DIRECT_PRACTICES, "astro"}
-        else choose_route(question)
-    )
+    if mode == "psy":
+        choice = route_from_clarification(question, "reflection")
+    elif mode in {*_DIRECT_PRACTICES, "astro"}:
+        choice = route_within_practice(question, mode)
+    else:
+        choice = choose_route(question)
     if choice is None:
         return
     if choice.flow is HOROSCOPE_FLOW:
@@ -432,11 +504,13 @@ async def _continue_pending_question(
     if mode == "auto" and needs_route_clarification(question):
         await state.set_data({PENDING_QUESTION_KEY: question, _DIRECT_MODE_KEY: "auto"})
         await state.set_state(IntakeStates.waiting_for_conversation)
+        token = consent.new_prompt_id()
+        await state.update_data({_ROUTE_KEY: token})
         await show_screen(
             message,
             Scene.QUESTION,
             ROUTE_CLARIFICATION,
-            reply_markup=_route_clarification_keyboard(),
+            reply_markup=_route_clarification_keyboard(token),
             state=state,
         )
         return
@@ -541,45 +615,45 @@ async def _ask_consent(
         message,
         Scene.ONBOARDING_CONSENT,
         texts.CONSENT.format(days=privacy_retention_days),
-        reply_markup=_consent_keyboard(mode),
+        reply_markup=_consent_keyboard(await consent.issue_personal_accept(state, mode)),
         state=state,
     )
 
 
-def _consent_keyboard(mode: str) -> InlineKeyboardMarkup:
+def _consent_keyboard(action: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
                     text="Принять и продолжить",
-                    callback_data=f"{_CONSENT_PREFIX}{mode}",
+                    callback_data=action,
                 )
             ],
-            [InlineKeyboardButton(text="Подробнее", callback_data="menu:privacy")],
+            [InlineKeyboardButton(text="Подробнее", callback_data=CONSENT_DETAILS)],
             [InlineKeyboardButton(text="← Назад в меню", callback_data="menu:home")],
         ]
     )
 
 
-def _route_clarification_keyboard() -> InlineKeyboardMarkup:
+def _route_clarification_keyboard(token: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
                     text="💞 Личные отношения",
-                    callback_data=f"{_ROUTE_PREFIX}love",
+                    callback_data=f"{_ROUTE_PREFIX}love:{token}",
                 )
             ],
             [
                 InlineKeyboardButton(
                     text="🌙 О себе и состоянии",
-                    callback_data=f"{_ROUTE_PREFIX}reflection",
+                    callback_data=f"{_ROUTE_PREFIX}reflection:{token}",
                 )
             ],
             [
                 InlineKeyboardButton(
                     text="🧭 Работа или выбор",
-                    callback_data=f"{_ROUTE_PREFIX}work",
+                    callback_data=f"{_ROUTE_PREFIX}work:{token}",
                 )
             ],
             [InlineKeyboardButton(text="← В главное меню", callback_data="menu:home")],
