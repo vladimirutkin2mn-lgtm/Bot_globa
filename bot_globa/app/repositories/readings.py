@@ -10,6 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import CreditTransaction, User
 from app.db.reading_models import Persona, Reading, ReadingPrivateContent, ReadingSymbol
+from app.domain.horoscope_topic import HoroscopeTopic
+from app.domain.love_contact import contains_contact, requests_unwanted_contact
+from app.domain.oracle_safety import OracleInputSafetyClassifier
 from app.domain.reading import (
     ReadingAccess,
     ReadingDraftRequest,
@@ -19,6 +22,9 @@ from app.domain.reading import (
 )
 from app.repositories.reading_memory_extraction_jobs import enqueue_reading_memory_extraction
 from app.services.sensitive_content import ContentPurpose, SensitiveContentCipher
+
+# V1 is a user-supplied string. V2 stores only the chosen reading ID, never its text.
+CONTINUATION_CONTEXT_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -31,6 +37,7 @@ class FullAccessPromotion:
 class ReadingSource:
     question: str
     context: str | None
+    is_continuation: bool = False
 
 
 def reading_source_expired(private: ReadingPrivateContent) -> bool:
@@ -73,6 +80,18 @@ class SqlAlchemyReadingRepository:
         )
         if user is None:
             raise LookupError("active reading user not found")
+        context: str | dict[str, str] | None = request.context
+        context_version = 1 if context is not None else None
+        if request.continuation_reading_id is not None:
+            source = await self._previous_question(
+                request.continuation_reading_id,
+                user_id,
+                target=(persona.code, request.topic, request.question),
+            )
+            if source is None or request.context is not None:
+                raise LookupError("selected question is unavailable")
+            context = {"continuation_reading_id": str(request.continuation_reading_id)}
+            context_version = CONTINUATION_CONTEXT_VERSION
         reading = Reading(
             user_id=user_id,
             persona_id=persona.id,
@@ -93,12 +112,12 @@ class SqlAlchemyReadingRepository:
                 ContentPurpose.READING_QUESTION, request.question
             ),
             context_ciphertext=(
-                self._cipher.encrypt_json(ContentPurpose.READING_CONTEXT, request.context)
-                if request.context is not None
+                self._cipher.encrypt_json(ContentPurpose.READING_CONTEXT, context)
+                if context is not None
                 else None
             ),
             question_format_version=1,
-            context_format_version=1 if request.context is not None else None,
+            context_format_version=context_version,
             content_delete_after=datetime.now(UTC) + timedelta(days=self._retention_days),
         )
         self._session.add(private)
@@ -128,19 +147,110 @@ class SqlAlchemyReadingRepository:
             statement = statement.with_for_update(of=Reading)
         return cast("Reading | None", await self._session.scalar(statement))
 
-    async def load_source(self, reading_id: UUID, user_id: UUID) -> ReadingSource | None:
-        row = await self._session.scalar(
-            select(ReadingPrivateContent)
-            .join(Reading, Reading.id == ReadingPrivateContent.reading_id)
-            .join(User, User.id == Reading.user_id)
-            .where(
-                Reading.id == reading_id,
-                Reading.user_id == user_id,
-                Reading.status != ReadingStatus.DELETED.value,
-                User.privacy_status == "active",
-            )
+    async def can_continue_from(self, reading_id: UUID, user_id: UUID) -> bool:
+        return await self._previous_question(reading_id, user_id) is not None
+
+    async def _previous_question(
+        self,
+        reading_id: UUID,
+        user_id: UUID,
+        *,
+        target: tuple[str, str, str] | None = None,
+    ) -> str | None:
+        """Resolve one paid question, never its answer, context or ancestors."""
+        private = ReadingPrivateContent
+        refunded = (
+            select(CreditTransaction.id)
+            .where(CreditTransaction.reverses_transaction_id == Reading.full_access_transaction_id)
+            .correlate(Reading)
+            .exists()
         )
-        if row is None or row.question_ciphertext is None or reading_source_expired(row):
+        row = (
+            await self._session.execute(
+                select(private.question_ciphertext, Persona.code, Reading.topic)
+                .select_from(Reading)
+                .join(User, User.id == Reading.user_id)
+                .join(Persona, Persona.id == Reading.persona_id)
+                .join(private, private.reading_id == Reading.id)
+                .join(CreditTransaction, CreditTransaction.id == Reading.full_access_transaction_id)
+                .where(
+                    Reading.id == reading_id,
+                    Reading.user_id == user_id,
+                    User.privacy_status == "active",
+                    Reading.status == ReadingStatus.FULL_READY.value,
+                    Reading.access_level == ReadingAccess.FULL.value,
+                    Reading.cost_units > 0,
+                    CreditTransaction.reading_id == reading_id,
+                    CreditTransaction.user_id == user_id,
+                    CreditTransaction.type == "spend",
+                    CreditTransaction.amount == -Reading.cost_units,
+                    ~refunded,
+                    Reading.deleted_at.is_(None),
+                    private.content_deleted_at.is_(None),
+                    private.result_ciphertext.is_not(None),
+                    private.content_delete_after.is_(None)
+                    | (private.content_delete_after > datetime.now(UTC)),
+                )
+            )
+        ).one_or_none()
+        if row is None or row.question_ciphertext is None:
+            return None
+        try:
+            if target is not None:
+                code, topic, _ = target
+                if row.code != code:
+                    return None
+                if code == "astrologer":
+                    if HoroscopeTopic.parse(row.topic).scope != HoroscopeTopic.parse(topic).scope:
+                        return None
+                elif row.topic != topic:
+                    return None
+            question = self._cipher.decrypt_json(
+                ContentPurpose.READING_QUESTION, row.question_ciphertext
+            )
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(question, str) or not question.strip() or contains_contact(question):
+            return None
+        safety = OracleInputSafetyClassifier()
+        if not safety.classify(question).may_reach_persona_prompt or requests_unwanted_contact(
+            question
+        ):
+            return None
+        if target is not None:
+            current = target[2]
+            if not safety.classify(
+                current, question
+            ).may_reach_persona_prompt or requests_unwanted_contact(
+                current, prior_questions=(question,)
+            ):
+                return None
+        return question
+
+    async def load_source(self, reading_id: UUID, user_id: UUID) -> ReadingSource | None:
+        result = (
+            await self._session.execute(
+                select(ReadingPrivateContent, Persona.code, Reading.topic)
+                .join(Reading, Reading.id == ReadingPrivateContent.reading_id)
+                .join(User, User.id == Reading.user_id)
+                .join(Persona, Persona.id == Reading.persona_id)
+                .where(
+                    Reading.id == reading_id,
+                    Reading.user_id == user_id,
+                    Reading.status != ReadingStatus.DELETED.value,
+                    Reading.deleted_at.is_(None),
+                    User.privacy_status == "active",
+                )
+            )
+        ).one_or_none()
+        if result is None:
+            return None
+        row, code, topic = result
+        if (
+            row.question_ciphertext is None
+            or row.content_deleted_at is not None
+            or reading_source_expired(row)
+        ):
             return None
         question = self._cipher.decrypt_json(
             ContentPurpose.READING_QUESTION, row.question_ciphertext
@@ -150,7 +260,27 @@ class SqlAlchemyReadingRepository:
             if row.context_ciphertext is not None
             else None
         )
-        if not isinstance(question, str) or (context is not None and not isinstance(context, str)):
+        if not isinstance(question, str):
+            raise ValueError("invalid decrypted reading source shape")
+        if row.context_format_version == CONTINUATION_CONTEXT_VERSION:
+            if not isinstance(context, dict) or context.keys() != {"continuation_reading_id"}:
+                return None
+            value = context["continuation_reading_id"]
+            if not isinstance(value, str):
+                return None
+            try:
+                selected = UUID(value)
+            except ValueError:
+                return None
+            if selected == reading_id:
+                return None
+            previous = await self._previous_question(
+                selected, user_id, target=(code, topic, question)
+            )
+            if previous is None:
+                return None
+            return ReadingSource(question=question, context=previous, is_continuation=True)
+        if context is not None and not isinstance(context, str):
             raise ValueError("invalid decrypted reading source shape")
         return ReadingSource(question=question, context=context)
 
@@ -226,11 +356,12 @@ class SqlAlchemyReadingRepository:
         reading.access_level = ReadingAccess.PREVIEW.value
         reading.generated_at = datetime.now(UTC)
         reading.failure_code = None
-        await enqueue_reading_memory_extraction(
-            self._session,
-            reading.id,
-            reading.user_id,
-        )
+        if private.context_format_version != CONTINUATION_CONTEXT_VERSION:
+            await enqueue_reading_memory_extraction(
+                self._session,
+                reading.id,
+                reading.user_id,
+            )
         await self._session.flush()
         return reading
 
@@ -282,12 +413,13 @@ class SqlAlchemyReadingRepository:
         reading.access_level = ReadingAccess.FULL.value
         reading.cost_units = cost_units
         reading.full_access_transaction_id = transaction_id
-        await enqueue_reading_memory_extraction(
-            self._session,
-            reading.id,
-            reading.user_id,
-            reactivate_no_consent=True,
-        )
+        if private.context_format_version != CONTINUATION_CONTEXT_VERSION:
+            await enqueue_reading_memory_extraction(
+                self._session,
+                reading.id,
+                reading.user_id,
+                reactivate_no_consent=True,
+            )
         await self._session.flush()
         return FullAccessPromotion(reading, newly_unlocked=True)
 

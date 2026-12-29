@@ -97,8 +97,8 @@ async def test_button_matches_intent_even_if_a_quote_is_stale(in_story: bool) ->
         item = ReadingHistoryChoice(
             rid, flow.persona_code, "decision", "full_ready", datetime.now(UTC)
         )
-        assert _reading_button(item).label.startswith("Открыть снова")
-        assert not _reading_button(item, selecting=True).label.startswith("Открыть снова")
+        assert _reading_button(item).label.startswith("🔓")
+        assert not _reading_button(item, selecting=True).label.startswith("🔓")
 
 
 @pytest.mark.postgres

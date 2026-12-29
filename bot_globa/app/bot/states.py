@@ -66,3 +66,10 @@ class ReadingStoryStates(StatesGroup):
 
 class MemoryStates(StatesGroup):
     waiting_for_correction = State()
+
+
+class ReadingUpdateStates(StatesGroup):
+    """An explicit new reading, separate from an included follow-up."""
+
+    choosing = State()
+    waiting_for_change = State()

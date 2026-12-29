@@ -171,6 +171,11 @@ class ReadingService:
             await self._preview_entitlements.release_reading_preview(user_id, reading_id)
         return reading
 
+    async def can_continue_from(self, reading_id: UUID, user_id: UUID) -> bool:
+        """Check availability without exposing a question to the transport layer."""
+        async with self._sessions() as session:
+            return await self._repository(session).can_continue_from(reading_id, user_id)
+
     async def load_source(self, reading_id: UUID, user_id: UUID) -> ReadingSource | None:
         async with self._sessions() as session:
             return await self._repository(session).load_source(reading_id, user_id)

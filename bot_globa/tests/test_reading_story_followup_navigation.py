@@ -11,6 +11,7 @@ from app.bot.reading_followup_handlers import (
     _retry_keyboard,
     _return_keyboard,
 )
+from app.bot.reading_story_context import story_question_callback
 
 _READING_ID = UUID("11111111-2222-3333-4444-555555555555")
 _STORY_ID = UUID("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
@@ -35,7 +36,8 @@ def test_story_followup_keeps_next_question_and_back_navigation_in_story() -> No
         )
     )
 
-    assert f"stories:continue:{_STORY_ID}" in callbacks
+    assert story_question_callback(_STORY_ID, _READING_ID) in callbacks
+    assert f"stories:continue:{_STORY_ID}" not in callbacks
     assert f"stories:open:{_STORY_ID}:0" in callbacks
     assert f"{FOLLOWUP_NAMESPACE}:ask:{_READING_ID}" not in callbacks
     assert all(len(callback.encode()) <= 64 for callback in callbacks)

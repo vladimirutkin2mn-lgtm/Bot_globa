@@ -89,7 +89,7 @@ def test_paid_result_makes_session_continuity_visible() -> None:
     reading_id = UUID("00000000-0000-0000-0000-000000000123")
     labels = _labels(TAROT_FLOW.full_result_keyboard(reading_id))
     assert labels[0] == FOLLOWUP_BUTTON
-    assert "Numa помнит" in labels[0]
+    assert "Рассказать, что изменилось" in labels[0]
 
 
 def test_daily_screen_has_personal_and_question_paths() -> None:

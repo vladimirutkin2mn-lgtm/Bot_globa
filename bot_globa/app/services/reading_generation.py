@@ -12,6 +12,7 @@ from uuid import UUID
 from app.domain.love_oracle import has_contact_boundary, love_focus
 from app.domain.reading import ReadingSymbolInput
 from app.domain.reading_generation import (
+    CONTINUATION_INSTRUCTION,
     ReadingGenerationClaim,
     ReadingGenerationClaimStatus,
     ReadingGenerationContext,
@@ -340,7 +341,11 @@ class ReadingGenerationService:
         context: ReadingGenerationContext,
         prompts: ReadingPromptSet,
     ) -> tuple[ReadingMemoryContextItem, ...]:
-        if not prompts.accepts_memory_context or self._memory_retriever is None:
+        if (
+            context.is_continuation
+            or not prompts.accepts_memory_context
+            or self._memory_retriever is None
+        ):
             return ()
         try:
             return await self._memory_retriever.retrieve(
@@ -447,6 +452,8 @@ class ReadingGenerationService:
         if prompts.accepts_memory_context:
             payload["memory_context"] = [item.prompt_payload() for item in memory_context]
         instruction = prompts.request_instruction
+        if context.is_continuation:
+            instruction = f"{instruction} {CONTINUATION_INSTRUCTION}"
         if context.persona_code == "love_oracle" and context.prompt_version == "love-oracle-v4":
             focus = love_focus(context.question, context.context, context.topic)
             instruction = f"{instruction} {LOVE_BRIEFS[focus]}"

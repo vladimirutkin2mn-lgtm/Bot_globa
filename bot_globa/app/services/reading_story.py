@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
@@ -72,6 +72,13 @@ class ReadingStoryService:
             session.add(story)
             await session.flush()
             return self._view(story)
+
+    async def has_stories(self, user_id: UUID) -> bool:
+        """Offer the folders shortcut without loading titles or memberships."""
+        async with self._sessions() as session:
+            return bool(
+                await session.scalar(select(exists().where(ReadingStory.user_id == user_id)))
+            )
 
     async def list_for_user(self, user_id: UUID) -> list[ReadingStoryView]:
         async with self._sessions() as session:

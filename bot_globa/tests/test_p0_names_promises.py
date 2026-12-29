@@ -42,7 +42,7 @@ def test_paid_reading_copy_matches_the_real_followup_entitlement() -> None:
 def test_followup_expiry_does_not_imply_the_purchased_result_disappears() -> None:
     assert "24 часа" in SESSION_EXPIRED
     assert "полный разбор остаётся доступен" in SESSION_EXPIRED
-    assert "«Моих историях»" in SESSION_EXPIRED
+    assert "«Моих разборах»" in SESSION_EXPIRED
 
 
 def test_compatibility_percentages_are_described_as_playful_indicators() -> None:

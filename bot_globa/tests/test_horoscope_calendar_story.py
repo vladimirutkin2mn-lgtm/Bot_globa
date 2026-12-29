@@ -8,14 +8,25 @@ from uuid import uuid4
 import pytest
 from aiogram.types import CallbackQuery
 
-from app.bot import consent, horoscope_handlers, horoscope_intent
+from app.bot import (
+    consent,
+    horoscope_handlers,
+    horoscope_intent,
+    reading_update,
+    reading_update_handlers,
+)
 from app.bot import reading_story_continuation_handlers as stories
 from app.bot.followup_navigation import FollowUpNavigationMiddleware
 from app.bot.horoscope_flow import HOROSCOPE_FLOW, history_scope
 from app.bot.horoscope_handlers import HoroscopeHandlers
-from app.bot.reading_story_context import STORY_CONTINUATION_ID_KEY
+from app.bot.reading_story_context import STORY_CONTINUATION_ID_KEY, story_question_callback
 from app.bot.reading_story_handlers import _reading_button
-from app.bot.states import HoroscopeStates, OnboardingStates, ReadingFollowUpStates
+from app.bot.states import (
+    HoroscopeStates,
+    OnboardingStates,
+    ReadingFollowUpStates,
+    ReadingUpdateStates,
+)
 from app.domain.birth_profile import BirthProfileConsentStatus
 from app.domain.daily_horoscope import DailyHoroscopeMode, DailyHoroscopePreferenceView
 from app.domain.horoscope import HoroscopeScope
@@ -131,7 +142,7 @@ async def test_forecast_continuation_preserves_story_without_reusing_old_date(
     monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:
     chat = ChatSession(monkeypatch)
-    for module in (stories, consent, horoscope_handlers, horoscope_intent):
+    for module in (stories, consent, horoscope_handlers, horoscope_intent, reading_update):
         monkeypatch.setattr(module, "show_screen", chat.screen)
     chat.onboarding.analysis_allowed.return_value = path != "intake"
     chat.service.inspect.return_value = (
@@ -159,10 +170,12 @@ async def test_forecast_continuation_preserves_story_without_reusing_old_date(
         chat_instance="chat",
         from_user=_USER,
         message=_message(),
-        data=f"stories:continue:{story_id}",
+        data=story_question_callback(story_id, item.reading_id),
     )
+    service = AsyncMock()
+    service.can_continue_from.return_value = True
     await stories.continue_story(
-        callback, chat.state, chat.onboarding, store, history, chat.service, birth, 30
+        callback, chat.state, chat.onboarding, store, history, chat.service, service
     )
     chat.service.inspect.assert_awaited_once_with(item.reading_id, _OWNER)
     chat.service.ask.assert_not_awaited()
@@ -171,6 +184,22 @@ async def test_forecast_continuation_preserves_story_without_reusing_old_date(
         assert await chat.state.get_state() == ReadingFollowUpStates.waiting_for_question.state
         birth.consent_state.assert_not_awaited()
         return
+    assert await chat.state.get_state() == ReadingUpdateStates.choosing.state
+    choice = (
+        chat.screen.await_args_list[-1].kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+    )
+    assert choice.startswith("rfu:new:with:")
+    await reading_update_handlers.choose_update(
+        callback.model_copy(update={"data": choice}),
+        chat.state,
+        chat.onboarding,
+        history,
+        chat.service,
+        store,
+        service,
+        birth,
+        30,
+    )
     if path == "intake":
         assert await chat.state.get_state() == OnboardingStates.waiting_for_consent.state
         birth.consent_state.assert_not_awaited()
@@ -193,11 +222,14 @@ async def test_forecast_continuation_preserves_story_without_reusing_old_date(
             callback, chat.state, chat.onboarding, birth, _service(), 30, AsyncMock()
         )
         birth.save.assert_awaited_once()
-    assert await chat.state.get_state() == HoroscopeStates.waiting_for_question.state
-    assert await chat.state.get_data() == {
-        STORY_CONTINUATION_ID_KEY: str(story_id),
-        "topic": "week_forecast",
-    }
+    assert await chat.state.get_state() == ReadingUpdateStates.waiting_for_change.state
+    data = await chat.state.get_data()
+    assert data[STORY_CONTINUATION_ID_KEY] == str(story_id)
+    assert data["topic"] == "week_forecast"
+    assert data[reading_update.UPDATE_SOURCE] == str(item.reading_id)
+    assert data[reading_update.UPDATE_MODE] == "with"
+    assert reading_update.UPDATE_NONCE not in data
+    assert "birth_date" not in data
     prompt = chat.screen.await_args_list[-1]
     assert "новый отдельный разбор" in prompt.args[2]
     assert (

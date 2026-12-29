@@ -21,6 +21,7 @@ from app.domain.horoscope_topic import HoroscopeTopic
 from app.domain.natal_chart import NATAL_CHART_ENGINE_VERSION
 from app.domain.reading import ReadingSymbolInput
 from app.domain.reading_generation import (
+    CONTINUATION_INSTRUCTION,
     ReadingGenerationClaim,
     ReadingGenerationClaimStatus,
     ReadingGenerationContext,
@@ -190,6 +191,8 @@ class HoroscopeGenerationService:
                 reference_date=topic.reference_date,
             )
             user_prompt = self._user_prompt(context.question, context.context, facts, prompts)
+            if context.is_continuation:
+                user_prompt = f"{CONTINUATION_INSTRUCTION}\n{user_prompt}"
             request = LLMRequest(
                 system_prompt=prompts.system,
                 user_prompt=user_prompt,

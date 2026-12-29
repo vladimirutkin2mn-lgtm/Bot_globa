@@ -76,8 +76,13 @@ class SqlAlchemyReadingGenerationStore:
             try:
                 source = await repository.load_source(reading_id, user_id)
             except (TypeError, ValueError):
-                return ReadingGenerationClaim(ReadingGenerationClaimStatus.NOT_READY)
+                source = None
             if source is None:
+                # Retention also removes the context version. Fail any unreadable
+                # draft so normal visibility resolution can release its preview.
+                if status is ReadingStatus.DRAFT:
+                    await repository.start_generation(reading_id, user_id)
+                    await repository.fail_generation(reading_id, user_id, "source_unavailable")
                 return ReadingGenerationClaim(ReadingGenerationClaimStatus.NOT_READY)
             await repository.start_generation(reading_id, user_id)
             return ReadingGenerationClaim(
@@ -89,6 +94,7 @@ class SqlAlchemyReadingGenerationStore:
                     topic=reading.topic,
                     question=source.question,
                     context=source.context,
+                    is_continuation=source.is_continuation,
                     engine_version=reading.engine_version,
                     prompt_version=reading.prompt_version,
                     schema_version=reading.schema_version,

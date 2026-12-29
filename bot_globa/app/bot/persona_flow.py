@@ -26,7 +26,7 @@ BACK_TO_TOPICS_BUTTON = "← Назад к темам"
 BACK_TO_READINGS_BUTTON = "← К моим разборам"
 SKIP_CONTEXT_BUTTON = "Без контекста"
 RETRY_BUTTON = "Попробовать ещё раз"
-FOLLOWUP_BUTTON = "💬 Продолжить — Numa помнит этот сеанс"
+FOLLOWUP_BUTTON = "💬 Рассказать, что изменилось"
 ADD_TO_STORY_BUTTON = "＋ Добавить к истории"
 FOLLOWUP_NAMESPACE = "rfu"
 FEEDBACK_NAMESPACE = "rfb"
@@ -209,16 +209,12 @@ class ReadingFlow:
         rows = [
             [
                 InlineKeyboardButton(
-                    text=(
-                        "💬 Уточнить или рассказать, что изменилось"
-                        if self.persona_code == "love_oracle"
-                        else FOLLOWUP_BUTTON
-                    ),
+                    text=FOLLOWUP_BUTTON,
                     callback_data=f"{FOLLOWUP_NAMESPACE}:ask:{reading_id}",
                 )
             ],
-            [add_to_story_button(reading_id)],
             feedback_buttons(reading_id),
+            [add_to_story_button(reading_id)],
             [InlineKeyboardButton(text=BACK_TO_READINGS_BUTTON, callback_data="menu:readings")],
             [InlineKeyboardButton(text=MENU_BUTTON, callback_data=self._menu)],
         ]

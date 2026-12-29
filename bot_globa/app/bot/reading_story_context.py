@@ -12,6 +12,9 @@ from app.domain.reading_checkout_resume import (
 )
 
 STORY_CONTINUATION_ID_KEY = "reading_story_continuation_id"
+STORY_QUESTION_PREFIX = "stories:ask:"
+STORY_PICK_PREFIX = "stories:pick:"
+STORY_UNLINK_PREFIX = "stories:unlink:"
 DIRECT_STORY_LINK_PREFIX = "stories:here:"
 _GENERIC_STORY_LINK_PREFIX = "stories:link:"
 _TARGET_BUTTON = "＋ Добавить в эту историю"
@@ -26,17 +29,50 @@ def continuation_story_id(data: dict[str, object]) -> UUID | None:
 
 
 def direct_story_link_callback(story_id: UUID, reading_id: UUID) -> str:
-    callback = f"{DIRECT_STORY_LINK_PREFIX}{_compact_uuid(story_id)}:{_compact_uuid(reading_id)}"
+    return _pair_callback(DIRECT_STORY_LINK_PREFIX, story_id, reading_id)
+
+
+def story_question_callback(story_id: UUID, reading_id: UUID) -> str:
+    """Keep retry and next question attached to the same reading even after a new link."""
+    return _pair_callback(STORY_QUESTION_PREFIX, story_id, reading_id)
+
+
+def story_pick_callback(story_id: UUID, reading_id: UUID) -> str:
+    return _pair_callback(STORY_PICK_PREFIX, story_id, reading_id)
+
+
+def story_unlink_callback(story_id: UUID, reading_id: UUID) -> str:
+    return _pair_callback(STORY_UNLINK_PREFIX, story_id, reading_id)
+
+
+def _pair_callback(prefix: str, story_id: UUID, reading_id: UUID) -> str:
+    callback = f"{prefix}{_compact_uuid(story_id)}:{_compact_uuid(reading_id)}"
     if len(callback.encode("utf-8")) > 64:
         raise ValueError("story callback exceeds Telegram callback-data limit")
     return callback
 
 
 def parse_direct_story_link(data: str | None) -> tuple[UUID, UUID] | None:
+    return _parse_pair(data, DIRECT_STORY_LINK_PREFIX)
+
+
+def parse_story_question(data: str | None) -> tuple[UUID, UUID] | None:
+    return _parse_pair(data, STORY_QUESTION_PREFIX)
+
+
+def parse_story_pick(data: str | None) -> tuple[UUID, UUID] | None:
+    return _parse_pair(data, STORY_PICK_PREFIX)
+
+
+def parse_story_unlink(data: str | None) -> tuple[UUID, UUID] | None:
+    return _parse_pair(data, STORY_UNLINK_PREFIX)
+
+
+def _parse_pair(data: str | None, prefix: str) -> tuple[UUID, UUID] | None:
     raw = data or ""
-    if not raw.startswith(DIRECT_STORY_LINK_PREFIX):
+    if not raw.startswith(prefix):
         return None
-    payload = raw.removeprefix(DIRECT_STORY_LINK_PREFIX)
+    payload = raw.removeprefix(prefix)
     parts = payload.split(":")
     if len(parts) != 2:
         return None

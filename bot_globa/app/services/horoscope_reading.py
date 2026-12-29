@@ -77,6 +77,11 @@ class HoroscopePreviewRequest:
     question: str
     context: str | None = None
     reference_date: date | None = None
+    continuation_reading_id: UUID | None = None
+
+    def __post_init__(self) -> None:
+        if self.continuation_reading_id is not None and self.context is not None:
+            raise ValueError("a preview must use only one source of context")
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +173,7 @@ class HoroscopeReadingUseCase:
                 topic=persisted_topic.storage_value(),
                 question=request.question,
                 context=request.context,
+                continuation_reading_id=request.continuation_reading_id,
                 engine_version=self._persona.engine_version,
                 prompt_version=self._persona.prompt_version,
                 schema_version=self._persona.schema_version,

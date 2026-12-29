@@ -252,7 +252,7 @@ class PersonaReadingHandlers:
                     "topic_code": topic,
                 },
             )
-        await state.update_data(topic=topic)
+        await state.set_data({"topic": topic})
         await state.set_state(self._flow.states.waiting_for_question)
         await show_screen(
             callback.message,
@@ -293,6 +293,8 @@ class PersonaReadingHandlers:
         onboarding: OnboardingService,
         persona_readings: PersonaReadings,
         privacy_retention_days: int,
+        *,
+        continuation_reading_id: UUID | None = None,
     ) -> None:
         if message.from_user is None:
             return
@@ -326,6 +328,7 @@ class PersonaReadingHandlers:
             onboarding,
             persona_readings,
             context=None,
+            continuation_reading_id=continuation_reading_id,
         )
 
     async def receive_context(
@@ -638,6 +641,7 @@ class PersonaReadingHandlers:
         persona_readings: PersonaReadings,
         *,
         context: str | None,
+        continuation_reading_id: UUID | None = None,
     ) -> None:
         user = await onboarding.current_user(telegram_user_id)
         data = await state.get_data()
@@ -664,7 +668,12 @@ class PersonaReadingHandlers:
         try:
             reading_id = await bundle.use_case.create_draft(
                 user.id,
-                PersonaPreviewRequest(topic=topic, question=question, context=context),
+                PersonaPreviewRequest(
+                    topic=topic,
+                    question=question,
+                    context=context,
+                    continuation_reading_id=continuation_reading_id,
+                ),
             )
         except (LookupError, ValueError):
             await state.clear()

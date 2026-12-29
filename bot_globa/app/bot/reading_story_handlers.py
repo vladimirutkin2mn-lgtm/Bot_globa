@@ -1,18 +1,26 @@
-"""Telegram UI for manually grouping saved readings into user-owned stories."""
+"""Chronological reading history, with optional user-managed folders."""
 
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from html import escape
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from aiogram import F, Router
+from aiogram.enums import ChatType
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from app.bot import texts
 from app.bot.horoscope_flow import HOROSCOPE_FLOW, history_label
 from app.bot.persona_flows import LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW, TAROT_FLOW
-from app.bot.reading_offer import history_title
+from app.bot.reading_story_context import (
+    STORY_PICK_PREFIX,
+    STORY_UNLINK_PREFIX,
+    parse_story_pick,
+    parse_story_unlink,
+)
 from app.bot.reading_story_keyboards import (
     StoryReadingButton,
     stories_hub_keyboard,
@@ -20,8 +28,10 @@ from app.bot.reading_story_keyboards import (
     story_all_readings_keyboard,
     story_delete_confirmation_keyboard,
     story_detail_keyboard,
+    story_folders_keyboard,
     story_title_cancel_keyboard,
 )
+from app.bot.reading_update import back_to_readings
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.bot.states import ReadingStoryStates
@@ -39,6 +49,7 @@ from app.services.reading_story import (
 router = Router(name="reading-stories")
 
 _PAGE_SIZE = 6
+_DISPLAY_ZONE = ZoneInfo("Europe/Moscow")
 _TITLE_MODE_KEY = "reading_story_title_mode"
 _TITLE_STORY_KEY = "reading_story_title_id"
 _ADD_STORY_KEY = "reading_story_add_id"
@@ -82,7 +93,29 @@ _FLOW_META = {
 }
 
 
+def _private_message(callback: CallbackQuery) -> Message | None:
+    message = callback.message
+    if (
+        isinstance(message, Message)
+        and message.chat.type == ChatType.PRIVATE
+        and message.chat.id == callback.from_user.id
+    ):
+        return message
+    return None
+
+
+def _page_number(data: str | None, prefix: str) -> int | None:
+    if data is None or not data.startswith(prefix):
+        return None
+    value = data.removeprefix(prefix)
+    # Reject forged offsets before they reach the database.
+    if not (1 <= len(value) <= 7 and value.isascii() and value.isdecimal()):
+        return None
+    return int(value)
+
+
 @router.callback_query(F.data == "menu:readings")
+@router.callback_query(F.data.startswith("stories:page:"))
 async def stories_home(
     callback: CallbackQuery,
     state: FSMContext,
@@ -92,16 +125,56 @@ async def stories_home(
     reading_followups: ReadingFollowUpService,
 ) -> None:
     await callback.answer()
-    if isinstance(callback.message, Message):
-        await _show_hub(
-            callback.message,
-            callback.from_user.id,
-            state,
-            onboarding,
-            reading_stories,
-            reading_history,
-            reading_followups,
-        )
+    message = _private_message(callback)
+    if message is None:
+        return
+    page = 0 if callback.data == "menu:readings" else _page_number(callback.data, "stories:page:")
+    if page is None:
+        await message.answer("Откройте «Мои разборы» заново.")
+        return
+    await _show_hub(
+        message,
+        callback.from_user.id,
+        state,
+        onboarding,
+        reading_stories,
+        reading_history,
+        reading_followups,
+        page=page,
+    )
+
+
+@router.callback_query(F.data.startswith("stories:folders:"))
+async def story_folders(
+    callback: CallbackQuery,
+    state: FSMContext,
+    onboarding: OnboardingService,
+    reading_stories: ReadingStoryService,
+) -> None:
+    await callback.answer()
+    message = _private_message(callback)
+    if message is None:
+        return
+    await state.clear()
+    page = _page_number(callback.data, "stories:folders:")
+    user = await onboarding.current_user(callback.from_user.id)
+    if page is None or user is None or user.privacy_status != "active":
+        await message.answer(_STALE)
+        return
+    stories = await reading_stories.list_for_user(user.id)
+    page = min(page, max(0, len(stories) - 1) // _PAGE_SIZE)
+    start = page * _PAGE_SIZE
+    await show_screen(
+        message,
+        Scene.HISTORY,
+        "📖 Мои истории\n\nВы сами выбираете, какие разборы объединить по теме.",
+        reply_markup=story_folders_keyboard(
+            stories[start : start + _PAGE_SIZE],
+            page=page,
+            has_next=start + _PAGE_SIZE < len(stories),
+        ),
+        state=state,
+    )
 
 
 @router.callback_query(F.data == "stories:all")
@@ -243,6 +316,7 @@ async def save_story_title(
         state,
         reading_stories,
         reading_history,
+        reading_followups,
     )
 
 
@@ -256,29 +330,31 @@ async def open_story(
     reading_followups: ReadingFollowUpService,
 ) -> None:
     await callback.answer()
-    if not isinstance(callback.message, Message):
+    message = _private_message(callback)
+    if message is None:
         return
     parsed = _parse_story_page(callback.data, "stories:open:")
     user = await onboarding.current_user(callback.from_user.id)
-    if parsed is None or user is None:
-        await callback.message.answer(_STALE)
+    if parsed is None or user is None or user.privacy_status != "active":
+        await message.answer(_STALE)
         return
     story_id, page = parsed
     try:
         await state.clear()
         await _show_story(
-            callback.message,
+            message,
             user.id,
             story_id,
             page,
             state,
             reading_stories,
             reading_history,
+            reading_followups,
         )
     except ReadingStoryNotFoundError:
-        await callback.message.answer(_STALE)
+        await message.answer(_STALE)
         await _show_hub(
-            callback.message,
+            message,
             callback.from_user.id,
             state,
             onboarding,
@@ -311,7 +387,7 @@ async def add_reading_screen(
         await callback.message.answer(_STALE)
         return
     choices = await reading_history.list_ready_all(user.id, page=page, page_size=_PAGE_SIZE)
-    buttons = tuple(_reading_button(item, selecting=True) for item in choices.items)
+    buttons = _reading_buttons(choices.items, page=page, selecting=True)
     await state.clear()
     await state.update_data({_ADD_STORY_KEY: str(story.id)})
     await show_screen(
@@ -319,7 +395,7 @@ async def add_reading_screen(
         Scene.HISTORY,
         f"Добавить разбор в «{escape(story.title)}»\n\n"
         "Выберите готовый разбор. Если он уже связан с другой историей, связь будет "
-        "перенесена сюда; сам разбор не изменится.",
+        "перенесена сюда. Сам разбор не изменится. Время указано по Москве.",
         reply_markup=story_add_readings_keyboard(
             story.id,
             buttons,
@@ -330,74 +406,52 @@ async def add_reading_screen(
     )
 
 
-@router.callback_query(F.data.startswith("stories:pick:"))
-async def pick_reading(
+@router.callback_query(F.data.startswith(STORY_PICK_PREFIX))
+@router.callback_query(F.data.startswith(STORY_UNLINK_PREFIX))
+async def change_story_link(
     callback: CallbackQuery,
     state: FSMContext,
     onboarding: OnboardingService,
     reading_stories: ReadingStoryService,
     reading_history: ReadingHistoryService,
+    reading_followups: ReadingFollowUpService,
 ) -> None:
-    if not isinstance(callback.message, Message):
+    message = _private_message(callback)
+    if message is None:
         await callback.answer()
         return
-    reading_id = _parse_uuid(callback.data, "stories:pick:")
-    data = await state.get_data()
-    story_id = _uuid_value(data.get(_ADD_STORY_KEY))
     user = await onboarding.current_user(callback.from_user.id)
-    if reading_id is None or story_id is None or user is None:
-        await callback.answer(
-            "Откройте историю и выберите «Добавить разбор» ещё раз.", show_alert=True
+    if user is None or user.privacy_status != "active":
+        await callback.answer(_NOT_ONBOARDED, show_alert=True)
+        return
+    # Old buttons identified only a reading. Do not infer their intended folder
+    # from the latest picker or from a membership that may have moved.
+    pick = parse_story_pick(callback.data)
+    target = pick or parse_story_unlink(callback.data)
+    if target is None or (
+        pick and _uuid_value((await state.get_data()).get(_ADD_STORY_KEY)) != pick[0]
+    ):
+        await callback.answer()
+        await message.answer(
+            "Кнопка устарела. Откройте нужную историю ещё раз.", reply_markup=back_to_readings()
         )
         return
+    story_id, reading_id = target
     try:
-        await reading_stories.link_reading(user.id, story_id, reading_id)
+        if pick:
+            await reading_stories.link_reading(user.id, story_id, reading_id)
+        elif not await reading_stories.unlink_reading(user.id, story_id, reading_id):
+            await callback.answer()
+            await message.answer("В этой истории разбора уже нет.", reply_markup=back_to_readings())
+            return
     except (ReadingStoryNotFoundError, ReadingStoryReadingError):
-        await callback.answer("Разбор или история уже недоступны.", show_alert=True)
-        return
-    await callback.answer("Разбор добавлен")
-    await state.clear()
-    await _show_story(
-        callback.message,
-        user.id,
-        story_id,
-        0,
-        state,
-        reading_stories,
-        reading_history,
-    )
-
-
-@router.callback_query(F.data.startswith("stories:unlink:"))
-async def unlink_reading(
-    callback: CallbackQuery,
-    state: FSMContext,
-    onboarding: OnboardingService,
-    reading_stories: ReadingStoryService,
-    reading_history: ReadingHistoryService,
-) -> None:
-    if not isinstance(callback.message, Message):
         await callback.answer()
+        await message.answer(_STALE, reply_markup=back_to_readings())
         return
-    reading_id = _parse_uuid(callback.data, "stories:unlink:")
-    user = await onboarding.current_user(callback.from_user.id)
-    if reading_id is None or user is None:
-        await callback.answer("Связь уже недоступна.", show_alert=True)
-        return
-    story_id = await reading_stories.unlink_owned_reading(user.id, reading_id)
-    if story_id is None:
-        await callback.answer("Связь уже удалена.")
-        return
-    await callback.answer("Разбор убран из истории")
+    await callback.answer("Разбор добавлен" if pick else "Разбор убран из истории")
     await state.clear()
     await _show_story(
-        callback.message,
-        user.id,
-        story_id,
-        0,
-        state,
-        reading_stories,
-        reading_history,
+        message, user.id, story_id, 0, state, reading_stories, reading_history, reading_followups
     )
 
 
@@ -460,7 +514,7 @@ async def prompt_story_delete(
         Scene.HISTORY,
         f"Удалить историю «{escape(story.title)}»?\n\n"
         "Удалится только эта история, её название и связи. Сами разборы останутся "
-        "доступны в «Все разборы».",
+        "доступны в «Моих разборах».",
         reply_markup=story_delete_confirmation_keyboard(story.id),
         state=state,
     )
@@ -481,61 +535,70 @@ async def _show_hub(
     reading_stories: ReadingStoryService,
     reading_history: ReadingHistoryService,
     reading_followups: ReadingFollowUpService,
+    *,
+    page: int = 0,
 ) -> None:
     await state.clear()
     user = await onboarding.current_user(telegram_user_id)
-    if user is None:
+    if user is None or user.privacy_status != "active":
         await message.answer(_NOT_ONBOARDED)
         return
-    stories = await reading_stories.list_for_user(user.id)
-    recent_readings = await _recent_reading_buttons(
-        user.id,
-        reading_history,
-        reading_followups,
-    )
-    text = "📚 Мои разборы"
-    if recent_readings:
-        text += "\n\nПоследние разборы — сверху. 🟢 означает, что сеанс ещё можно продолжить."
-    if stories:
-        text += "\n\nНиже — истории: группы связанных разборов по одной теме."
-    elif recent_readings:
-        text += "\n\nИсторий пока нет — при желании объедините связанные разборы по одной теме."
-    else:
-        text += "\n\nГотовых разборов и историй пока нет."
-    text += "\n\nИстории создаёте только вы: Numa ничего не объединяет сама."
+    choices = await reading_history.list_ready_all(user.id, page=page, page_size=_PAGE_SIZE)
+    if page and not choices.items:
+        # A saved page can disappear after deletion or retention cleanup.
+        choices = await reading_history.list_ready_all(user.id, page=0, page_size=_PAGE_SIZE)
+    buttons = await _annotated_buttons(user.id, choices.items, choices.page, reading_followups)
+    has_stories = await reading_stories.has_stories(user.id)
+    text = "📚 Мои разборы\n\n"
+    text += _legend(buttons) if buttons else "Здесь появятся ваши готовые разборы."
     await show_screen(
         message,
-        Scene.HISTORY if recent_readings or stories else Scene.HISTORY_EMPTY,
+        Scene.HISTORY if buttons or has_stories else Scene.HISTORY_EMPTY,
         text,
-        reply_markup=stories_hub_keyboard(stories, recent_readings=recent_readings),
+        reply_markup=stories_hub_keyboard(
+            buttons, has_stories=has_stories, page=choices.page, has_next=choices.has_next
+        ),
         state=state,
     )
 
 
-async def _recent_reading_buttons(
+def _legend(buttons: Sequence[StoryReadingButton]) -> str:
+    lines = ["Сначала новые разборы. Время московское."]
+    if any(button.active_followup for button in buttons):
+        lines.append("🟢 Можно задать вопрос без доплаты.")
+    if any(button.full and not button.active_followup for button in buttons):
+        lines.append("🔓 Полный разбор можно открыть снова без списания.")
+    return "\n".join(lines)
+
+
+def _reading_buttons(
+    items: Sequence[ReadingHistoryChoice], *, page: int, selecting: bool = False
+) -> tuple[StoryReadingButton, ...]:
+    buttons = [_reading_button(item, selecting=selecting) for item in items]
+    # Two readings can finish in the same minute. Keep callbacks bound to IDs.
+    counts = Counter(button.label for button in buttons)
+    return tuple(
+        replace(button, title=f"№{index} · {button.title}") if counts[button.label] > 1 else button
+        for index, button in enumerate(buttons, start=page * _PAGE_SIZE + 1)
+    )
+
+
+async def _annotated_buttons(
     user_id: UUID,
-    reading_history: ReadingHistoryService,
+    items: Sequence[ReadingHistoryChoice],
+    page: int,
     reading_followups: ReadingFollowUpService,
 ) -> tuple[StoryReadingButton, ...]:
-    choices = await reading_history.list_ready_all(user_id, page=0, page_size=3)
-    buttons: list[StoryReadingButton] = []
-    for item in choices.items:
-        button = _reading_button(item)
-        followup = await reading_followups.inspect(
-            reading_id=item.reading_id,
-            user_id=user_id,
-        )
-        buttons.append(
-            StoryReadingButton(
-                reading_id=button.reading_id,
-                label=button.label,
-                open_callback=button.open_callback,
-                active_followup=_has_active_followup(
-                    followup.status,
-                    followup.remaining_questions,
-                ),
+    buttons = []
+    for button in _reading_buttons(items, page=page):
+        if button.full:
+            followup = await reading_followups.inspect(
+                reading_id=button.reading_id, user_id=user_id
             )
-        )
+            if _has_active_followup(followup.status, followup.remaining_questions):
+                buttons.append(replace(button, active_followup=True))
+                continue
+        buttons.append(button)
     return tuple(buttons)
 
 
@@ -557,6 +620,7 @@ async def _show_story(
     state: FSMContext,
     reading_stories: ReadingStoryService,
     reading_history: ReadingHistoryService,
+    reading_followups: ReadingFollowUpService,
 ) -> None:
     story = await reading_stories.get(user_id, story_id)
     metadata = await reading_history.ready_metadata(user_id, story.reading_ids)
@@ -564,11 +628,10 @@ async def _show_story(
     visible_page = min(max(page, 0), max_page)
     start = visible_page * _PAGE_SIZE
     visible = metadata[start : start + _PAGE_SIZE]
-    buttons = tuple(_reading_button(item) for item in visible)
+    buttons = await _annotated_buttons(user_id, visible, visible_page, reading_followups)
     count = len(metadata)
     body = f"📖 <b>{escape(story.title)}</b>\n\n" + (
-        f"Связано разборов: {count}. Нажмите на разбор, чтобы открыть его; ✕ убирает "
-        "только связь с этой историей."
+        f"Выберите разбор. ✕ убирает его только из этой истории.\n\n{_legend(buttons)}"
         if count
         else "Здесь пока нет разборов. Добавьте любой готовый разбор вручную."
     )
@@ -588,21 +651,20 @@ async def _show_story(
 
 def _reading_button(item: ReadingHistoryChoice, *, selecting: bool = False) -> StoryReadingButton:
     meta = _FLOW_META.get(item.persona_code)
+    local = item.created_at.astimezone(_DISPLAY_ZONE)
     if meta is None:
-        label = f"Разбор · {item.created_at:%d.%m.%Y}"
+        label = f"{local:%d.%m.%Y %H:%M} · Разбор"
         callback = f"stories:unavailable:{item.reading_id}"
     else:
         if item.persona_code == HOROSCOPE_FLOW.persona_code:
-            label = f"{meta.emoji} {history_label(item.topic, item.created_at)}"
+            # A forecast has a frozen target date, distinct from its creation time.
+            label = f"{meta.emoji} {local:%H:%M} · {history_label(item.topic, local)}"
         else:
             topic = meta.topic_labels.get(item.topic, meta.fallback)
-            label = f"{meta.emoji} {topic} · {item.created_at:%d.%m.%Y}"
+            label = f"{meta.emoji} {local:%d.%m.%Y %H:%M} · {topic}"
         callback = f"{meta.namespace}:history:open:{item.reading_id}"
-    if len(label) > 52:
-        label = f"{label[:51].rstrip()}…"
-    if meta is not None and not selecting:
-        label = history_title(label, item.status)
-    return StoryReadingButton(item.reading_id, label, callback)
+    full = meta is not None and not selecting and item.status == "full_ready"
+    return StoryReadingButton(item.reading_id, label, callback, full=full)
 
 
 def _parse_uuid(data: str | None, prefix: str) -> UUID | None:
@@ -623,6 +685,8 @@ def _parse_story_page(data: str | None, prefix: str) -> tuple[UUID, int] | None:
     story_raw, separator, page_raw = value.rpartition(":")
     if not separator:
         story_raw, page_raw = value, "0"
+    if len(page_raw) > 7:
+        return None
     try:
         story_id = UUID(story_raw)
         page = int(page_raw)
