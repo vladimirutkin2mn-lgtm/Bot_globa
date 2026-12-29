@@ -37,6 +37,7 @@ from app.bot.reading_renderer import (
     render_reveal,
 )
 from app.bot.reading_story_context import continuation_story_id, target_story_keyboard
+from app.bot.reading_unlock_guard import mark_full_delivered
 from app.bot.scene_media import Scene, answer_scene
 from app.bot.screen import forget_screen, show_screen, show_thinking
 from app.bot.tarot_art import card_art
@@ -861,15 +862,20 @@ class PersonaReadingHandlers:
                 outcome.reading_id,
             ),
             Scene.FULL_READING,
+            paid_reading_id=outcome.reading_id,
         )
         if offer_memory:
-            await show_screen(
-                message,
-                Scene.MEMORY_DISABLED,
-                texts.MEMORY_CONSENT_OFFER,
-                state=state,
-                reply_markup=memory_disabled_keyboard(),
-            )
+            # This optional screen must not cause the inbox to retry a delivered reading.
+            try:
+                await show_screen(
+                    message,
+                    Scene.MEMORY_DISABLED,
+                    texts.MEMORY_CONSENT_OFFER,
+                    state=state,
+                    reply_markup=memory_disabled_keyboard(),
+                )
+            except Exception:
+                logger.warning("paid_reading_memory_offer_failed")
 
     async def _answer_unavailable(self, message: Message, state: FSMContext) -> None:
         await show_screen(
@@ -902,6 +908,8 @@ async def _send_chunks(
     chunks: tuple[str, ...],
     markup: InlineKeyboardMarkup,
     scene: Scene,
+    *,
+    paid_reading_id: UUID | None = None,
 ) -> None:
     """Deliver a reading as an artifact: never edited away, keyboard on the last chunk.
 
@@ -915,7 +923,14 @@ async def _send_chunks(
             await answer_scene(message, scene, chunk, reply_markup=reply_markup)
         else:
             await message.answer(chunk, reply_markup=reply_markup)
-    await forget_screen(state)
+    if chunks and paid_reading_id is not None:
+        await mark_full_delivered(state, paid_reading_id)
+        try:
+            await forget_screen(state)
+        except Exception:
+            logger.warning("paid_reading_screen_cleanup_failed")
+    else:
+        await forget_screen(state)
 
 
 def _reading_id(data: str | None, prefix: str) -> UUID | None:

@@ -9,6 +9,7 @@ import pytest
 from app.db.reading_models import Reading
 from app.domain.reading import ReadingAccess, ReadingStatus
 from app.domain.reading_result import ReadingResult
+from app.repositories.readings import FullAccessPromotion
 from app.services.credits_service import (
     CreditsService,
     RefundOutcome,
@@ -72,15 +73,15 @@ class FakeReadings:
     ) -> dict[str, object] | None:
         return None
 
-    async def promote_full_access(
+    async def promote_full_access_with_status(
         self,
         reading_id: UUID,
         user_id: UUID,
         cost_units: int,
         transaction_id: UUID,
-    ) -> Reading:
+    ) -> FullAccessPromotion:
         self.promotions += 1
-        return cast("Reading", SimpleNamespace())
+        return FullAccessPromotion(cast("Reading", SimpleNamespace()), newly_unlocked=True)
 
 
 class StubMonetizedReadingService(MonetizedReadingService):

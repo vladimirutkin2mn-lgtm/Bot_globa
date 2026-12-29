@@ -9,7 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.db.reading_models import Reading
 from app.domain.reading import ReadingDraftRequest, ReadingSymbolInput
 from app.providers.analytics import OracleProductEvent
-from app.repositories.readings import ReadingSource, SqlAlchemyReadingRepository
+from app.repositories.readings import (
+    FullAccessPromotion,
+    ReadingSource,
+    SqlAlchemyReadingRepository,
+)
 from app.services.oracle_product_analytics import (
     OracleAnalyticsValue,
     OracleProductAnalytics,
@@ -127,6 +131,18 @@ class ReadingService:
         cost_units: int,
         transaction_id: UUID,
     ) -> Reading:
+        promotion = await self.promote_full_access_with_status(
+            reading_id, user_id, cost_units, transaction_id
+        )
+        return promotion.reading
+
+    async def promote_full_access_with_status(
+        self,
+        reading_id: UUID,
+        user_id: UUID,
+        cost_units: int,
+        transaction_id: UUID,
+    ) -> FullAccessPromotion:
         async with self._sessions.begin() as session:
             return await self._repository(session).promote_full_access(
                 reading_id,

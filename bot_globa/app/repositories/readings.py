@@ -22,6 +22,12 @@ from app.services.sensitive_content import ContentPurpose, SensitiveContentCiphe
 
 
 @dataclass(frozen=True)
+class FullAccessPromotion:
+    reading: Reading
+    newly_unlocked: bool
+
+
+@dataclass(frozen=True)
 class ReadingSource:
     question: str
     context: str | None
@@ -234,7 +240,8 @@ class SqlAlchemyReadingRepository:
         user_id: UUID,
         cost_units: int,
         transaction_id: UUID,
-    ) -> Reading:
+    ) -> FullAccessPromotion:
+        """Determine the transition under the same lock that protects paid access."""
         if cost_units < 1:
             raise ValueError("paid reading cost must be positive")
         reading = await self._required_locked(reading_id, user_id)
@@ -268,7 +275,7 @@ class SqlAlchemyReadingRepository:
                 and reading.cost_units == cost_units
                 and reading.access_level == ReadingAccess.FULL.value
             ):
-                return reading
+                return FullAccessPromotion(reading, newly_unlocked=False)
             raise ValueError("reading full access transaction mismatch")
         ensure_reading_transition(ReadingStatus(reading.status), ReadingStatus.FULL_READY)
         reading.status = ReadingStatus.FULL_READY.value
@@ -282,7 +289,7 @@ class SqlAlchemyReadingRepository:
             reactivate_no_consent=True,
         )
         await self._session.flush()
-        return reading
+        return FullAccessPromotion(reading, newly_unlocked=True)
 
     async def fail_generation(self, reading_id: UUID, user_id: UUID, failure_code: str) -> Reading:
         reading = await self._required_locked(reading_id, user_id)
