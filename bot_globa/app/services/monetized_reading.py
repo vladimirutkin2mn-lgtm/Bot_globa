@@ -12,6 +12,7 @@ from app.db.reading_models import Reading
 from app.domain.horoscope import AstrologyReadingResult
 from app.domain.reading import ReadingAccess, ReadingStatus
 from app.domain.reading_result import ReadingResult
+from app.repositories.readings import FullAccessPromotion
 from app.services.credits_service import CreditsService, RefundOutcome, SpendOutcome
 from app.services.numa_reading_funnel_signal import (
     ReadingFunnelOutcome,
@@ -24,13 +25,13 @@ from app.services.stored_reading_result import owned_reading_query, validate_sto
 class PaidReadingStore(Protocol):
     async def load_result(self, reading_id: UUID, user_id: UUID) -> dict[str, object] | None: ...
 
-    async def promote_full_access(
+    async def promote_full_access_with_status(
         self,
         reading_id: UUID,
         user_id: UUID,
         cost_units: int,
         transaction_id: UUID,
-    ) -> Reading: ...
+    ) -> FullAccessPromotion: ...
 
 
 class MonetizedReadingStatus(StrEnum):
@@ -114,7 +115,7 @@ class MonetizedReadingService:
             return MonetizedReadingResult(MonetizedReadingStatus.NOT_FOUND)
 
         try:
-            await self._readings.promote_full_access(
+            promotion = await self._readings.promote_full_access_with_status(
                 reading_id,
                 user_id,
                 self._price,
@@ -132,6 +133,8 @@ class MonetizedReadingService:
                 raise
         except Exception:
             return await self._refund_result(state, spent.transaction_id)
+        if not promotion.newly_unlocked:
+            return MonetizedReadingResult(MonetizedReadingStatus.FULL_COMPLETED, result)
         record_reading_funnel_signal(
             ReadingFunnelOutcome.FULL_UNLOCKED,
             reading_id,

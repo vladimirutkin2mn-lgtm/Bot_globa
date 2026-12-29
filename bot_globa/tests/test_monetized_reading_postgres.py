@@ -18,6 +18,7 @@ from app.domain.reading_result import (
     ReadingSymbolResult,
     ShareCardPayload,
 )
+from app.repositories.readings import FullAccessPromotion
 from app.services.credits_service import CreditsService
 from app.services.monetized_reading import MonetizedReadingService, MonetizedReadingStatus
 from app.services.reading_history import ReadingHistoryService
@@ -187,7 +188,9 @@ class FailingPromotionStore:
     async def load_result(self, reading_id: object, user_id: object) -> dict[str, object] | None:
         return await self._delegate.load_result(reading_id, user_id)  # type: ignore[arg-type]
 
-    async def promote_full_access(self, *args: object, **kwargs: object) -> Reading:
+    async def promote_full_access_with_status(
+        self, *args: object, **kwargs: object
+    ) -> FullAccessPromotion:
         raise RuntimeError("simulated promotion failure")
 
 

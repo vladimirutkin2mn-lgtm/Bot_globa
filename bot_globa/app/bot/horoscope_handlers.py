@@ -32,6 +32,7 @@ from app.bot.persona_flow import (
     UNLOCKING,
 )
 from app.bot.reading_story_context import continuation_story_id, target_story_keyboard
+from app.bot.reading_unlock_guard import mark_full_delivered
 from app.bot.scene_media import Scene
 from app.bot.screen import send_artifact, show_screen
 from app.bot.states import HoroscopeStates
@@ -1421,14 +1422,20 @@ class HoroscopeHandlers:
                 )
             else:
                 await message.answer(chunk, reply_markup=reply_markup)
+        if full and chunks:
+            await mark_full_delivered(state, outcome.reading_id)
         if offer_memory:
-            await show_screen(
-                message,
-                Scene.MEMORY_DISABLED,
-                texts.MEMORY_CONSENT_OFFER,
-                reply_markup=memory_disabled_keyboard(),
-                state=state,
-            )
+            # This optional screen must not cause the inbox to retry a delivered reading.
+            try:
+                await show_screen(
+                    message,
+                    Scene.MEMORY_DISABLED,
+                    texts.MEMORY_CONSENT_OFFER,
+                    reply_markup=memory_disabled_keyboard(),
+                    state=state,
+                )
+            except Exception:
+                logger.warning("paid_reading_memory_offer_failed")
 
     async def _answer_unavailable(self, message: Message, state: FSMContext) -> None:
         await show_screen(

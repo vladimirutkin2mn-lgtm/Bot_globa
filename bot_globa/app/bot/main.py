@@ -34,6 +34,7 @@ from app.bot.reading_safety_middleware import ReadingSafetyHandoffMiddleware
 from app.bot.reading_story_continuation_handlers import router as reading_story_continuation_router
 from app.bot.reading_story_handlers import router as reading_story_router
 from app.bot.reading_story_link_handlers import router as reading_story_link_router
+from app.bot.reading_unlock_guard import ReadingUnlockGuard
 from app.bot.refund_handlers import router as refund_router
 from app.bot.subscription_handlers import router as subscription_router
 from app.bot.telegram_stars_handlers import router as telegram_stars_router
@@ -215,6 +216,7 @@ def create_dispatcher(
     followup_navigation = FollowUpNavigationMiddleware()
     dispatcher.message.outer_middleware(followup_navigation)
     dispatcher.callback_query.outer_middleware(followup_navigation)
+    dispatcher.callback_query.outer_middleware(ReadingUnlockGuard())
     dispatcher.update.outer_middleware(TelegramObservabilityMiddleware(reporter))
     dispatcher.update.outer_middleware(dependency_middleware)
 
