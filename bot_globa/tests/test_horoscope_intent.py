@@ -39,7 +39,10 @@ async def test_daily_intent_survives_state_transitions_and_is_consumed_on_resume
 
     assert resumed is True
     assert await state.get_state() == HoroscopeStates.waiting_for_question.state
-    assert await state.get_data() == {"topic": "day_forecast"}
+    assert await state.get_data() == {
+        "topic": "day_forecast",
+        horoscope_intent.DAY_FOCUS_MENU: True,
+    }
     screen.assert_awaited_once()
     awaited = screen.await_args
     assert awaited is not None

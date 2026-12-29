@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.db.reading_models import Reading
 from app.domain.reading import ReadingDraftRequest, ReadingSymbolInput
 from app.providers.analytics import OracleProductEvent
+from app.repositories.personal_day import personal_day_reading
 from app.repositories.readings import (
     FullAccessPromotion,
     ReadingSource,
@@ -64,15 +65,32 @@ class ReadingService:
 
     async def create_draft(self, user_id: UUID, request: ReadingDraftRequest) -> Reading:
         async with self._sessions.begin() as session:
+            # Keep the same lock order for all entries: admission, owner, reading.
+            # The controls count created rows. A replay does not consume another slot.
+            decision = None
             if self._release_controls is not None:
                 decision = await self._release_controls.authorize_draft(session, user_id, request)
-                if not decision.allowed:
+                if not decision.allowed and decision.code not in {
+                    OracleReleaseDecisionCode.RATE_LIMITED,
+                    OracleReleaseDecisionCode.SPEND_CAP_REACHED,
+                }:
                     raise OracleReleaseUnavailableError(decision.code)
             repository = self._repository(session)
             persona = await repository.enabled_persona(request.persona_code)
             if persona is None:
                 raise PersonaUnavailableError("reading persona is unavailable")
-            reading = await repository.create_draft(user_id, persona, request)
+            reading_id = None
+            if request.personal_day_focus is not None:
+                reading_id, existing = await personal_day_reading(
+                    session, user_id, persona.id, request.topic, request.personal_day_focus
+                )
+                if existing is not None:
+                    return existing
+            if decision is not None and not decision.allowed:
+                raise OracleReleaseUnavailableError(decision.code)
+            reading = await repository.create_draft(
+                user_id, persona, request, reading_id=reading_id
+            )
         await self._track(
             user_id,
             OracleProductEvent.READING_STARTED,

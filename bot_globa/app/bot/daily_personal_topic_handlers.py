@@ -34,6 +34,7 @@ def is_personal_day_context(data: dict[str, object]) -> bool:
 
     return (
         data.get("topic") == horoscope_intent.DAY_FORECAST_INTENT
+        and data.get(horoscope_intent.DAY_FOCUS_MENU) is True
         and STORY_CONTINUATION_ID_KEY not in data
     )
 
@@ -75,7 +76,11 @@ async def choose_personal_day_focus(
     """Generate the normal day forecast from a safe one-tap focus."""
 
     await callback.answer()
-    if not isinstance(callback.message, Message):
+    if (
+        not isinstance(callback.message, Message)
+        or callback.message.chat.type != "private"
+        or callback.message.chat.id != callback.from_user.id
+    ):
         return
     if not await ensure_consent(
         callback.message,
@@ -92,8 +97,7 @@ async def choose_personal_day_focus(
         return
 
     focus = (callback.data or "").removeprefix(_FOCUS_PREFIX)
-    question = horoscope_intent.PERSONAL_DAILY_FOCUS_QUESTIONS.get(focus)
-    if question is None:
+    if focus not in horoscope_intent.PERSONAL_DAILY_FOCUS_QUESTIONS:
         await show_screen(
             callback.message,
             Scene.QUESTION,
@@ -103,7 +107,6 @@ async def choose_personal_day_focus(
         )
         return
 
-    await state.update_data(question=question)
     await HoroscopeHandlers()._generate(
         callback.message,
         callback.from_user.id,
@@ -112,6 +115,7 @@ async def choose_personal_day_focus(
         horoscope_use_case,
         horoscope_renderer,
         context=None,
+        personal_day_focus=focus,
         price_label=reading_full_price_label,
         oracle_memory=oracle_memory,
     )
@@ -125,6 +129,13 @@ async def ask_custom_personal_day_question(
     """Switch from one-tap focuses to the existing free-form safety-checked intake."""
 
     await callback.answer()
-    if not isinstance(callback.message, Message):
+    if (
+        not isinstance(callback.message, Message)
+        or callback.message.chat.type != "private"
+        or callback.message.chat.id != callback.from_user.id
+    ):
         return
+    data = await state.get_data()
+    if is_personal_day_context(data):
+        await state.update_data({horoscope_intent.DAY_FOCUS_MENU: False})
     await _restore_current_question(callback.message, state)

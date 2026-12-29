@@ -17,6 +17,7 @@ from app.domain.oracle_safety import (
     OracleSafetyAction,
 )
 from app.domain.persona import PersonaDefinition, PersonaEngine, persona_definition
+from app.domain.personal_day import PERSONAL_DAILY_FOCUS_QUESTIONS
 from app.domain.reading import ReadingDraftRequest
 from app.services.daily_horoscope import DailyHoroscopePreferenceService
 from app.services.horoscope_generation import (
@@ -58,6 +59,8 @@ class HoroscopePreviewGeneration(Protocol):
         self,
         reading_id: UUID,
         user_id: UUID,
+        *,
+        allow_retry: bool = True,
     ) -> HoroscopeGenerationResult: ...
 
 
@@ -78,10 +81,18 @@ class HoroscopePreviewRequest:
     context: str | None = None
     reference_date: date | None = None
     continuation_reading_id: UUID | None = None
+    personal_day_focus: str | None = None
 
     def __post_init__(self) -> None:
         if self.continuation_reading_id is not None and self.context is not None:
             raise ValueError("a preview must use only one source of context")
+        if self.personal_day_focus is not None and (
+            self.topic is not HoroscopeScope.DAY_FORECAST
+            or self.context is not None
+            or self.continuation_reading_id is not None
+            or PERSONAL_DAILY_FOCUS_QUESTIONS.get(self.personal_day_focus) != self.question
+        ):
+            raise ValueError("invalid personal day preset")
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,21 +185,28 @@ class HoroscopeReadingUseCase:
                 question=request.question,
                 context=request.context,
                 continuation_reading_id=request.continuation_reading_id,
+                personal_day_focus=request.personal_day_focus,
                 engine_version=self._persona.engine_version,
                 prompt_version=self._persona.prompt_version,
                 schema_version=self._persona.schema_version,
                 cost_units=0,
             ),
         )
-        return await self.generate_existing_preview(reading.id, user_id)
+        return await self.generate_existing_preview(
+            reading.id, user_id, allow_retry=request.personal_day_focus is None
+        )
 
     async def generate_existing_preview(
         self,
         reading_id: UUID,
         user_id: UUID,
+        *,
+        allow_retry: bool = True,
     ) -> HoroscopePreviewOutcome:
         await self._reserve_if_possible(user_id, reading_id)
-        generation = await self._generation.generate_preview(reading_id, user_id)
+        generation = await self._generation.generate_preview(
+            reading_id, user_id, allow_retry=allow_retry
+        )
         visibility = (
             ReadingPreviewVisibility.PREVIEW
             if self._entitlements is None

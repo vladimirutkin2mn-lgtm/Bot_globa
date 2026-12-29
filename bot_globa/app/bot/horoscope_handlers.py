@@ -1327,18 +1327,34 @@ class HoroscopeHandlers:
         price_label: str,
         oracle_memory: OracleMemoryService | None,
         continuation_reading_id: UUID | None = None,
+        personal_day_focus: str | None = None,
     ) -> None:
         user = await onboarding.current_user(telegram_user_id)
         data = await state.get_data()
         topic = data.get("topic")
-        question = data.get("question")
         story_id = continuation_story_id(data)
+        if personal_day_focus is not None:
+            # Another button can change the FSM while onboarding resolves this click.
+            if (
+                topic != horoscope_intent.DAY_FORECAST_INTENT
+                or story_id is not None
+                or data.get(horoscope_intent.DAY_FOCUS_MENU) is not True
+            ):
+                return
+            question = horoscope_intent.PERSONAL_DAILY_FOCUS_QUESTIONS.get(personal_day_focus)
+        else:
+            question = data.get("question")
         if user is None or not isinstance(topic, str) or not isinstance(question, str):
             await state.clear()
             await self._answer_unavailable(message, state)
             return
         await state.set_state(HoroscopeStates.generating)
-        await show_screen(message, Scene.GENERATING, HOROSCOPE_FLOW.texts.processing, state=state)
+        notice = (
+            "Открываю прогноз на сегодня…"
+            if personal_day_focus is not None
+            else HOROSCOPE_FLOW.texts.processing
+        )
+        await show_screen(message, Scene.GENERATING, notice, state=state)
         try:
             outcome = await use_case.create_preview(
                 user.id,
@@ -1347,6 +1363,7 @@ class HoroscopeHandlers:
                     question=question,
                     context=context,
                     continuation_reading_id=continuation_reading_id,
+                    personal_day_focus=personal_day_focus,
                 ),
             )
         except (LookupError, ValueError, PermissionError):

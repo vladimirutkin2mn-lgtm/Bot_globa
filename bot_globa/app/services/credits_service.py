@@ -270,6 +270,9 @@ class CreditsService:
         expected_cost: int,
     ) -> RefundOutcome:
         async with self._sessions.begin() as session:
+            # The refund insert takes a foreign-key lock on the owner. Follow
+            # spend/replay order even if the account is no longer active.
+            await session.scalar(select(User.id).where(User.id == user_id).with_for_update())
             reading = await session.scalar(
                 select(Reading)
                 .where(Reading.id == reading_id, Reading.user_id == user_id)

@@ -72,6 +72,8 @@ class SqlAlchemyReadingRepository:
         user_id: UUID,
         persona: Persona,
         request: ReadingDraftRequest,
+        *,
+        reading_id: UUID | None = None,
     ) -> Reading:
         user = await self._session.scalar(
             select(User)
@@ -93,6 +95,7 @@ class SqlAlchemyReadingRepository:
             context = {"continuation_reading_id": str(request.continuation_reading_id)}
             context_version = CONTINUATION_CONTEXT_VERSION
         reading = Reading(
+            id=reading_id,
             user_id=user_id,
             persona_id=persona.id,
             topic=request.topic,

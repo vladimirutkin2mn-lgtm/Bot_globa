@@ -6,7 +6,6 @@ intake. The code is consumed once the original horoscope screen is restored.
 """
 
 from dataclasses import dataclass
-from types import MappingProxyType
 from uuid import UUID
 
 from aiogram.fsm.context import FSMContext
@@ -19,24 +18,19 @@ from app.bot.reading_update import prompt_for_change
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.bot.states import HoroscopeStates
+from app.domain import personal_day
 
+PERSONAL_DAILY_FOCUS_QUESTIONS = personal_day.PERSONAL_DAILY_FOCUS_QUESTIONS
 PENDING_HOROSCOPE_INTENT_KEY = "horoscope_pending_intent"
 _STORY_INTENT = "story"
 UPDATE_INTENT = "reading_update"
 DAY_FORECAST_INTENT = "day_forecast"
+DAY_FOCUS_MENU = "day_focus_menu"
 
 PERSONAL_DAILY_PROMPT = (
     "✨ Сегодня для вас\n\n"
     "Выберите, на что посмотреть в первую очередь. Можно взять готовую тему или задать свой "
     "вопрос — не нужно формулировать его «правильно»."
-)
-PERSONAL_DAILY_FOCUS_QUESTIONS = MappingProxyType(
-    {
-        "love": "Что сегодня особенно важно учитывать в отношениях?",
-        "work": "Что сегодня особенно важно учитывать в работе?",
-        "money": "Что сегодня особенно важно учитывать в деньгах и финансовых решениях?",
-        "general": "Что сегодня особенно важно учитывать в течение дня?",
-    }
 )
 
 
@@ -148,7 +142,9 @@ async def resume_horoscope_intent(message: Message, state: FSMContext) -> bool:
     if intent is None:
         return False
     await state.clear()
-    await state.update_data(topic=intent.topic)
+    await state.set_data(
+        {"topic": intent.topic, DAY_FOCUS_MENU: intent.topic == DAY_FORECAST_INTENT}
+    )
     await state.set_state(HoroscopeStates.waiting_for_question)
     await show_screen(
         message,
