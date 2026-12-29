@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.main import create_app
-from app.bot.public_share_handlers import answer_daily_share_inline
+from app.bot.public_share_handlers import answer_daily_share_inline, parse_daily_share_inline_query
 from app.db.daily_horoscope_models import DailyHoroscopeSnapshotRow
 from app.services.daily_horoscope_ai_editor import DAILY_AI_METHOD_VERSION
 from app.services.daily_horoscope_editorial import build_editorial_daily_horoscope
@@ -72,6 +72,11 @@ async def test_telegram_and_http_serve_only_the_saved_public_theme(payment_db: S
             assert response.content != render(DAY)
             wrong = url.replace(daily_share_theme_hash(THEME), daily_share_theme_hash("other"))
             assert (await client.get(wrong)).status_code == 404
+        with patch.object(
+            app.state.daily_share_themes, "get", side_effect=SQLAlchemyError("offline")
+        ):
+            failure = await client.get(photo.photo_url)
+            assert failure.status_code == 503 and failure.headers["cache-control"] == "no-store"
         async with payment_db.begin() as session:
             row = await session.get(DailyHoroscopeSnapshotRow, DAY)
             assert row is not None
@@ -122,3 +127,26 @@ async def test_picker_database_error_is_not_cached_as_an_alternate_forecast() ->
     query.answer.assert_awaited_once()
     assert query.answer.await_args.args[0] == []
     assert query.answer.await_args.kwargs["cache_time"] == 0
+
+
+@pytest.mark.parametrize("day", [date.min, date.max])
+async def test_unsupported_calendar_dates_do_not_start_public_rendering(day: date) -> None:
+    app = create_app()
+    assert parse_daily_share_inline_query(f"daily-v9:{day}") is None
+    assert parse_daily_share_inline_query(f"daily:{day}") is None
+    with (
+        patch("app.api.share_assets.render_daily_share_card") as card,
+        patch("app.api.share_assets.render_daily_share_thumbnail") as thumb,
+        patch.object(app.state.daily_share_themes, "get") as lookup,
+    ):
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="https://numa.test"
+        ) as client:
+            paths = [f"v{version}/{day}.jpg" for version in (3, 5, 6, 7, 8)]
+            paths.extend([f"v8/{day}-thumb.jpg", f"v9/{day}/{daily_share_theme_hash(THEME)}.jpg"])
+            for path in paths:
+                assert (await client.get("/public/share/numa-daily-" + path)).status_code == 404
+        card.assert_not_called()
+        thumb.assert_not_called()
+        lookup.assert_not_called()
+    await app.state.db_engine.dispose()

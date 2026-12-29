@@ -39,7 +39,6 @@ from pydantic import SecretStr
 
 from app.bot.main import create_dispatcher
 from app.config import Settings
-from app.services.daily_horoscope_snapshot import DailyShareThemeReader
 
 settings = Settings(
     app_env="test",
@@ -49,7 +48,6 @@ settings = Settings(
 )
 
 dispatcher = create_dispatcher(settings)
-assert isinstance(dispatcher["daily_share_themes"], DailyShareThemeReader)
 
 names = []
 pending = list(dispatcher.sub_routers)

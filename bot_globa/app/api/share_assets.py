@@ -15,6 +15,7 @@ from app.services.daily_share_card import (
     daily_share_theme_hash,
     render_daily_share_card,
     render_daily_share_thumbnail,
+    supported_daily_share_date,
 )
 
 router = APIRouter()
@@ -61,10 +62,14 @@ def _jpeg_response(payload: bytes) -> Response:
 
 
 def _render_dynamic_daily_share_card(forecast_date: date) -> Response:
+    if not supported_daily_share_date(forecast_date):
+        raise HTTPException(status_code=404)
     return _jpeg_response(render_daily_share_card(forecast_date))
 
 
 def _render_dynamic_daily_share_thumbnail(forecast_date: date) -> Response:
+    if not supported_daily_share_date(forecast_date):
+        raise HTTPException(status_code=404)
     return _jpeg_response(render_daily_share_thumbnail(forecast_date))
 
 
@@ -150,7 +155,11 @@ async def _published_daily_asset(
         day = date.fromisoformat(forecast_date)
     except ValueError:
         raise HTTPException(status_code=404) from None
-    if day.isoformat() != forecast_date or not re.fullmatch("[0-9a-f]{16}", theme_hash):
+    if (
+        not supported_daily_share_date(day)
+        or day.isoformat() != forecast_date
+        or not re.fullmatch("[0-9a-f]{16}", theme_hash)
+    ):
         raise HTTPException(status_code=404)
 
     reader: DailyShareThemeReader = request.app.state.daily_share_themes

@@ -33,6 +33,11 @@ _HEADLINE_MAX_WIDTH = 936
 _BOTTOM_SAFE_AREA = 120
 
 
+def supported_daily_share_date(day: date) -> bool:
+    """Keep public calendar calculations away from datetime and ephemeris limits."""
+    return 2000 <= day.year <= 2100
+
+
 def daily_share_card_theme(forecast_date: date) -> str:
     """Return the exact theme used by the daily horoscope for this date."""
 
@@ -66,7 +71,7 @@ def load_daily_share_font(
 
 @lru_cache(maxsize=64)
 def render_daily_share_card(forecast_date: date, theme: str | None = None) -> bytes:
-    """Render one immutable premium-editorial baseline JPEG for a forecast date."""
+    """Render a public JPEG using the selected theme for a forecast date."""
 
     if theme is None:
         theme = daily_share_card_theme(forecast_date)

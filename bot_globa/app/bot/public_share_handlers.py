@@ -41,6 +41,7 @@ from app.services.daily_share_card import (
     DAILY_SHARE_V9_THUMBNAIL_ROUTE,
     daily_share_card_theme,
     daily_share_theme_hash,
+    supported_daily_share_date,
 )
 from app.services.numa_product_analytics import NumaProductAnalytics, ProductAttribution
 from app.services.onboarding import OnboardingService, TelegramIdentity
@@ -188,7 +189,8 @@ def parse_daily_share_inline_query(query: str) -> date | None:
     else:
         return None
     try:
-        return date.fromisoformat(raw_date)
+        day = date.fromisoformat(raw_date)
+        return day if supported_daily_share_date(day) else None
     except ValueError:
         return None
 
