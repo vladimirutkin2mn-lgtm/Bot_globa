@@ -1,4 +1,4 @@
-"""Bounded, lock-safe source retention cleanup."""
+"""Bounded, lock-safe source and paid follow-up retention cleanup."""
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -10,7 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from app.db.models import Analysis, AnalysisPrivateContent
+from app.db.reading_followups import ReadingFollowUp
 from app.db.reading_models import Reading, ReadingPrivateContent
+from app.domain.reading_followup import SESSION_WINDOW
 
 
 @dataclass(frozen=True)
@@ -63,10 +65,35 @@ async def cleanup_expired_source(
             .with_for_update(of=(Reading, ReadingPrivateContent), skip_locked=True)
         )
     ).all()
-    examined = len(analyses) + len(sources)
+    # The paid session starts at the transition to full access. The non-null
+    # Reading.updated_at is the same anchor used by ReadingFollowUpService.
+    followups = (
+        await session.scalars(
+            select(ReadingFollowUp)
+            .select_from(Reading)
+            .join(ReadingFollowUp, ReadingFollowUp.reading_id == Reading.id)
+            .options(
+                load_only(
+                    ReadingFollowUp.reading_id,
+                    ReadingFollowUp.status,
+                    ReadingFollowUp.reservation_count,
+                )
+            )
+            .where(
+                Reading.updated_at <= cutoff - SESSION_WINDOW,
+                ReadingFollowUp.status.in_(("completed", "reserved")),
+            )
+            .order_by(Reading.updated_at, Reading.id)
+            .limit(batch_size - len(analyses) - len(sources))
+            .with_for_update(of=(Reading, ReadingFollowUp), skip_locked=True)
+        )
+    ).all()
+    examined = len(analyses) + len(sources) + len(followups)
     if after_lock is not None:
         await after_lock(
-            tuple(analysis.id for analysis in analyses) + tuple(row.reading_id for row in sources)
+            tuple(analysis.id for analysis in analyses)
+            + tuple(row.reading_id for row in sources)
+            + tuple(row.reading_id for row in followups)
         )
     if dry_run:
         await session.rollback()
@@ -94,5 +121,13 @@ async def cleanup_expired_source(
         source.question_ciphertext = source.context_ciphertext = None
         source.question_format_version = source.context_format_version = None
         source.content_delete_after = None
+    for followup in followups:
+        # Invalidate unfinished claims so a late response cannot repopulate the
+        # session. Only completed questions count. Never update the paid reading.
+        if followup.status == "reserved":
+            followup.reservation_count = max(followup.reservation_count - 1, 0)
+        followup.status = "available"
+        followup.claim_id = followup.lease_until = followup.completed_at = None
+        followup.question_ciphertext = followup.answer_ciphertext = None
     await session.commit()
-    return RetentionResult(examined, cleared + len(sources))
+    return RetentionResult(examined, cleared + len(sources) + len(followups))
