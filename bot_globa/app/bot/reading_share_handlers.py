@@ -14,19 +14,18 @@ from uuid import UUID
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError
-from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from pydantic import ValidationError
 
-from app.bot.keyboards import main_menu_keyboard
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
+from app.bot.states import IntakeStates, OnboardingStates
 from app.domain.horoscope import AstrologyReadingResult
 from app.domain.reading_result import ReadingResult, ShareCardPayload
 from app.providers.analytics import OracleProductEvent
 from app.services.horoscope_storage import InvalidStoredHoroscopeError, deserialize_horoscope
-from app.services.onboarding import OnboardingService, TelegramIdentity
+from app.services.onboarding import OnboardingService, OnboardingStep, TelegramIdentity
 from app.services.oracle_product_analytics import OracleProductAnalytics
 from app.services.oracle_safety_boundary import OracleShareSanitizer
 from app.services.reading_history import ReadingHistoryService
@@ -40,6 +39,7 @@ SHARE_NAMESPACE = "rfs"
 SHARE_FORMAT = "insight_card_v1"
 SHARE_RENDERER_VERSION = "personal_share_v2"
 SHARE_ENTRY_PAYLOAD = "share"
+SHARE_INTAKE_KEY = "shared_insight_entry"
 SHARE_PREVIEW_PREFIX = f"{SHARE_NAMESPACE}:preview:"
 SHARE_CONFIRM_PREFIX = f"{SHARE_NAMESPACE}:confirm:"
 MAX_PUBLIC_SHARE_LENGTH = 470
@@ -50,9 +50,8 @@ SHARE_PROMPT = (
 )
 SHARE_LANDING = (
     "✨ <b>Вам прислали инсайт из Numa</b>\n\n"
-    "Здесь можно так же рассказать свою ситуацию обычными словами. Numa сама выберет, "
-    "как лучше на неё посмотреть — Таро, отношения, рефлексия или астрология.\n\n"
-    "Начните с того, что сейчас больше всего не даёт покоя."
+    "Что сейчас волнует вас? Напишите свой вопрос одним сообщением прямо здесь. "
+    "Numa подберёт подходящий разбор."
 )
 SHARE_PREVIEW_INTRO = (
     "✨ Карточка для друга\n\n"
@@ -76,18 +75,17 @@ def share_offer_keyboard(reading_id: UUID) -> InlineKeyboardMarkup:
     )
 
 
-@router.message(CommandStart(deep_link=True, magic=F.args == SHARE_ENTRY_PAYLOAD))
 async def open_share_referral(
     message: Message,
     state: FSMContext,
     onboarding: OnboardingService,
-) -> None:
-    """Land a recipient on Numa without carrying any sender or reading identifier."""
+) -> UUID | None:
+    """Start the recipient's own intake. No sender or reading identifier is needed."""
 
-    if message.from_user is None:
-        return
+    if message.from_user is None or message.chat.type != ChatType.PRIVATE:
+        return None
     telegram_user = message.from_user
-    await onboarding.start(
+    recipient, step = await onboarding.start(
         TelegramIdentity(
             telegram_user_id=telegram_user.id,
             username=telegram_user.username,
@@ -101,13 +99,25 @@ async def open_share_referral(
         SHARE_RENDERER_VERSION,
     )
     await state.clear()
+    await state.update_data({SHARE_INTAKE_KEY: True})
+    # Use the same encrypted, safety-checked draft as the ordinary first question.
+    await state.set_state(
+        IntakeStates.waiting_for_conversation
+        if step is OnboardingStep.COMPLETE
+        else OnboardingStates.waiting_for_consent
+    )
     await show_screen(
         message,
-        Scene.MAIN_MENU,
+        Scene.QUESTION,
         SHARE_LANDING,
-        reply_markup=main_menu_keyboard(),
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="← В главное меню", callback_data="menu:home")]
+            ]
+        ),
         state=state,
     )
+    return recipient.id
 
 
 @router.callback_query(F.data.startswith(SHARE_PREVIEW_PREFIX))

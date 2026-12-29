@@ -1,4 +1,4 @@
-"""Leave a paid question or story intake before an unrelated action is routed."""
+"""Leave a question or story intake before an unrelated action is routed."""
 
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -6,10 +6,17 @@ from typing import Any
 from aiogram import BaseMiddleware
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
+from app.bot.personal_oracle_handlers import (
+    _DIRECT_MODE_KEY,
+    PENDING_QUESTION_KEY,
+    PERSONAL_QUESTION_RESUME_PREFIXES,
+)
 from app.bot.reading_followup_handlers import CONTEXT_PREFIX, REPLAY_PREFIX
+from app.bot.reading_share_handlers import SHARE_INTAKE_KEY
 from app.bot.reading_story_context import continuation_story_id
 from app.bot.states import (
     HoroscopeStates,
+    IntakeStates,
     LoveOracleStates,
     MysticalPsychologistStates,
     OnboardingStates,
@@ -56,7 +63,28 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
         command = isinstance(event, Message) and (event.text or "").lstrip().startswith("/")
         if command or isinstance(event, CallbackQuery):
             action = (event.data or "") if isinstance(event, CallbackQuery) else ""
-            if raw_state == ReadingFollowUpStates.waiting_for_question.state:
+            draft: dict[str, Any] = {}
+            if raw_state in (
+                OnboardingStates.waiting_for_consent.state,
+                IntakeStates.waiting_for_conversation.state,
+            ):
+                draft = await data["state"].get_data()
+            if draft.get(SHARE_INTAKE_KEY):
+                # A route from an older screen cannot submit a draft before consent.
+                leaving = not action.startswith(PERSONAL_QUESTION_RESUME_PREFIXES)
+                if not leaving and isinstance(event, CallbackQuery):
+                    expected = (
+                        action.startswith("oracle:route:")
+                        if raw_state == IntakeStates.waiting_for_conversation.state
+                        else action == "oracle:consent:auto"
+                    )
+                    if PENDING_QUESTION_KEY not in draft or not expected:
+                        await event.answer("Эта кнопка устарела. Продолжите с текущего экрана.")
+                        return None
+            elif PENDING_QUESTION_KEY in draft or _DIRECT_MODE_KEY in draft:
+                # Clarification rebuilds the draft without the original entry marker.
+                leaving = not action.startswith(PERSONAL_QUESTION_RESUME_PREFIXES)
+            elif raw_state == ReadingFollowUpStates.waiting_for_question.state:
                 leaving = not action.startswith((CONTEXT_PREFIX, REPLAY_PREFIX))
             elif raw_state in _STORY_ACTIONS and not action.startswith(_STORY_ACTIONS[raw_state]):
                 leaving = continuation_story_id(await data["state"].get_data()) is not None

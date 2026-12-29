@@ -82,7 +82,8 @@ after the screen was really viewed; CI does not satisfy this table.
 | Personal day | profile absent/present | focus buttons work; saved profile skips intake; absent profile returns to original intent after intake |
 | Daily settings | enabled/disabled, timezone | saved local time/state visible; disable and re-enable work |
 | Daily share | preview → confirm → picker | exact outbound text shown before picker; no sign-specific/private data; recipient enters Daily directly |
-| Paid insight share | sender + recipient | explicit confirmation; private question/full answer absent from payload |
+| Paid insight share | sender + recipient | Confirm the public text. Verify that the private question and full answer stay private. Open `/start share` and type a new question directly. |
+| Personal referral | first visit, return, previous draft | For a new user, accept terms once to use the safety-checked, encrypted draft. Check that leaving the screen clears it. A returning user with valid consent can proceed immediately. A repeated link starts fresh. In a group, only games appear. |
 | Stories hub | empty, latest readings, folders | newest items follow real chronology; active 24h sessions are distinguishable |
 | Continue story | active session, expired/exhausted session | included question vs new reading is unmistakable; no accidental charge promise |
 | Story + payment | checkout/resume | target story survives payment; exact reading resumes |

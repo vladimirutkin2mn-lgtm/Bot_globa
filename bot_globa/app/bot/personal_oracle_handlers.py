@@ -297,6 +297,12 @@ async def accept_personal_oracle_consent(
         await callback.answer()
         return
     data = await state.get_data()
+    if (
+        await state.get_state() != OnboardingStates.waiting_for_consent.state
+        or data.get(_DIRECT_MODE_KEY) != mode
+    ):
+        await callback.answer("Эта кнопка уже неактуальна.")
+        return
     question = data.get(PENDING_QUESTION_KEY)
     await _ensure_user(callback, onboarding)
     await onboarding.accept_consent(callback.from_user.id)
@@ -347,6 +353,12 @@ async def choose_personal_route(
         return
     data = await state.get_data()
     question = data.get(PENDING_QUESTION_KEY)
+    if (
+        await state.get_state() != IntakeStates.waiting_for_conversation.state
+        or data.get(_DIRECT_MODE_KEY) in _DIRECT_PRACTICES
+        or not await onboarding.analysis_allowed(callback.from_user.id)
+    ):
+        return
     if not isinstance(question, str) or not question.strip():
         await state.clear()
         await state.set_state(IntakeStates.waiting_for_conversation)
