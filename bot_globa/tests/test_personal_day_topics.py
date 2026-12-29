@@ -1,9 +1,12 @@
 """Contracts for quick focuses in the personal day astrology flow."""
 
+from uuid import uuid4
+
 from app.bot import chat_scope_handlers, horoscope_intent
 from app.bot import horoscope_flow as flow
 from app.bot.daily_personal_topic_handlers import is_personal_day_context
 from app.bot.daily_personal_topic_handlers import router as daily_personal_topic_router
+from app.bot.reading_story_context import STORY_CONTINUATION_ID_KEY
 
 
 def _callbacks() -> set[str]:
@@ -40,6 +43,9 @@ def test_personal_day_focuses_have_server_authored_questions() -> None:
 
 def test_quick_day_callbacks_only_apply_to_the_live_day_forecast_topic() -> None:
     assert is_personal_day_context({"topic": horoscope_intent.DAY_FORECAST_INTENT}) is True
+    assert not is_personal_day_context(
+        {"topic": horoscope_intent.DAY_FORECAST_INTENT, STORY_CONTINUATION_ID_KEY: str(uuid4())}
+    )
     assert is_personal_day_context({"topic": "love"}) is False
     assert is_personal_day_context({}) is False
 

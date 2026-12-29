@@ -10,7 +10,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from app.bot import texts
-from app.bot.horoscope_flow import HOROSCOPE_FLOW
+from app.bot.horoscope_flow import HOROSCOPE_FLOW, history_label
 from app.bot.persona_flows import LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW, TAROT_FLOW
 from app.bot.reading_story_keyboards import (
     StoryReadingButton,
@@ -591,8 +591,11 @@ def _reading_button(item: ReadingHistoryChoice) -> StoryReadingButton:
         label = f"Разбор · {item.created_at:%d.%m.%Y}"
         callback = f"stories:unavailable:{item.reading_id}"
     else:
-        topic = meta.topic_labels.get(item.topic, meta.fallback)
-        label = f"{meta.emoji} {topic} · {item.created_at:%d.%m.%Y}"
+        if item.persona_code == HOROSCOPE_FLOW.persona_code:
+            label = f"{meta.emoji} {history_label(item.topic, item.created_at)}"
+        else:
+            topic = meta.topic_labels.get(item.topic, meta.fallback)
+            label = f"{meta.emoji} {topic} · {item.created_at:%d.%m.%Y}"
         callback = f"{meta.namespace}:history:open:{item.reading_id}"
     if len(label) > 52:
         label = f"{label[:51].rstrip()}…"

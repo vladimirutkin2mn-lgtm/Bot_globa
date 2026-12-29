@@ -7,16 +7,20 @@ intake. The code is consumed once the original horoscope screen is restored.
 
 from dataclasses import dataclass
 from types import MappingProxyType
+from uuid import UUID
 
 from aiogram.fsm.context import FSMContext
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.bot import horoscope_flow as flow
+from app.bot.reading_story_context import STORY_CONTINUATION_ID_KEY, continuation_story_id
+from app.bot.reading_story_keyboards import story_continuation_cancel_keyboard
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.bot.states import HoroscopeStates
 
 PENDING_HOROSCOPE_INTENT_KEY = "horoscope_pending_intent"
+_STORY_INTENT = "story"
 DAY_FORECAST_INTENT = "day_forecast"
 
 PERSONAL_DAILY_PROMPT = (
@@ -96,10 +100,46 @@ async def remember_horoscope_intent(state: FSMContext, code: str) -> None:
     await state.update_data({PENDING_HOROSCOPE_INTENT_KEY: code})
 
 
+async def remember_story_intent(state: FSMContext, story_id: UUID, topic: str) -> None:
+    """Carry only a verified story ID and scope through the profile intake."""
+    if topic not in flow.HOROSCOPE_TOPIC_LABELS:
+        raise ValueError("unsupported story horoscope topic")
+    await state.set_data(
+        {
+            PENDING_HOROSCOPE_INTENT_KEY: _STORY_INTENT,
+            STORY_CONTINUATION_ID_KEY: str(story_id),
+            "topic": topic,
+        }
+    )
+
+
 async def resume_horoscope_intent(message: Message, state: FSMContext) -> bool:
     """Consume a pending intent and restore the exact horoscope question screen."""
 
-    intent = pending_horoscope_intent(await state.get_data())
+    data = await state.get_data()
+    if data.get(PENDING_HOROSCOPE_INTENT_KEY) == _STORY_INTENT:
+        story_id = continuation_story_id(data)
+        topic = data.get("topic")
+        if (
+            story_id is None
+            or not isinstance(topic, str)
+            or topic not in flow.HOROSCOPE_TOPIC_LABELS
+        ):
+            return False
+        await state.clear()
+        await state.update_data({STORY_CONTINUATION_ID_KEY: str(story_id), "topic": topic})
+        await state.set_state(HoroscopeStates.waiting_for_question)
+        await show_screen(
+            message,
+            Scene.QUESTION,
+            f"Продолжаем историю · {flow.HOROSCOPE_TOPIC_LABELS[topic]}\n\n"
+            "Что изменилось с прошлого разбора? Напишите одним сообщением.\n\n"
+            "Это новый отдельный разбор. Если понадобится полный доступ, он расходуется отдельно.",
+            reply_markup=story_continuation_cancel_keyboard(story_id),
+            state=state,
+        )
+        return True
+    intent = pending_horoscope_intent(data)
     if intent is None:
         return False
     await state.clear()

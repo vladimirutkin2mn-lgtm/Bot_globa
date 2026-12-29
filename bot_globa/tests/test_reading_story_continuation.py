@@ -5,12 +5,12 @@ from uuid import uuid4
 
 from aiogram.types import InlineKeyboardMarkup
 
-from app.bot.horoscope_flow import HOROSCOPE_FLOW
+from app.bot.horoscope_flow import HOROSCOPE_FLOW, cancel_keyboard, consent_keyboard
 from app.bot.persona_flows import LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW, TAROT_FLOW
+from app.bot.reading_story_context import STORY_CONTINUATION_ID_KEY
 from app.bot.reading_story_continuation_handlers import (
     _CONTINUATION_FLOWS,
     _NEW_SESSION_PROMPT,
-    STORY_CONTINUATION_ID_KEY,
     _continuation_context,
     _has_included_followup,
     _latest_anchor,
@@ -18,7 +18,6 @@ from app.bot.reading_story_continuation_handlers import (
 )
 from app.bot.reading_story_keyboards import (
     StoryReadingButton,
-    story_astrology_profile_keyboard,
     story_continuation_cancel_keyboard,
     story_detail_keyboard,
 )
@@ -126,7 +125,8 @@ def test_story_continuation_callbacks_fit_telegram_limit() -> None:
     for keyboard in (
         detail,
         story_continuation_cancel_keyboard(story_id),
-        story_astrology_profile_keyboard(story_id),
+        consent_keyboard(),
+        cancel_keyboard(),
     ):
         assert all(len(callback.encode("utf-8")) <= 64 for callback in _callbacks(keyboard))
 

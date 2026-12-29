@@ -6,6 +6,7 @@ persona needs. Behavior lives in `app.bot.horoscope_handlers`.
 """
 
 from collections.abc import Sequence
+from datetime import datetime
 from types import MappingProxyType
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -13,6 +14,8 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from app.bot.persona_flow import MENU_BUTTON, PersonaFlowTexts, ReadingFlow
 from app.bot.safety_intake import SafetyIntake
 from app.bot.states import HoroscopeStates
+from app.domain.horoscope import HoroscopeScope
+from app.domain.horoscope_topic import HoroscopeTopic
 
 NAMESPACE = "astro"
 
@@ -304,3 +307,33 @@ def topics_keyboard() -> InlineKeyboardMarkup:
     rows.append([InlineKeyboardButton(text=PROFILE_BUTTON, callback_data=callback("profile"))])
     rows.append([InlineKeyboardButton(text=MENU_BUTTON, callback_data=callback("menu"))])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def history_scope(topic: str) -> str | None:
+    """A new question keeps the original scope, never a past forecast's date."""
+    if topic in HOROSCOPE_TOPIC_LABELS:  # Legacy entries without an anchor.
+        return topic
+    try:
+        return HoroscopeTopic.parse(topic).scope.value
+    except ValueError:
+        return None
+
+
+def history_label(topic: str, created_at: datetime) -> str:
+    """Label a saved forecast by its frozen period rather than the server date."""
+    try:
+        saved = HoroscopeTopic.parse(topic)
+    except ValueError:
+        saved = None
+    if saved is not None and saved.reference_date is not None:
+        start = saved.reference_date
+        if saved.scope is HoroscopeScope.DAY_FORECAST:
+            return f"Прогноз на день · {start:%d.%m.%Y}"
+        if saved.scope is HoroscopeScope.WEEK_FORECAST:
+            return f"Прогноз на неделю с {start:%d.%m.%Y}"
+        if saved.scope is HoroscopeScope.MONTH_FORECAST:
+            return f"Прогноз на месяц · {start:%m.%Y}"
+    label = HOROSCOPE_TOPIC_LABELS.get(topic, HOROSCOPE_FLOW.texts.history_fallback)
+    if topic == HoroscopeScope.DAY_FORECAST.value:
+        label = "Прогноз на день"
+    return f"{label} · {created_at:%d.%m.%Y}"

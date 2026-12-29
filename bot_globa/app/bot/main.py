@@ -66,6 +66,7 @@ from app.services.birth_place_lookup import BirthPlaceLookupService
 from app.services.birth_profile import BirthProfileService
 from app.services.checkout_service import CheckoutService
 from app.services.credits_service import CreditsService
+from app.services.daily_horoscope import DailyHoroscopePreferenceService
 from app.services.horoscope_facts import HoroscopeFactService
 from app.services.horoscope_generation import HoroscopeGenerationService
 from app.services.horoscope_reading import HoroscopeReadingUseCase
@@ -324,6 +325,7 @@ def create_dispatcher(
             quality_observer=quality_observer,
         ),
         entitlements=preview_entitlements,
+        preferences=DailyHoroscopePreferenceService(sessions),
     )
     dispatcher["horoscope_renderer"] = HoroscopeRenderer()
     dispatcher["horoscope_monetized"] = MonetizedReadingService(

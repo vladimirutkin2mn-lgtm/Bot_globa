@@ -10,17 +10,18 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State
 from aiogram.types import CallbackQuery, Message
 
-from app.bot.horoscope_flow import HOROSCOPE_FLOW
+from app.bot import horoscope_intent
+from app.bot.consent import ensure_consent
+from app.bot.horoscope_flow import HOROSCOPE_FLOW, history_label, history_scope
+from app.bot.horoscope_handlers import HoroscopeHandlers
 from app.bot.persona_flows import LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW, TAROT_FLOW
 from app.bot.reading_followup_handlers import show_followup_question
-from app.bot.reading_story_keyboards import (
-    story_astrology_profile_keyboard,
-    story_continuation_cancel_keyboard,
-)
+from app.bot.reading_story_context import STORY_CONTINUATION_ID_KEY
+from app.bot.reading_story_keyboards import story_continuation_cancel_keyboard
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.domain.reading_history import ReadingHistoryChoice
-from app.services.birth_profile import BirthProfileConsentRequiredError, BirthProfileService
+from app.services.birth_profile import BirthProfileService
 from app.services.onboarding import OnboardingService
 from app.services.reading_followup import ReadingFollowUpService, ReadingFollowUpStatus
 from app.services.reading_history import ReadingHistoryService
@@ -28,7 +29,6 @@ from app.services.reading_story import ReadingStoryNotFoundError, ReadingStorySe
 
 router = Router(name="reading-story-continuation")
 
-STORY_CONTINUATION_ID_KEY = "reading_story_continuation_id"
 _NOT_ONBOARDED = "Сначала отправьте /start."
 _STALE = "Эта история уже недоступна. Откройте «Мои разборы» заново."
 _EMPTY = "Сначала добавьте в историю хотя бы один готовый разбор."
@@ -39,10 +39,6 @@ _NEW_SESSION_PROMPT = (
     "Последний сеанс уже закончился, поэтому Numa сделает новый отдельный разбор. "
     "Если понадобится полный доступ, он расходуется отдельно. После результата разбор можно "
     "добавить к этой истории."
-)
-_ASTRO_PROFILE_REQUIRED = (
-    "Чтобы продолжить эту историю новым астрологическим разбором, снова нужны сохранённые "
-    "данные рождения. Откройте Астролога и заполните профиль; прошлые разборы останутся в истории."
 )
 _UNSUPPORTED = "Этот старый тип разбора пока нельзя продолжить автоматически."
 
@@ -82,6 +78,7 @@ async def continue_story(
     reading_history: ReadingHistoryService,
     reading_followups: ReadingFollowUpService,
     birth_profile_service: BirthProfileService,
+    privacy_retention_days: int,
 ) -> None:
     await callback.answer()
     if not isinstance(callback.message, Message):
@@ -129,29 +126,32 @@ async def continue_story(
         return
 
     flow = _CONTINUATION_FLOWS.get(anchor.persona_code)
-    if flow is None or anchor.topic not in flow.topic_labels:
+    astrology = anchor.persona_code == HOROSCOPE_FLOW.persona_code
+    topic = history_scope(anchor.topic) if astrology else anchor.topic
+    if flow is None or topic is None or topic not in flow.topic_labels:
         await callback.message.answer(_UNSUPPORTED)
         return
-    if anchor.persona_code == HOROSCOPE_FLOW.persona_code:
-        try:
-            profile = await birth_profile_service.load(user.id)
-        except BirthProfileConsentRequiredError:
-            profile = None
-        if profile is None:
-            await state.clear()
-            await show_screen(
-                callback.message,
-                Scene.ASTRO_PROFILE,
-                _ASTRO_PROFILE_REQUIRED,
-                reply_markup=story_astrology_profile_keyboard(story.id),
-                state=state,
-            )
+    if astrology:
+        await state.clear()
+        await horoscope_intent.remember_story_intent(state, story.id, topic)
+        if not await ensure_consent(
+            callback.message,
+            callback.from_user.id,
+            state,
+            onboarding,
+            privacy_retention_days,
+            destination=HOROSCOPE_FLOW.namespace,
+        ):
+            return
+        if not await HoroscopeHandlers().ensure_birth_profile(
+            callback.message, state, birth_profile_service, user.id
+        ):
             return
 
     await state.clear()
     await state.update_data(
         {
-            "topic": anchor.topic,
+            "topic": topic,
             STORY_CONTINUATION_ID_KEY: str(story.id),
         }
     )
@@ -175,12 +175,12 @@ def _latest_anchor(metadata: Sequence[ReadingHistoryChoice]) -> ReadingHistoryCh
 
 def _continuation_context(story_title: str, anchor: ReadingHistoryChoice) -> str:
     flow = _CONTINUATION_FLOWS.get(anchor.persona_code)
-    topic_label = flow.topic_labels.get(anchor.topic) if flow is not None else None
-    label = topic_label or "Разбор"
-    return (
-        f"Продолжаем историю «{escape(story_title)}».\n"
-        f"Опорный разбор: {escape(label)} · {anchor.created_at:%d.%m.%Y}."
-    )
+    if anchor.persona_code == HOROSCOPE_FLOW.persona_code:
+        label = history_label(anchor.topic, anchor.created_at)
+    else:
+        topic_label = flow.topic_labels.get(anchor.topic) if flow is not None else None
+        label = f"{topic_label or 'Разбор'} · {anchor.created_at:%d.%m.%Y}"
+    return f"Продолжаем историю «{escape(story_title)}».\nОпорный разбор: {escape(label)}."
 
 
 def _has_included_followup(status: ReadingFollowUpStatus, remaining_questions: int) -> bool:

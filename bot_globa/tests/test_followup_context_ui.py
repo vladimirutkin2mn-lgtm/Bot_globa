@@ -80,6 +80,7 @@ async def test_consent_is_per_question_and_scoped_to_this_reading(
             history,
             chat.service,
             AsyncMock(),
+            privacy_retention_days=30,
         )
     else:
         await chat.click(_START)

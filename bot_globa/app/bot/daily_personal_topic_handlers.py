@@ -15,6 +15,8 @@ from app.bot.consent import ensure_consent
 from app.bot.horoscope_handlers import HoroscopeHandlers
 from app.bot.horoscope_renderer import HoroscopeRenderer
 from app.bot.persona_flow import QUESTION_PROMPT
+from app.bot.reading_story_context import STORY_CONTINUATION_ID_KEY, continuation_story_id
+from app.bot.reading_story_keyboards import story_continuation_cancel_keyboard
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.bot.states import HoroscopeStates
@@ -30,12 +32,26 @@ _CUSTOM_CALLBACK = flow.callback("day", "custom")
 def is_personal_day_context(data: dict[str, object]) -> bool:
     """Reject stale day buttons if the live Astro intake belongs to another topic."""
 
-    return data.get("topic") == horoscope_intent.DAY_FORECAST_INTENT
+    return (
+        data.get("topic") == horoscope_intent.DAY_FORECAST_INTENT
+        and STORY_CONTINUATION_ID_KEY not in data
+    )
 
 
 async def _restore_current_question(message: Message, state: FSMContext) -> None:
     """Keep the current Astro topic intact when an old personal-day button is pressed."""
 
+    story_id = continuation_story_id(await state.get_data())
+    if story_id is not None:
+        await show_screen(
+            message,
+            Scene.QUESTION,
+            "Вы продолжаете историю. Напишите, что изменилось с прошлого разбора. "
+            "Если понадобится полный доступ, он расходуется отдельно.",
+            reply_markup=story_continuation_cancel_keyboard(story_id),
+            state=state,
+        )
+        return
     await show_screen(
         message,
         Scene.QUESTION,
@@ -110,8 +126,5 @@ async def ask_custom_personal_day_question(
 
     await callback.answer()
     if not isinstance(callback.message, Message):
-        return
-    if not is_personal_day_context(await state.get_data()):
-        await _restore_current_question(callback.message, state)
         return
     await _restore_current_question(callback.message, state)
