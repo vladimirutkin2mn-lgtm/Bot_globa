@@ -92,10 +92,26 @@ def render_compact_daily_horoscope(
     )
 
 
-def render_daily_settings(preference: DailyHoroscopePreferenceView) -> str:
+def render_daily_settings(
+    preference: DailyHoroscopePreferenceView, *, consent_required: bool = False
+) -> str:
     """Render the saved delivery switch, sign and Moscow-relative clock in user language."""
 
-    status = "включена" if daily_horoscope_enabled(preference.mode) else "отключена"
+    if not daily_horoscope_enabled(preference.mode):
+        status = "отключена"
+    elif preference.next_delivery_at is None:
+        status = "не настроена"
+    elif consent_required:
+        status = "ожидает согласия"
+    else:
+        status = "включена"
+    note = (
+        "\n\nДля ежедневной отправки откройте и примите условия. "
+        "Прогноз в меню доступен и без этого."
+        if consent_required
+        else ""
+    )
+    clock = "20:00" if preference.mode is DailyHoroscopeMode.EVENING else "08:00"
     feedback_status = "включён" if preference.feedback_enabled else "отключён"
     sign_status = "все знаки"
     if preference.zodiac_sign is not None:
@@ -111,9 +127,9 @@ def render_daily_settings(preference: DailyHoroscopePreferenceView) -> str:
         "Настройки гороскопа\n\n"
         f"Знак: {sign_status}.\n"
         f"Ежедневная отправка: {status}.\n"
-        "Время отправки: 08:00 по вашему времени.\n"
+        f"Время отправки: {clock} по вашему времени.\n"
         f"Разница с Москвой: {timezone_label}.\n"
-        f"Вечерний вопрос о прогнозе: {feedback_status}."
+        f"Вечерний вопрос о прогнозе: {feedback_status}.{note}"
     )
 
 
@@ -135,12 +151,7 @@ def render_timezone_saved(preference: DailyHoroscopePreferenceView) -> str:
 
     difference = moscow_time_difference_for_timezone(preference.timezone)
     timezone_label = _format_time_difference(difference) if difference is not None else "сохранена"
-    if daily_horoscope_enabled(preference.mode):
-        return (
-            f"Готово. Разница с Москвой — {timezone_label}. "
-            "Гороскоп будет приходить в 08:00 по вашему времени."
-        )
-    return f"Готово. Разница с Москвой — {timezone_label}. Она применится после включения."
+    return f"Готово. Разница с Москвой — {timezone_label}."
 
 
 def _format_time_difference(difference: int) -> str:

@@ -5,24 +5,21 @@ extra first-run step is choosing a solar sign; collecting a natal profile belong
 the separate astrology flow.
 """
 
-from datetime import datetime
-from zoneinfo import ZoneInfo
-
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
-from app.bot.daily_horoscope import render_compact_daily_horoscope
 from app.bot.daily_keyboards import (
-    daily_horoscope_with_sign_keyboard,
     daily_more_keyboard,
     daily_sign_keyboard,
 )
+from app.bot.daily_snapshot_handlers import show_daily_snapshot
 from app.bot.scene_media import Scene
-from app.bot.screen import send_artifact, show_screen
+from app.bot.screen import show_screen
 from app.bot.states import DailyHoroscopeStates
 from app.domain.daily_horoscope import DailyHoroscopePreferenceView
 from app.services.daily_horoscope import DailyHoroscopePreferenceService
+from app.services.daily_horoscope_snapshot import DailyHoroscopeSnapshotService
 from app.services.onboarding import OnboardingService
 
 router = Router(name="daily_entry")
@@ -50,6 +47,7 @@ async def daily_horoscope_entry(
     state: FSMContext,
     onboarding: OnboardingService,
     daily_horoscopes: DailyHoroscopePreferenceService,
+    daily_snapshots: DailyHoroscopeSnapshotService,
 ) -> None:
     """Open a compact forecast, asking for the solar sign only on first entry."""
 
@@ -75,14 +73,7 @@ async def daily_horoscope_entry(
         )
         return
 
-    today = datetime.now(ZoneInfo(preference.timezone)).date()
-    await send_artifact(
-        callback.message,
-        Scene.DAILY_HOROSCOPE,
-        render_compact_daily_horoscope(today, zodiac_sign),
-        reply_markup=daily_horoscope_with_sign_keyboard(zodiac_sign),
-        state=state,
-    )
+    await show_daily_snapshot(callback.message, state, preference, daily_snapshots)
 
 
 @router.callback_query(F.data == "daily:more")

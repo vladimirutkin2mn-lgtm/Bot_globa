@@ -357,6 +357,40 @@ async def set_daily_horoscope_sign(
     await _show_daily_horoscope(callback.message, state, preference)
 
 
+async def _show_daily_settings(
+    message: Message,
+    state: FSMContext,
+    preference: DailyHoroscopePreferenceView,
+    *,
+    needs_consent: bool,
+    confirmation: str = "",
+) -> None:
+    scheduled = daily_horoscope_enabled(preference.mode) and preference.next_delivery_at is not None
+    pending = scheduled and needs_consent
+    summary = render_daily_settings(preference, consent_required=pending)
+    await show_screen(
+        message,
+        Scene.DAILY_SETTINGS,
+        f"{confirmation}\n\n{summary}" if confirmation else summary,
+        reply_markup=daily_settings_keyboard(
+            preference.mode if scheduled else DailyHoroscopeMode.DISABLED,
+            consent_required=pending,
+        ),
+        state=state,
+    )
+
+
+@router.callback_query(F.data == "daily:terms")
+async def daily_delivery_terms(
+    callback: CallbackQuery,
+    state: FSMContext,
+    privacy_retention_days: int,
+) -> None:
+    await callback.answer()
+    if isinstance(callback.message, Message):
+        await request_consent(callback.message, state, privacy_retention_days)
+
+
 @router.callback_query(F.data == "daily:settings")
 async def daily_horoscope_settings(
     callback: CallbackQuery,
@@ -369,21 +403,14 @@ async def daily_horoscope_settings(
         return
     await _leave_timezone_input(state)
     user = await onboarding.current_user(callback.from_user.id)
-    preference = (
-        await daily_horoscopes.current(user.id)
-        if user is not None
-        else DailyHoroscopePreferenceView(
-            DailyHoroscopeMode.MORNING,
-            DEFAULT_DAILY_HOROSCOPE_TIMEZONE,
-            None,
-        )
-    )
-    await show_screen(
+    if user is None:
+        await callback.message.answer("Сначала отправьте /start.")
+        return
+    await _show_daily_settings(
         callback.message,
-        Scene.DAILY_SETTINGS,
-        render_daily_settings(preference),
-        reply_markup=daily_settings_keyboard(preference.mode),
-        state=state,
+        state,
+        await daily_horoscopes.current(user.id),
+        needs_consent=OnboardingService.step_for(user) is OnboardingStep.CONSENT,
     )
 
 
@@ -412,12 +439,17 @@ async def set_daily_horoscope(
     except (LookupError, ValueError):
         await callback.message.answer("Не удалось сохранить настройку. Попробуйте ещё раз.")
         return
-    await show_screen(
+    needs_consent = OnboardingService.step_for(user) is OnboardingStep.CONSENT
+    await _show_daily_settings(
         callback.message,
-        Scene.DAILY_SETTINGS,
-        f"{MODE_CONFIRMATIONS[mode]}\n\n{render_daily_settings(preference)}",
-        reply_markup=daily_settings_keyboard(preference.mode),
-        state=state,
+        state,
+        preference,
+        needs_consent=needs_consent,
+        confirmation=(
+            "Настройка сохранена."
+            if mode is DailyHoroscopeMode.MORNING and needs_consent
+            else MODE_CONFIRMATIONS[mode]
+        ),
     )
 
 
@@ -470,12 +502,12 @@ async def set_daily_horoscope_timezone(
         )
         return
     await _leave_timezone_input(state)
-    await show_screen(
+    await _show_daily_settings(
         message,
-        Scene.DAILY_SETTINGS,
-        f"{render_timezone_saved(preference)}\n\n{render_daily_settings(preference)}",
-        reply_markup=daily_settings_keyboard(preference.mode),
-        state=state,
+        state,
+        preference,
+        needs_consent=OnboardingService.step_for(user) is OnboardingStep.CONSENT,
+        confirmation=render_timezone_saved(preference),
     )
 
 
