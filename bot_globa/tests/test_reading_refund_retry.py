@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.reading_refund_retry import offer_retry, take_retry
 from app.db.models import CreditTransaction
+from app.db.reading_models import Reading
 from app.domain.reading_checkout_resume import ReadingCheckoutTarget
 from app.services.credits_service import CreditsService, SpendOutcome
 from app.services.monetized_reading import (
@@ -91,11 +92,31 @@ async def test_stopped_retry_can_resume_but_old_charge_never_grants_access(
     # Simulate a worker exit between the new debit and granting access.
     debit = await ledger.spend_reading(uid, rid, PRICE, retry_after_refund=previous)
     assert debit.outcome is SpendOutcome.SPENT and debit.transaction_id != previous
-    result = await MonetizedReadingService(payment_db, ledger, readings, PRICE).unlock_full(
-        rid, uid
-    )
+    result = await costly.unlock_full(rid, uid)
     assert result.status is Status.FULL_COMPLETED and result.newly_unlocked
     assert await ledger.balance(uid) == 0
+
+    async with payment_db() as session:
+        stored = await session.get(Reading, rid)
+        assert stored and stored.cost_units == PRICE
+        assert stored.full_access_transaction_id == debit.transaction_id
+
+
+@pytest.mark.parametrize("new_price", [PRICE - 1, PRICE + 1])
+async def test_interrupted_open_refunds_original_debit_after_price_change(
+    payment_db: Sessions, new_price: int
+) -> None:
+    user, readings, reading = await _ready_reading(payment_db, telegram_user_id=951744)
+    uid, rid = user.id, reading.id
+    ledger = CreditsService(payment_db)
+    await ledger.grant(uid, PRICE, "initial-rate")
+    original = await ledger.spend_reading(uid, rid, PRICE)
+    assert original.outcome is SpendOutcome.SPENT and original.transaction_id
+    broken = MonetizedReadingService(payment_db, ledger, FailingPromotionStore(readings), new_price)
+    result = await broken.unlock_full(rid, uid)
+    assert result.status is Status.TECHNICAL_FAILURE_REFUNDED
+    assert result.retry_after_refund == original.transaction_id
+    assert await ledger.balance(uid) == PRICE
 
 
 @pytest.mark.parametrize("with_story", [True, False])

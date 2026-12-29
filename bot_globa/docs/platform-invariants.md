@@ -7,7 +7,7 @@ This document defines the production-sensitive behavior inherited from the Heart
 - The balance is derived from immutable `credit_transactions`; it is never maintained as an independently mutable counter.
 - One paid artifact can create at most one successful spend transaction.
 - Concurrent spends cannot make a user balance negative.
-- A retry of the same spend returns the existing outcome instead of writing another debit.
+- A retry of the same spend returns the existing outcome instead of writing another debit. For an interrupted reading unlock, promotion and reversal use the amount of the original active debit even if the configured price has since changed.
 - A refund reverses one exact spend and is itself exactly once.
 - A refunded spend cannot later grant full access. A technical reversal before the grant
   restores the balance. An ordinary callback offers the exact cost again without spending.

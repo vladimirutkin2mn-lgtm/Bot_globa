@@ -56,6 +56,7 @@ class SpendResult:
     transaction_id: UUID | None = None
     balance: int = 0
     refunded_spend_id: UUID | None = None
+    debited_units: int | None = None
 
 
 @dataclass(frozen=True)
@@ -203,12 +204,17 @@ class CreditsService:
             previous: UUID | None = None
             while key in attempts:
                 spend, refund = attempts.pop(key)
-                if spend.user_id != user_id or spend.analysis_id is not None:
+                if spend.user_id != user_id or spend.analysis_id is not None or spend.amount >= 0:
                     return SpendResult(SpendOutcome.READING_NOT_FOUND)
                 if refund is None:
-                    if attempts or spend.amount != -amount:
+                    if attempts:
                         return SpendResult(SpendOutcome.READING_NOT_FOUND)
-                    return SpendResult(SpendOutcome.ALREADY_SPENT_ACTIVE, spend.id, balance)
+                    return SpendResult(
+                        SpendOutcome.ALREADY_SPENT_ACTIVE,
+                        spend.id,
+                        balance,
+                        debited_units=-spend.amount,
+                    )
                 if (
                     refund.user_id != user_id
                     or refund.reading_id != reading_id
@@ -248,7 +254,7 @@ class CreditsService:
             )
             session.add(row)
             await session.flush()
-            return SpendResult(SpendOutcome.SPENT, row.id, available - amount)
+            return SpendResult(SpendOutcome.SPENT, row.id, available - amount, debited_units=amount)
 
     async def refund_reading_if_not_full(
         self,

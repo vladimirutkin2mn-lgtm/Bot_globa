@@ -127,11 +127,13 @@ class MonetizedReadingService:
         }:
             return MonetizedReadingResult(MonetizedReadingStatus.NOT_FOUND)
 
+        # The price can change while a committed debit awaits promotion.
+        cost = spent.debited_units if spent.debited_units is not None else self._price
         try:
             promotion = await self._readings.promote_full_access_with_status(
                 reading_id,
                 user_id,
-                self._price,
+                cost,
                 spent.transaction_id,
             )
         except asyncio.CancelledError:
@@ -140,12 +142,12 @@ class MonetizedReadingService:
                     user_id,
                     reading_id,
                     spent.transaction_id,
-                    self._price,
+                    cost,
                 )
             finally:
                 raise
         except Exception:
-            return await self._refund_result(state, spent.transaction_id)
+            return await self._refund_result(state, spent.transaction_id, cost)
         if not promotion.newly_unlocked:
             return MonetizedReadingResult(MonetizedReadingStatus.FULL_COMPLETED, result)
         record_reading_funnel_signal(
@@ -182,12 +184,13 @@ class MonetizedReadingService:
         self,
         state: Reading,
         spend_id: UUID,
+        cost: int,
     ) -> MonetizedReadingResult:
         refund = await self._credits.refund_reading_if_not_full(
             state.user_id,
             state.id,
             spend_id,
-            self._price,
+            cost,
         )
         if refund is RefundOutcome.ACCESS_ALREADY_GRANTED:
             result = await self._validated_result(state)
