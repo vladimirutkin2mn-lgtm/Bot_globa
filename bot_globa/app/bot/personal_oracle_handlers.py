@@ -11,8 +11,18 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.bot import texts
-from app.bot.horoscope_handlers import HoroscopeHandlers
-from app.bot.persona_flow import QUESTION_LIMIT, PersonaFlow
+from app.bot.horoscope_flow import HOROSCOPE_FLOW
+from app.bot.horoscope_handlers import HoroscopeHandlers, HoroscopeQuestionServices
+from app.bot.horoscope_question import (
+    ASK_SCOPE,
+    DRAFT_QUESTION_KEY,
+    SCOPE_CHOICE_KEY,
+    SCOPE_PREFIX,
+    SCOPES,
+    ask_scope,
+    astrology_scope,
+)
+from app.bot.persona_flow import QUESTION_LIMIT, PersonaFlow, ReadingFlow
 from app.bot.persona_flows import LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW, TAROT_FLOW
 from app.bot.persona_handlers import PersonaReadingHandlers, PersonaReadings
 from app.bot.safety_intake import SafetyIntake, state_name
@@ -33,8 +43,8 @@ ASTRO_CALLBACK = "oracle:astro"
 _CONSENT_PREFIX = "oracle:consent:"
 _ROUTE_PREFIX = "oracle:route:"
 # The safety middleware rechecks drafts saved by earlier releases on either resume action.
-PERSONAL_QUESTION_RESUME_PREFIXES = (_CONSENT_PREFIX, _ROUTE_PREFIX)
-PENDING_QUESTION_KEY = "personal_oracle_pending_question"
+PERSONAL_QUESTION_RESUME_PREFIXES = (_CONSENT_PREFIX, _ROUTE_PREFIX, SCOPE_PREFIX)
+PENDING_QUESTION_KEY = DRAFT_QUESTION_KEY
 _DIRECT_MODE_KEY = "personal_oracle_mode"
 _DIRECT_PRACTICES = frozenset({"tarot", "love"})
 
@@ -50,7 +60,7 @@ INVALID_QUESTION = "Расскажите ситуацию обычным тек�
 
 @dataclass(frozen=True, slots=True)
 class RouteChoice:
-    flow: PersonaFlow
+    flow: ReadingFlow
     topic: str
 
 
@@ -102,6 +112,8 @@ def choose_route(question: str) -> RouteChoice:
     """Choose the existing mechanic using strong intent and surrounding context."""
 
     value = _normalized(question)
+    if scope := astrology_scope(value):
+        return RouteChoice(HOROSCOPE_FLOW, scope)
     if _WORK_RE.search(value):
         return RouteChoice(TAROT_FLOW, "work")
     if _STRONG_LOVE_RE.search(value):
@@ -118,6 +130,8 @@ def needs_route_clarification(question: str) -> bool:
     """Ask once when relationship intent is broad or materially mixed with another context."""
 
     value = _normalized(question)
+    if scope := astrology_scope(value):
+        return scope == ASK_SCOPE
     strong_love = bool(_STRONG_LOVE_RE.search(value))
     broad_relationship = bool(_BROAD_RELATIONSHIP_RE.search(value))
     work = bool(_WORK_RE.search(value))
@@ -140,6 +154,8 @@ def route_within_practice(question: str, mode: str) -> RouteChoice | None:
     value = _normalized(question)
     if mode == "love":
         return _love_route(value)
+    if mode == "astro":
+        return RouteChoice(HOROSCOPE_FLOW, astrology_scope(value, chosen=True) or ASK_SCOPE)
     if mode != "tarot":
         return None
     if _WORK_RE.search(value):
@@ -173,6 +189,8 @@ def route_from_clarification(question: str, mode: str) -> RouteChoice | None:
 def route_feedback(choice: RouteChoice) -> str:
     """Tell an auto-routed user what Numa understood without adding another decision."""
 
+    if choice.flow is HOROSCOPE_FLOW:
+        return "🪐 Посмотрю на ваш вопрос по личной карте."
     if choice.flow is LOVE_ORACLE_FLOW:
         return "💞 Здесь главное — динамика между вами. Посмотрю через Любовный оракул…"
     if choice.flow is MYSTICAL_PSYCHOLOGIST_FLOW:
@@ -268,10 +286,7 @@ async def capture_question_before_consent(
         if isinstance(raw_mode, str) and raw_mode in {*_DIRECT_PRACTICES, "astro"}
         else "auto"
     )
-    update: dict[str, str] = {_DIRECT_MODE_KEY: mode}
-    if mode != "astro":
-        update[PENDING_QUESTION_KEY] = question
-    await state.update_data(update)
+    await state.update_data({_DIRECT_MODE_KEY: mode, PENDING_QUESTION_KEY: question})
     await state.set_state(OnboardingStates.waiting_for_consent)
     await show_screen(
         message,
@@ -287,7 +302,7 @@ async def accept_personal_oracle_consent(
     callback: CallbackQuery,
     state: FSMContext,
     onboarding: OnboardingService,
-    birth_profile_service: BirthProfileService,
+    horoscope_questions: HoroscopeQuestionServices,
     privacy_retention_days: int,
     persona_readings: PersonaReadings,
     oracle_analytics: OracleProductAnalytics | None = None,
@@ -306,12 +321,12 @@ async def accept_personal_oracle_consent(
     question = data.get(PENDING_QUESTION_KEY)
     await _ensure_user(callback, onboarding)
     await onboarding.accept_consent(callback.from_user.id)
-    if mode == "astro":
+    if mode == "astro" and not question:
         await HoroscopeHandlers().start_from_menu(
             callback,
             state,
             onboarding,
-            birth_profile_service,
+            horoscope_questions.profiles,
             privacy_retention_days,
         )
         return
@@ -328,6 +343,8 @@ async def accept_personal_oracle_consent(
             onboarding,
             persona_readings,
             oracle_analytics,
+            horoscope_questions,
+            privacy_retention_days,
         )
         return
     await _open_mode(
@@ -355,6 +372,7 @@ async def choose_personal_route(
     question = data.get(PENDING_QUESTION_KEY)
     if (
         await state.get_state() != IntakeStates.waiting_for_conversation.state
+        or SCOPE_CHOICE_KEY in data
         or data.get(_DIRECT_MODE_KEY) in _DIRECT_PRACTICES
         or not await onboarding.analysis_allowed(callback.from_user.id)
     ):
@@ -386,13 +404,72 @@ async def choose_personal_route(
     )
 
 
-@router.message(IntakeStates.waiting_for_conversation)
+@router.callback_query(F.data.startswith(SCOPE_PREFIX))
+async def choose_forecast_scope(
+    callback: CallbackQuery,
+    state: FSMContext,
+    onboarding: OnboardingService,
+    horoscope_questions: HoroscopeQuestionServices,
+    persona_readings: PersonaReadings,
+    oracle_analytics: OracleProductAnalytics | None = None,
+) -> None:
+    """Use only a choice offered for the active question, even after a worker restart."""
+    token, _, topic = (callback.data or "").removeprefix(SCOPE_PREFIX).partition(":")
+    data = await state.get_data()
+    question = data.get(PENDING_QUESTION_KEY)
+    alternatives = data.get("forecast_options")
+    if (
+        not isinstance(callback.message, Message)
+        or await state.get_state() != IntakeStates.waiting_for_conversation.state
+        or token != data.get(SCOPE_CHOICE_KEY)
+        or not isinstance(question, str)
+        or not isinstance(alternatives, list)
+        or (topic not in SCOPES and topic not in alternatives)
+    ):
+        await callback.answer("Эта кнопка уже неактуальна.")
+        return
+    if not await onboarding.analysis_allowed(callback.from_user.id):
+        await state.clear()
+        await callback.answer("Сначала примите условия в главном меню.")
+        return
+    await callback.answer()
+    if topic in SCOPES:
+        await HoroscopeHandlers().start_routed_question(
+            callback.message,
+            callback.from_user.id,
+            state,
+            onboarding,
+            horoscope_questions,
+            topic,
+            question,
+        )
+        return
+    choice = (
+        route_from_clarification(question, topic)
+        if topic == "reflection"
+        else route_within_practice(question, topic)
+    )
+    if choice is not None:
+        await _generate_routed_question(
+            callback.message,
+            callback.from_user.id,
+            question,
+            choice,
+            state,
+            onboarding,
+            persona_readings,
+            oracle_analytics,
+        )
+
+
+@router.message(IntakeStates.waiting_for_conversation, ~F.text.lstrip().startswith("/"))
 async def receive_personal_question(
     message: Message,
     state: FSMContext,
     onboarding: OnboardingService,
     persona_readings: PersonaReadings,
     privacy_retention_days: int,
+    horoscope_questions: HoroscopeQuestionServices,
     oracle_analytics: OracleProductAnalytics | None = None,
 ) -> None:
     if message.from_user is None:
@@ -410,33 +487,17 @@ async def receive_personal_question(
     data = await state.get_data()
     raw_mode = data.get(_DIRECT_MODE_KEY)
     mode = raw_mode if isinstance(raw_mode, str) and raw_mode in _DIRECT_PRACTICES else "auto"
-    if mode == "auto" and needs_route_clarification(question):
-        await state.update_data({PENDING_QUESTION_KEY: question, _DIRECT_MODE_KEY: "auto"})
-        await show_screen(
-            message,
-            Scene.QUESTION,
-            ROUTE_CLARIFICATION,
-            reply_markup=_route_clarification_keyboard(),
-            state=state,
-        )
-        return
-    choice = (
-        route_within_practice(question, mode)
-        if mode in _DIRECT_PRACTICES
-        else choose_route(question)
-    )
-    if choice is None:
-        return
-    await _generate_routed_question(
+    await _continue_pending_question(
         message,
         message.from_user.id,
         question,
-        choice,
+        mode,
         state,
         onboarding,
         persona_readings,
         oracle_analytics,
-        announce_route=should_announce_route(mode),
+        horoscope_questions,
+        privacy_retention_days,
     )
 
 
@@ -449,7 +510,34 @@ async def _continue_pending_question(
     onboarding: OnboardingService,
     persona_readings: PersonaReadings,
     oracle_analytics: OracleProductAnalytics | None,
+    horoscope_questions: HoroscopeQuestionServices,
+    privacy_retention_days: int,
 ) -> None:
+    if not await onboarding.analysis_allowed(telegram_user_id):
+        await _ask_consent(message, state, privacy_retention_days, mode)
+        await state.update_data({PENDING_QUESTION_KEY: question})
+        return
+    choice = (
+        route_within_practice(question, mode)
+        if mode in {*_DIRECT_PRACTICES, "astro"}
+        else choose_route(question)
+    )
+    if choice is None:
+        return
+    if choice.flow is HOROSCOPE_FLOW:
+        if choice.topic == ASK_SCOPE:
+            await ask_scope(message, state, question, chosen=mode == "astro")
+        else:
+            await HoroscopeHandlers().start_routed_question(
+                message,
+                telegram_user_id,
+                state,
+                onboarding,
+                horoscope_questions,
+                choice.topic,
+                question,
+            )
+        return
     if mode == "auto" and needs_route_clarification(question):
         await state.clear()
         await state.update_data({PENDING_QUESTION_KEY: question, _DIRECT_MODE_KEY: "auto"})
@@ -461,13 +549,6 @@ async def _continue_pending_question(
             reply_markup=_route_clarification_keyboard(),
             state=state,
         )
-        return
-    choice = (
-        route_within_practice(question, mode)
-        if mode in _DIRECT_PRACTICES
-        else choose_route(question)
-    )
-    if choice is None:
         return
     await _generate_routed_question(
         message,
@@ -494,6 +575,8 @@ async def _generate_routed_question(
     *,
     announce_route: bool = False,
 ) -> None:
+    if not isinstance(choice.flow, PersonaFlow):
+        raise ValueError("a birth-profile reading requires the astrology intake")
     await state.clear()
     await state.update_data(topic=choice.topic, question=question)
     await state.set_state(choice.flow.states.waiting_for_question)

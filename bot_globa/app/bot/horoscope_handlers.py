@@ -6,6 +6,7 @@ the service, and nothing here logs a date, a place or coordinates.
 """
 
 import logging
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from typing import Any
 from uuid import UUID
@@ -19,6 +20,7 @@ from app.bot import horoscope_flow as flow
 from app.bot import horoscope_intent, texts
 from app.bot.consent import ensure_consent
 from app.bot.horoscope_flow import HOROSCOPE_FLOW
+from app.bot.horoscope_question import ROUTED_QUESTION, SCOPES
 from app.bot.horoscope_renderer import HoroscopeRenderer
 from app.bot.keyboards import main_menu_keyboard, products_keyboard
 from app.bot.memory_keyboards import memory_disabled_keyboard
@@ -132,6 +134,18 @@ def create_horoscope_router() -> Router:
     callbacks.register(handlers.retry, F.data.startswith(flow.callback("retry", "")))
     callbacks.register(handlers.unlock, F.data.startswith(flow.callback("unlock", "")))
     return router
+
+
+@dataclass(frozen=True, slots=True)
+class HoroscopeQuestionServices:
+    """The same dependencies used by a question entered directly in astrology."""
+
+    profiles: BirthProfileService
+    use_case: UseCase
+    renderer: HoroscopeRenderer
+    price_label: str
+    memory: OracleMemoryService
+    analytics: OracleProductAnalytics
 
 
 class HoroscopeHandlers:
@@ -466,6 +480,7 @@ class HoroscopeHandlers:
         birth_profile_service: BirthProfileService,
         birth_place_lookup: BirthPlaceLookupService,
         privacy_retention_days: int,
+        horoscope_questions: HoroscopeQuestionServices,
     ) -> None:
         if message.from_user is None:
             return
@@ -495,6 +510,7 @@ class HoroscopeHandlers:
             onboarding,
             birth_profile_service,
             birth_place_lookup,
+            horoscope_questions=horoscope_questions,
             birth_time=parsed,
         )
 
@@ -506,6 +522,7 @@ class HoroscopeHandlers:
         birth_profile_service: BirthProfileService,
         birth_place_lookup: BirthPlaceLookupService,
         privacy_retention_days: int,
+        horoscope_questions: HoroscopeQuestionServices,
     ) -> None:
         await callback.answer()
         if not isinstance(callback.message, Message):
@@ -526,6 +543,7 @@ class HoroscopeHandlers:
             onboarding,
             birth_profile_service,
             birth_place_lookup,
+            horoscope_questions=horoscope_questions,
             birth_time=None,
         )
 
@@ -537,6 +555,7 @@ class HoroscopeHandlers:
         birth_profile_service: BirthProfileService,
         birth_place_lookup: BirthPlaceLookupService,
         privacy_retention_days: int,
+        horoscope_questions: HoroscopeQuestionServices,
     ) -> None:
         await callback.answer()
         if not isinstance(callback.message, Message):
@@ -574,6 +593,7 @@ class HoroscopeHandlers:
             onboarding,
             birth_profile_service,
             birth_place_lookup,
+            horoscope_questions=horoscope_questions,
             birth_time=birth_time,
             utc_offset_minutes=offset,
         )
@@ -1071,6 +1091,68 @@ class HoroscopeHandlers:
             state=state,
         )
 
+    async def start_routed_question(
+        self,
+        message: Message,
+        telegram_user_id: int,
+        state: FSMContext,
+        onboarding: OnboardingService,
+        services: HoroscopeQuestionServices,
+        topic: str,
+        question: str,
+    ) -> None:
+        """The encrypted FSM holds the question while the user completes their profile."""
+        user = await onboarding.current_user(telegram_user_id)
+        await state.clear()
+        if user is None:
+            await message.answer(NOT_ONBOARDED)
+            return
+        await state.update_data({ROUTED_QUESTION: question, "topic": topic})
+        if await self.ensure_birth_profile(message, state, services.profiles, user.id):
+            await self._resume_question(
+                message, telegram_user_id, state, onboarding, services, user.id
+            )
+
+    async def _resume_question(
+        self,
+        message: Message,
+        telegram_user_id: int,
+        state: FSMContext,
+        onboarding: OnboardingService,
+        services: HoroscopeQuestionServices,
+        user_id: UUID,
+    ) -> None:
+        data = await state.get_data()
+        topic = data.get("topic")
+        question = data.get(ROUTED_QUESTION)
+        # Discard all birth fields and the resumption key before any external work.
+        await state.clear()
+        if (
+            not isinstance(topic, str)
+            or topic not in SCOPES
+            or not isinstance(question, str)
+            or not question.strip()
+        ):
+            await self._answer_unavailable(message, state)
+            return
+        await state.update_data(question=question, topic=topic)
+        await services.analytics.track(
+            user_id,
+            OracleProductEvent.PERSONA_SELECTED,
+            {"persona_code": HOROSCOPE_FLOW.persona_code, "topic_code": topic},
+        )
+        await self._generate(
+            message,
+            telegram_user_id,
+            state,
+            onboarding,
+            services.use_case,
+            services.renderer,
+            context=None,
+            price_label=services.price_label,
+            oracle_memory=services.memory,
+        )
+
     async def ensure_birth_profile(
         self,
         message: Message,
@@ -1122,6 +1204,7 @@ class HoroscopeHandlers:
         birth_place_lookup: BirthPlaceLookupService,
         *,
         birth_time: time | None,
+        horoscope_questions: HoroscopeQuestionServices,
         utc_offset_minutes: int | None = None,
     ) -> None:
         user = await onboarding.current_user(telegram_user_id)
@@ -1158,6 +1241,11 @@ class HoroscopeHandlers:
             await birth_profile_service.save(user.id, profile)
         except BirthProfileConsentRequiredError:
             await self._ask_consent(message, state)
+            return
+        if ROUTED_QUESTION in data:
+            await self._resume_question(
+                message, telegram_user_id, state, onboarding, horoscope_questions, user.id
+            )
             return
         if await horoscope_intent.resume_horoscope_intent(message, state):
             return

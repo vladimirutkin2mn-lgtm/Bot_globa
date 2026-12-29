@@ -189,7 +189,9 @@ async def test_forecast_continuation_preserves_story_without_reusing_old_date(
         await chat.state.update_data(
             birth_date="2000-01-01", place=horoscope_handlers._place_payload(MOSCOW)
         )
-        await handler.skip_birth_time(callback, chat.state, chat.onboarding, birth, _service(), 30)
+        await handler.skip_birth_time(
+            callback, chat.state, chat.onboarding, birth, _service(), 30, AsyncMock()
+        )
         birth.save.assert_awaited_once()
     assert await chat.state.get_state() == HoroscopeStates.waiting_for_question.state
     assert await chat.state.get_data() == {
