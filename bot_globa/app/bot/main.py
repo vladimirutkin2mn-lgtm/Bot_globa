@@ -16,7 +16,7 @@ from app.bot.daily_snapshot_handlers import router as daily_snapshot_router
 from app.bot.followup_navigation import FollowUpNavigationMiddleware
 from app.bot.group_handlers import router as group_router
 from app.bot.group_runtime import install_group_runtime
-from app.bot.horoscope_handlers import create_horoscope_router
+from app.bot.horoscope_handlers import HoroscopeQuestionServices, create_horoscope_router
 from app.bot.horoscope_renderer import HoroscopeRenderer
 from app.bot.memory_handlers import router as memory_router
 from app.bot.observability import TelegramObservabilityMiddleware
@@ -328,6 +328,14 @@ def create_dispatcher(
         preferences=DailyHoroscopePreferenceService(sessions),
     )
     dispatcher["horoscope_renderer"] = HoroscopeRenderer()
+    dispatcher["horoscope_questions"] = HoroscopeQuestionServices(
+        birth_profiles,
+        dispatcher["horoscope_use_case"],
+        dispatcher["horoscope_renderer"],
+        reading_full_price_label,
+        oracle_memory,
+        oracle_analytics,
+    )
     dispatcher["horoscope_monetized"] = MonetizedReadingService(
         sessions,
         CreditsService(sessions),

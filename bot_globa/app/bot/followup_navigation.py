@@ -6,6 +6,7 @@ from typing import Any
 from aiogram import BaseMiddleware
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
+from app.bot.horoscope_question import ROUTED_QUESTION
 from app.bot.personal_oracle_handlers import (
     _DIRECT_MODE_KEY,
     PENDING_QUESTION_KEY,
@@ -87,7 +88,11 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
             elif raw_state == ReadingFollowUpStates.waiting_for_question.state:
                 leaving = not action.startswith((CONTEXT_PREFIX, REPLAY_PREFIX))
             elif raw_state in _STORY_ACTIONS and not action.startswith(_STORY_ACTIONS[raw_state]):
-                leaving = continuation_story_id(await data["state"].get_data()) is not None
+                context = await data["state"].get_data()
+                leaving = continuation_story_id(context) is not None or (
+                    ROUTED_QUESTION in context
+                    and not action.startswith(PERSONAL_QUESTION_RESUME_PREFIXES)
+                )
             else:
                 leaving = False
             if leaving:
