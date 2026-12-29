@@ -209,7 +209,11 @@ class ReadingFlow:
         rows = [
             [
                 InlineKeyboardButton(
-                    text=FOLLOWUP_BUTTON,
+                    text=(
+                        "💬 Уточнить или рассказать, что изменилось"
+                        if self.persona_code == "love_oracle"
+                        else FOLLOWUP_BUTTON
+                    ),
                     callback_data=f"{FOLLOWUP_NAMESPACE}:ask:{reading_id}",
                 )
             ],

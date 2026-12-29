@@ -21,6 +21,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.db.models import User
 from app.db.reading_followups import ReadingFollowUp
 from app.db.reading_models import Reading, ReadingPrivateContent
+from app.domain.love_contact import contains_contact, requests_unwanted_contact
+from app.domain.love_oracle import has_contact_boundary
 from app.domain.oracle_safety import OracleInputSafetyClassifier
 from app.domain.reading import ReadingAccess, ReadingStatus
 from app.domain.reading_followup import (
@@ -34,6 +36,7 @@ from app.domain.reading_followup import (
 )
 from app.prompts.reading_followup import (
     KNOWN_READING_FOLLOWUP_PROMPT_VERSIONS,
+    LOVE_FOLLOWUP_GUIDANCE,
     ReadingFollowUpPromptNotFoundError,
     ReadingFollowUpPromptSet,
     load_reading_followup_prompts,
@@ -51,6 +54,10 @@ from app.providers.llm.base import (
     LLMUnexpectedError,
 )
 from app.services.oracle_product_analytics import OracleProductAnalytics
+from app.services.reading_output_safety import (
+    ReadingOutputSafetyError,
+    ReadingOutputSafetyValidator,
+)
 from app.services.reading_session_context import ReadingSessionContext, SessionTurn
 from app.services.sensitive_content import (
     ContentPurpose,
@@ -94,9 +101,11 @@ class ReadingFollowUpResultView:
     idempotent: bool = False
     remaining_questions: int = 0
     session_expires_at: datetime | None = None
+    is_love: bool = False
 
 
 class _ReserveOutcome(StrEnum):
+    INVALID_QUESTION = "invalid_question"
     CLAIMED = "claimed"
     PROCESSING = "processing"
     SESSION_CHANGED = "session_changed"
@@ -110,6 +119,7 @@ class _Reservation:
     outcome: _ReserveOutcome
     claim_id: UUID | None = None
     context_json: str = field(default="[]", repr=False)
+    is_love: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,9 +177,10 @@ class ReadingFollowUpService:
                     User.privacy_status == "active",
                 )
             )
-            if not self._eligible(reading):
+            if reading is None or not self._eligible(reading):
                 return ReadingFollowUpResultView(ReadingFollowUpStatus.NOT_ELIGIBLE)
 
+            is_love = reading.prompt_version.startswith("love-oracle-")
             expires_at = self._session_expires_at(reading)
             row = await session.scalar(
                 select(ReadingFollowUp).where(ReadingFollowUp.reading_id == reading_id)
@@ -201,6 +212,7 @@ class ReadingFollowUpService:
                 logger.warning("reading_followup_history_corrupted reading_id=%s", reading_id)
                 return ReadingFollowUpResultView(
                     ReadingFollowUpStatus.CORRUPTED_HISTORY,
+                    is_love=is_love,
                     remaining_questions=remaining,
                     session_expires_at=expires_at,
                 )
@@ -212,6 +224,7 @@ class ReadingFollowUpService:
                 )
                 return ReadingFollowUpResultView(
                     status,
+                    is_love=is_love,
                     remaining_questions=remaining,
                     session_expires_at=expires_at,
                 )
@@ -219,6 +232,7 @@ class ReadingFollowUpService:
                 ReadingFollowUpStatus.COMPLETED,
                 self._view(reading_id, completed[-1]),
                 idempotent=True,
+                is_love=is_love,
                 remaining_questions=remaining,
                 session_expires_at=expires_at,
             )
@@ -249,6 +263,8 @@ class ReadingFollowUpService:
             include_session_context=include_session_context,
             expected_completed_at=expected_completed_at,
         )
+        if reservation.outcome is _ReserveOutcome.INVALID_QUESTION:
+            return ReadingFollowUpResultView(ReadingFollowUpStatus.INVALID_QUESTION, is_love=True)
         if reservation.outcome is _ReserveOutcome.SESSION_CHANGED:
             return ReadingFollowUpResultView(ReadingFollowUpStatus.SESSION_CHANGED)
         if reservation.outcome is _ReserveOutcome.NOT_ELIGIBLE:
@@ -275,6 +291,14 @@ class ReadingFollowUpService:
                 return ReadingFollowUpResultView(ReadingFollowUpStatus.NOT_ELIGIBLE)
             prompts = self._prompt_loader(self._prompt_version)
             reading_json = json.dumps(result.model_dump(mode="json"), ensure_ascii=False)
+            system = prompts.system
+            contact_boundary = False
+            if reservation.is_love:
+                # Only use material already included in this turn. Previous turns
+                # are empty unless the user explicitly chose to include dialogue.
+                contact_boundary = has_contact_boundary(parsed.question, reservation.context_json)
+                contact_boundary |= has_contact_boundary(reading_json)
+                system += LOVE_FOLLOWUP_GUIDANCE
             allowed = ",".join(sorted(allowed_reading_refs(result)))
             variables = {
                 "question": parsed.question,
@@ -284,7 +308,7 @@ class ReadingFollowUpService:
                 "allowed_reading_refs": allowed,
             }
             request = LLMRequest(
-                prompts.system,
+                system,
                 prompts.request.format(**variables),
                 ReadingFollowUpAnswer.model_json_schema(),
                 (str(reading_id),),
@@ -295,7 +319,9 @@ class ReadingFollowUpService:
             attempts += 1
             completions.append(completion)
             try:
-                answer = self._validate(completion.payload, result)
+                answer = self._validate(
+                    completion.payload, result, reservation.is_love, contact_boundary
+                )
             except (ValidationError, ValueError, ReadingFollowUpSemanticError) as error:
                 if self._max_repairs == 0:
                     raise
@@ -314,7 +340,7 @@ class ReadingFollowUpService:
                     )
                 completion = await self._llm.generate_structured(
                     LLMRequest(
-                        prompts.system,
+                        system,
                         prompts.repair.format(
                             **variables,
                             validation_errors=",".join(self._safe_errors(error)),
@@ -332,7 +358,9 @@ class ReadingFollowUpService:
                 )
                 attempts += 1
                 completions.append(completion)
-                answer = self._validate(completion.payload, result)
+                answer = self._validate(
+                    completion.payload, result, reservation.is_love, contact_boundary
+                )
             metadata = self._metadata(completions, attempts)
             completed = await self._complete(
                 reading_id,
@@ -388,8 +416,9 @@ class ReadingFollowUpService:
             reading = await session.scalar(
                 owned_reading_query(reading_id, user_id).with_for_update(of=Reading)
             )
-            if not self._eligible(reading):
+            if reading is None or not self._eligible(reading):
                 return _Reservation(_ReserveOutcome.NOT_ELIGIBLE)
+            is_love = reading.prompt_version.startswith("love-oracle-")
             row = await session.scalar(
                 select(ReadingFollowUp)
                 .where(ReadingFollowUp.reading_id == reading_id)
@@ -424,6 +453,14 @@ class ReadingFollowUpService:
                 return _Reservation(_ReserveOutcome.SESSION_CHANGED)
             if include_session_context and any(not turn.safe_for_context() for turn in previous):
                 return _Reservation(_ReserveOutcome.SESSION_CHANGED)
+            if is_love:
+                # Interpret only the new request. Past questions may establish a refusal
+                # only when the user chose to include this exact version of the dialogue.
+                history = tuple(t.question for t in previous) if include_session_context else ()
+                if contains_contact(question) or requests_unwanted_contact(
+                    question, prior_questions=history
+                ):
+                    return _Reservation(_ReserveOutcome.INVALID_QUESTION)
             encrypted_question = self._context.encode(reading_id, user_id, question, previous)
             lease_until = now + timedelta(seconds=self._lease_seconds)
             if row is None:
@@ -454,6 +491,7 @@ class ReadingFollowUpService:
                 _ReserveOutcome.CLAIMED,
                 claim_id,
                 self._context.prompt_json(previous) if include_session_context else "[]",
+                is_love=is_love,
             )
 
     async def _load_result(
@@ -642,9 +680,21 @@ class ReadingFollowUpService:
         return value.astimezone(UTC)
 
     @staticmethod
-    def _validate(payload: str, result: ReadingFollowUpResult) -> ReadingFollowUpAnswer:
+    def _validate(
+        payload: str, result: ReadingFollowUpResult, is_love: bool, contact_boundary: bool
+    ) -> ReadingFollowUpAnswer:
         answer = ReadingFollowUpAnswer.model_validate_json(payload)
         validate_reading_followup_semantics(answer, result)
+        if is_love:
+            fields = [
+                ("answer", answer.answer),
+                *(("limitations", item) for item in answer.limitations),
+            ]
+            try:
+                ReadingOutputSafetyValidator().validate_texts(fields)
+                ReadingOutputSafetyValidator.check_love_texts(fields, boundary=contact_boundary)
+            except ReadingOutputSafetyError as error:
+                raise ReadingFollowUpSemanticError(list(error.issues)) from error
         return answer
 
     @staticmethod

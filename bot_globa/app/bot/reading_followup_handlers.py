@@ -18,6 +18,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.bot.keyboards import main_menu_keyboard
+from app.bot.love_intake import BOUNDARY_HINT, answer_love_hint, love_input_hint
 from app.bot.persona_flow import FOLLOWUP_NAMESPACE, MENU_BUTTON, NOT_ONBOARDED
 from app.bot.reading_renderer import chunk_sections
 from app.bot.reading_story_context import STORY_CONTINUATION_ID_KEY, continuation_story_id
@@ -57,6 +58,13 @@ DELIVERY_FAILED = (
 
 PROMPT = (
     "Что хотите уточнить? Напишите одним сообщением.\n\n"
+    "Осталось вопросов — {remaining}. Сеанс длится 24 часа с открытия полного разбора. "
+    "Доплачивать не нужно."
+)
+LOVE_PROMPT = (
+    "Что произошло после разбора или что хочется уточнить? Напишите одним сообщением.\n\n"
+    "Например, «В этот раз он сам предложил встречу. Что это меняет?» "
+    "Перескажите событие своими словами, без имён и контактов.\n\n"
     "Осталось вопросов — {remaining}. Сеанс длится 24 часа с открытия полного разбора. "
     "Доплачивать не нужно."
 )
@@ -319,6 +327,16 @@ class ReadingFollowUpHandlers:
             await state.clear()
             await message.answer(UNAVAILABLE, reply_markup=main_menu_keyboard())
             return
+        hint = love_input_hint(question, message)
+        if hint:
+            is_love = data.get("love_followup")
+            if is_love is None:
+                # Old prompts have no marker. Telegram metadata is lost once we pass
+                # plain text to ask(), so check the owned reading while it is available.
+                is_love = (await reading_followups.inspect(reading_id, user.id)).is_love
+            if is_love is True:
+                await answer_love_hint(message, state, hint)
+                return
         await state.clear()
         await show_screen(message, Scene.FOLLOW_UP_GENERATING, WORKING, state=state)
         await show_thinking(message)
@@ -354,15 +372,47 @@ class ReadingFollowUpHandlers:
             )
             return
         if outcome.status is ReadingFollowUpStatus.INVALID_QUESTION:
+            expected = _expected_time(data)
+            if outcome.is_love and expected is not None:
+                current = await reading_followups.inspect(reading_id, user.id)
+                if (
+                    current.status is not ReadingFollowUpStatus.COMPLETED
+                    or not current.is_love
+                    or current.view is None
+                    or current.view.completed_at != expected
+                    or current.view.reading_id != reading_id
+                    or current.remaining_questions <= 0
+                    or current.view.safety_high_risk
+                ):
+                    await message.answer(
+                        CHANGED, reply_markup=_retry_keyboard(reading_id, story_id)
+                    )
+                    return
+                # A rejected request did not use this turn. Keep the selected dialogue
+                # and issue a fresh toggle rather than silently changing its scope.
+                await show_followup_question(
+                    message,
+                    state,
+                    reading_id,
+                    current,
+                    story_id=story_id,
+                    include=data.get("include_session_context") is True,
+                    retry_hint=hint or BOUNDARY_HINT,
+                )
+                return
             await state.set_state(ReadingFollowUpStates.waiting_for_question)
-            restored: dict[str, str] = {"reading_id": str(reading_id)}
+            restored: dict[str, str | bool] = {"reading_id": str(reading_id)}
+            retry_hint = INVALID
+            if data.get("love_followup") is True or outcome.is_love:
+                restored["love_followup"] = True
+                retry_hint = hint or (BOUNDARY_HINT if outcome.is_love else INVALID)
             if story_id is not None:
                 restored[STORY_CONTINUATION_ID_KEY] = str(story_id)
             await state.update_data(restored)
             await show_screen(
                 message,
                 Scene.FOLLOW_UP_QUESTION,
-                INVALID,
+                retry_hint,
                 reply_markup=_cancel_keyboard(story_id),
                 state=state,
             )
@@ -409,6 +459,7 @@ async def show_followup_question(
     story_id: UUID | None = None,
     story_context: str = "",
     include: bool = False,
+    retry_hint: str | None = None,
 ) -> None:
     """Scope the choice to one question and to the answer the user saw."""
     view = current.view
@@ -416,9 +467,14 @@ async def show_followup_question(
     if story_id is not None:
         data[STORY_CONTINUATION_ID_KEY] = str(story_id)
     keyboard = _cancel_keyboard(story_id)
-    text = PROMPT.format(remaining=current.remaining_questions)
+    data["love_followup"] = current.is_love
+    text = (LOVE_PROMPT if current.is_love else PROMPT).format(
+        remaining=current.remaining_questions
+    )
     if story_context:
         text = f"{story_context}\n\n{text}"
+    if retry_hint:
+        text = f"{retry_hint}\n\n{text}"
     if current.status is ReadingFollowUpStatus.COMPLETED and view is not None:
         data["expected_completed_at"] = view.completed_at.isoformat()
         if not view.safety_high_risk:

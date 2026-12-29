@@ -86,7 +86,7 @@ MVP_PERSONAS: tuple[PersonaDefinition, ...] = (
         required_inputs=(PersonaInput.QUESTION,),
         optional_inputs=(PersonaInput.OPTIONAL_CONTEXT,),
         engine_version="symbolic-v1",
-        prompt_version="love-oracle-v3",
+        prompt_version="love-oracle-v4",
         schema_version="reading-result-v1",
     ),
     PersonaDefinition(

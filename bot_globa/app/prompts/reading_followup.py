@@ -8,6 +8,19 @@ KNOWN_READING_FOLLOWUP_PROMPT_VERSIONS = frozenset(
 )
 
 
+# A relationship-specific instruction for the existing session contract.
+# No previous messages are fetched here. The session opt-in controls the payload.
+LOVE_FOLLOWUP_GUIDANCE = (
+    "\nВ Любовном оракуле сопоставь новое событие с конкретным признаком из разбора. "
+    "Если есть новые сведения, назови, что изменилось и что пока неизвестно. "
+    "Не додумывай прошлое. Различай отклик и самостоятельную инициативу. "
+    "Если человек просит помочь с ответом и контакт уместен, предложи одну "
+    "короткую фразу без давления. При отказе от общения, блокировке или угрозах "
+    "не предлагай писать, встречаться, передавать сообщения или обходить запрет. "
+    "Не включай в ответ контактные данные."
+)
+
+
 class ReadingFollowUpPromptNotFoundError(ValueError):
     pass
 

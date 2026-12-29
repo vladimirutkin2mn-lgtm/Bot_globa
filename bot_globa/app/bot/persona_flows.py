@@ -29,8 +29,8 @@ TAROT_TOPIC_EXAMPLES = MappingProxyType(
 
 LOVE_ORACLE_TOPIC_LABELS = MappingProxyType(
     {
-        "love": "Что он/она чувствует",
-        "communication": "Стоит ли проявиться",
+        "love": "Есть ли взаимность",
+        "communication": "Написать ли и как ответить",
         "choice": "Куда всё движется",
         "repeating_pattern": "Почему всё повторяется",
         "boundaries": "Свой вопрос",
@@ -38,8 +38,8 @@ LOVE_ORACLE_TOPIC_LABELS = MappingProxyType(
 )
 LOVE_ORACLE_TOPIC_EXAMPLES = MappingProxyType(
     {
-        "love": "что сейчас между мной и Арсением — есть ли с его стороны чувства",
-        "communication": "мы давно не общались; стоит ли мне написать первой",
+        "love": "он тепло отвечает, но все встречи предлагаю я. Есть ли взаимность?",
+        "communication": "она предложила встретиться, но не назвала день. Как ответить?",
         "choice": "между нами всё неопределённо; куда может двигаться эта история",
         "repeating_pattern": "почему он снова сближается со мной, а потом отдаляется",
         "boundaries": "что мне важно увидеть в этих отношениях прямо сейчас",
@@ -83,8 +83,10 @@ TAROT_SPREAD_HOOKS = tuple(
     )
 )
 LOVE_ORACLE_HOOK = ConversionHookCopy(
-    branch_title="Один из вариантов развития отношений",
-    single_title="Как может развиваться ваша история",
+    branch_title="Один из возможных поворотов",
+    single_title="Как может развиваться общение",
+    hidden_conditions_line="по каким признакам это можно заметить",
+    alternative_line="что ещё возможно и при каких условиях",
     unlock_lines=("что вы можете сделать со своей стороны",),
 )
 MYSTICAL_PSYCHOLOGIST_HOOK = ConversionHookCopy(
@@ -163,20 +165,26 @@ LOVE_ORACLE_FLOW = PersonaFlow(
     texts=_reflection_texts(
         welcome=(
             "💞 Любовный оракул\n\n"
-            "Спросите о человеке или ваших отношениях. Я посмотрю на притяжение, дистанцию, "
-            "недосказанность, инициативу и то, куда может двигаться эта история."
+            "Посмотрим, что видно по поступкам и где пока остаются догадки. "
+            "Выберите тему. Переписку лучше пересказать своими словами без имён и контактов."
         ),
         unavailable="Любовный оракул временно недоступен. Начните новый разбор позже.",
     ),
     copy=ReadingCopy(
         emoji="💞",
-        full_title_prefix="Любовный разбор",
+        full_title_prefix="Любовный оракул",
+        preview_title="Любовный оракул",
+        preview_theme_title="Что видно по вашему рассказу",
+        preview_step_title="Что можно сделать сейчас",
+        show_uncertainty=True,
+        conditions_title="На что обратить внимание",
+        session_tip="Если что-то изменилось, расскажите об этом в уточнении. Сопоставим новое событие с этим разбором.",
         drawn_symbols_title="Опоры разбора:",
         result_symbols_title="Разбор по частям:",
         main_theme_title="Что между вами сейчас",
-        practical_step_title="Что делать вам",
-        uncertainty_title="Что важно помнить",
-        patterns_title="Что влияет на эту связь",
+        practical_step_title="Ваш следующий шаг",
+        uncertainty_title="Что пока неизвестно",
+        patterns_title="На чём основан разбор",
         scenarios_title="Как может развиваться эта история",
         reflection_title="Что стоит спросить себя",
         hook=LOVE_ORACLE_HOOK,

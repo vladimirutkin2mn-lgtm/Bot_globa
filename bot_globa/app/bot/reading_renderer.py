@@ -43,6 +43,18 @@ class ReadingCopy:
     reflection_title: str = "Вопросы для рефлексии"
     hook: ConversionHookCopy = DEFAULT_READING_HOOK
     hook_by_symbol_set: tuple[tuple[str, ConversionHookCopy], ...] = ()
+    preview_title: str = "Быстрый взгляд"
+    preview_theme_title: str = "Что видно"
+    preview_step_title: str = "Небольшой шаг"
+    show_uncertainty: bool = False
+    conditions_title: str = "Условия"
+    session_tip: str = ""
+
+
+def _append_uncertainty(sections: list[str], result: ReadingResult, copy: ReadingCopy) -> None:
+    """Keep the limit of a relationship inference next to the claim in both preview arms."""
+    if copy.show_uncertainty and result.uncertainty_note != result.opening:
+        sections.append(f"<b>{copy.uncertainty_title}</b>\n{quote(result.uncertainty_note)}")
 
 
 def render_preview(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> tuple[str, ...]:
@@ -60,10 +72,11 @@ def _render_complete_preview(
     """Give one useful answer for free while reserving depth and scenarios for unlock."""
     result = _completed_result(outcome)
     sections = [
-        f"{copy.emoji} <b>Быстрый взгляд</b>",
+        f"{copy.emoji} <b>{copy.preview_title}</b>",
         f"<b>{quote(result.title)}</b>",
-        f"<b>Что видно:</b>\n{quote(result.opening)}",
+        f"<b>{copy.preview_theme_title}:</b>\n{quote(result.opening)}",
     ]
+    _append_uncertainty(sections, result, copy)
 
     if result.symbols:
         names = {context.symbol.position: context.display_name for context in outcome.symbols}
@@ -87,7 +100,7 @@ def _render_complete_preview(
         offer = f"толкование остальных карт, {offer}"
     sections.extend(
         [
-            f"<b>Небольшой шаг:</b>\n{quote(result.practical_step)}",
+            f"<b>{copy.preview_step_title}:</b>\n{quote(result.practical_step)}",
             (
                 f"<i>В полном разборе — {offer}. "
                 "После открытия можно задать до 3 уточняющих вопросов в течение 24 часов.</i>"
@@ -105,7 +118,7 @@ def _render_baseline_preview(
 
     result = _completed_result(outcome)
     sections = [
-        f"{copy.emoji} <b>Быстрый взгляд</b>",
+        f"{copy.emoji} <b>{copy.preview_title}</b>",
         f"<b>{quote(result.title)}</b>",
     ]
     if outcome.symbols:
@@ -119,6 +132,7 @@ def _render_baseline_preview(
     if result.patterns and result.patterns[0] != result.opening:
         theme = f"{quote(result.patterns[0])}\n\n{theme}"
     sections.append(f"<b>{copy.main_theme_title}:</b> {theme}")
+    _append_uncertainty(sections, result, copy)
     sections.append(_locked_hook(result, copy, outcome.symbol_set_code, ConversionHookVariant.A))
     return chunk_sections(tuple(sections))
 
@@ -128,7 +142,7 @@ def render_micro_preview(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> t
 
     result = _completed_result(outcome)
     insight = result.patterns[0] if result.patterns else result.opening
-    sections = [f"{copy.emoji} <b>Быстрый взгляд</b>"]
+    sections = [f"{copy.emoji} <b>{copy.preview_title}</b>"]
     if outcome.symbols:
         drawn = ", ".join(quote(context.display_name) for context in outcome.symbols)
         sections.append(f"<b>Карты:</b> {drawn}")
@@ -164,9 +178,11 @@ def render_full(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> tuple[str,
             + "\n".join(f"• {quote(value)}" for value in result.patterns)
         )
 
+    _append_uncertainty(sections, result, copy)
     scenarios = [
-        "<b>Сценарий {index}:</b> {scenario}\nУсловия:\n{conditions}".format(
+        "<b>Сценарий {index}:</b> {scenario}\n{label}:\n{conditions}".format(
             index=index,
+            label=copy.conditions_title,
             scenario=quote(scenario.scenario),
             conditions="\n".join(f"  • {quote(value)}" for value in scenario.conditions),
         )
@@ -179,15 +195,13 @@ def render_full(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> tuple[str,
             f"<b>{copy.reflection_title}:</b>\n"
             + "\n".join(f"• {quote(value)}" for value in result.reflection_questions)
         )
-    sections.extend(
-        [
-            f"<b>{copy.practical_step_title}:</b>\n{quote(result.practical_step)}",
-            (
-                "Разбор сохранён в «Моих разборах». В течение 24 часов после открытия полного "
-                "разбора можно задать до 3 уточняющих вопросов — Numa продолжит с уже известным "
-                "контекстом."
-            ),
-        ]
+    sections.append(f"<b>{copy.practical_step_title}:</b>\n{quote(result.practical_step)}")
+    if copy.session_tip:
+        sections.append(copy.session_tip)
+    sections.append(
+        "Разбор сохранён в «Моих разборах». В течение 24 часов после открытия полного "
+        "разбора можно задать до 3 уточняющих вопросов — Numa продолжит с уже известным "
+        "контекстом."
     )
     return chunk_sections(tuple(sections))
 

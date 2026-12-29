@@ -10,6 +10,8 @@ from app.bot import texts
 from app.bot.keyboards import main_menu_keyboard
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
+from app.domain.love_contact import contains_contact, requests_unwanted_contact
+from app.domain.love_oracle import describes_refusal
 
 HOME_QUESTION = "accept_question_from_home"
 
@@ -126,17 +128,26 @@ _SITUATION = re.compile(
 )
 
 
-def _eligible_text(message: Message) -> str:
+def _eligible_text(message: Message, *, boundary_reply: bool = False) -> str:
     """Ignore account details and commands even when the message looks personal."""
 
     value = " ".join((message.text or "").casefold().split())
     value = re.sub(r"^(?:спасибо|благодарю)[,!.]\s+(?=\w)", "", value)
     value = re.sub(r"\s+(?:спасибо|благодарю)[.!]*$", "", value)
+    account_text = value
+    if boundary_reply:
+        # Keep every other account, command, service and contact exclusion intact.
+        account_text = re.sub(
+            r"\b(?:с (?:другого|нового|чужого|второго) (?:аккаунта|номера|профиля)|"
+            r"через другой аккаунт)\b",
+            "",
+            value,
+        )
     if (
         not value
         or value.startswith("/")
         or getattr(message, "forward_origin", None)
-        or _ACCOUNT.search(value)
+        or _ACCOUNT.search(account_text)
         or _SERVICE.search(value)
         or (_LOOKUP.search(value) and not _DAILY.search(value))
         or (_PRIVATE_DATA.search(value) and _DATA_ACTION.search(value))
@@ -178,11 +189,26 @@ def accepts_question(message: Message, *, home: bool) -> bool:
     return bool(value) and (not home or _has_context(value))
 
 
-async def show_home(message: Message, state: FSMContext) -> None:
+def can_answer_boundary_request(message: Message) -> bool:
+    """Allow only a local reply to an explicit attempt to bypass a refusal."""
+    text = message.text or ""
+    return bool(
+        describes_refusal(text)
+        and requests_unwanted_contact(text)
+        and not contains_contact(text)
+        and not any(
+            entity.type in {"mention", "text_mention"}
+            for entity in getattr(message, "entities", None) or ()
+        )
+        and _eligible_text(message, boundary_reply=True)
+    )
+
+
+async def show_home(message: Message, state: FSMContext, *, text: str = texts.MAIN_MENU) -> None:
     """Keep the neutral menu state. Only the latest home screen invites free input."""
 
     await show_screen(
-        message, Scene.MAIN_MENU, texts.MAIN_MENU, reply_markup=main_menu_keyboard(), state=state
+        message, Scene.MAIN_MENU, text, reply_markup=main_menu_keyboard(), state=state
     )
     await state.update_data({HOME_QUESTION: True})
 
@@ -190,6 +216,7 @@ async def show_home(message: Message, state: FSMContext) -> None:
 class HomeQuestionFilter(BaseFilter):
     async def __call__(self, message: Message, state: FSMContext) -> bool | dict[str, bool]:
         value = _eligible_text(message)
-        if not value or (await state.get_data()).get(HOME_QUESTION) is not True:
+        ready = bool(value and _has_context(value)) or can_answer_boundary_request(message)
+        if (not value and not ready) or (await state.get_data()).get(HOME_QUESTION) is not True:
             return False
-        return {"needs_home_hint": not _has_context(value)}
+        return {"needs_home_hint": not ready}

@@ -163,3 +163,30 @@ def test_v3_uses_json_fields_in_both_requests_and_keeps_legacy_templates() -> No
         assert "{reading_json}" in template and "{allowed_reading_refs}" in template
     assert "{prior_output_json}" in pack.repair
     assert "reading_refs" in pack.system
+
+
+async def test_love_rejection_preserves_the_chosen_dialogue_and_refreshes_the_toggle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chat = ChatSession(monkeypatch)
+    chat.service.inspect.return_value = replace(_saved(), is_love=True)
+    chat.service.ask.return_value = ReadingFollowUpResultView(
+        ReadingFollowUpStatus.INVALID_QUESTION, is_love=True
+    )
+    await chat.click(_START)
+    await chat.click(_buttons(chat)["Учесть диалог"])
+    for _ in range(2):
+        old = _buttons(chat)["Только по разбору"]
+        await handlers.ReadingFollowUpHandlers().receive_question(
+            _message().model_copy(update={"text": "Как мне ему написать?"}),
+            chat.state,
+            chat.onboarding,
+            chat.service,
+            AsyncMock(subscriptions_enabled=False),
+        )
+        assert chat.service.ask.await_args.kwargs["include_session_context"] is True
+        assert chat.service.ask.await_args.kwargs["expected_completed_at"] == _ANSWER.completed_at
+        assert _buttons(chat)["Только по разбору"] != old
+        assert (await chat.state.get_data())["include_session_context"] is True
+    await chat.click(_buttons(chat)["Только по разбору"])
+    assert (await chat.state.get_data())["include_session_context"] is False
