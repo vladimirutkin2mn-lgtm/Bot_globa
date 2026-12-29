@@ -12,11 +12,13 @@ from uuid import UUID
 from aiogram.fsm.state import State
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from app.bot.reading_offer import preview_action
 from app.bot.reading_renderer import ReadingCopy
 from app.bot.safety_intake import SafetyIntake, state_name
 from app.services.monetized_reading import MonetizedReadingService
 from app.services.oracle_memory import OracleMemoryService
 from app.services.persona_reading import PersonaReadingUseCase
+from app.services.reading_offer import ReadingAction
 
 MENU_BUTTON = "← В главное меню"
 CANCEL_BUTTON = "Отмена"
@@ -222,18 +224,13 @@ class ReadingFlow:
         self,
         reading_id: UUID | None = None,
         price: str | int | None = None,
+        *,
+        action: ReadingAction = ReadingAction.BUY,
     ) -> InlineKeyboardMarkup:
         rows: list[list[InlineKeyboardButton]] = []
         if reading_id is not None and price is not None:
             rows.append(feedback_buttons(reading_id))
-            rows.append(
-                [
-                    InlineKeyboardButton(
-                        text=f"✨ Открыть глубокий разбор — {price}",
-                        callback_data=self.callback("unlock", str(reading_id)),
-                    )
-                ]
-            )
+            rows.append([preview_action(reading_id, self.persona_code, price, action)])
             rows.append([add_to_story_button(reading_id)])
             rows.append([InlineKeyboardButton(text=MENU_BUTTON, callback_data=self._menu)])
         else:

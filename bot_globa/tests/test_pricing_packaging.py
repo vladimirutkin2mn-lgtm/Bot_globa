@@ -28,7 +28,7 @@ def test_direct_paywall_leads_with_deep_reading_and_catalog_price(
     buttons = _button_texts(keyboard)
 
     expected_price = product_price_label(catalog, ProductCode.READING_SINGLE, settings)
-    assert buttons[0] == f"✨ Открыть глубокий разбор — {expected_price}"
+    assert buttons[0] == f"Купить сеанс — {expected_price}"
     assert buttons[1].startswith("🔮 5 глубоких разборов — ")
     assert "кредит" not in " ".join(buttons).casefold()
 

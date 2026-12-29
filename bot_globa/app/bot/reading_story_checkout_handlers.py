@@ -17,6 +17,7 @@ from app.bot.keyboards import products_keyboard
 from app.bot.persona_flow import PersonaReadingBundle
 from app.bot.persona_flows import MVP_READING_FLOWS
 from app.bot.persona_handlers import PersonaReadingHandlers
+from app.bot.reading_offer import confirm_session_keyboard, offer_target
 from app.bot.reading_refund_retry import (
     RETRY_PREFIX,
     RetryChoice,
@@ -47,9 +48,14 @@ _PERSONA_FLOWS = {flow.persona_code: flow for flow in MVP_READING_FLOWS}
 
 
 class StoryReadingCheckoutFilter(BaseFilter):
-    """Match only durable unlock callbacks that carry an explicit story target."""
+    """Handle preview quotes before the older unlock routes, including in a story."""
 
-    async def __call__(self, callback: CallbackQuery) -> dict[str, ReadingCheckoutTarget] | bool:
+    async def __call__(
+        self, callback: CallbackQuery
+    ) -> dict[str, ReadingCheckoutTarget | bool] | bool:
+        quote = offer_target(callback)
+        if quote is not None:
+            return {"story_checkout_target": quote, "check_only": True}
         target = parse_reading_resume_callback(callback.data)
         if target is None or target.story_id is None:
             return False
@@ -71,6 +77,7 @@ async def resume_story_reading(
     reading_full_price_label: str,
     oracle_memory: OracleMemoryService | None = None,
     story_checkout_target: ReadingCheckoutTarget | None = None,
+    check_only: bool = False,
 ) -> None:
     """Use the normal unlock services while preserving the story across a paywall."""
 
@@ -109,6 +116,7 @@ async def resume_story_reading(
             reading_full_price_label,
             oracle_memory,
             retry,
+            check_only,
         )
         return
 
@@ -120,10 +128,11 @@ async def resume_story_reading(
 
     handlers = PersonaReadingHandlers(flow)
     reading_id = story_checkout_target.reading_id
-    await show_screen(callback.message, Scene.UNLOCKING, "Открываю полный разбор…", state=state)
-    await show_thinking(callback.message)
+    if not check_only:
+        await show_screen(callback.message, Scene.UNLOCKING, "Открываю полный разбор…", state=state)
+        await show_thinking(callback.message)
     unlocked = await _open(
-        callback.message, state, story_checkout_target, user.id, bundle.monetized, retry
+        callback.message, state, story_checkout_target, user.id, bundle.monetized, retry, check_only
     )
     if unlocked is None:
         return
@@ -176,10 +185,12 @@ async def _resume_astrology(
     price_label: str,
     oracle_memory: OracleMemoryService | None,
     retry: RetryChoice | None,
+    check_only: bool,
 ) -> None:
     reading_id = target.reading_id
-    await show_screen(message, Scene.UNLOCKING, "Открываю полный разбор…", state=state)
-    unlocked = await _open(message, state, target, user_id, monetized, retry)
+    if not check_only:
+        await show_screen(message, Scene.UNLOCKING, "Открываю полный разбор…", state=state)
+    unlocked = await _open(message, state, target, user_id, monetized, retry, check_only)
     if unlocked is None:
         return
     if unlocked.status is MonetizedReadingStatus.INSUFFICIENT_CREDITS:
@@ -224,8 +235,22 @@ async def _open(
     user_id: UUID,
     monetized: MonetizedReadingService,
     retry: RetryChoice | None,
+    check_only: bool,
 ) -> MonetizedReadingResult | None:
-    if retry is None:
+    if check_only:
+        result = await monetized.unlock_full(target.reading_id, user_id, allow_new_spend=False)
+        if result.status is MonetizedReadingStatus.CONFIRMATION_REQUIRED:
+            await state.clear()
+            await show_screen(
+                message,
+                Scene.PREVIEW,
+                "У вас есть сеанс. Его можно использовать для этого разбора. "
+                "Пока ничего не списано.",
+                state=state,
+                reply_markup=confirm_session_keyboard(target),
+            )
+            return None
+    elif retry is None:
         result = await monetized.unlock_full(target.reading_id, user_id)
     else:
         if retry.cost != monetized.price_credits:

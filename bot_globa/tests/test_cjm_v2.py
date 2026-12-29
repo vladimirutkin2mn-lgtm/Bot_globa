@@ -66,7 +66,7 @@ def test_purchase_screen_has_single_pack_and_monthly_deep_reading_choices() -> N
             resume_callback=f"tarot:unlock:{reading_id}",
         )
     )
-    assert ("После оплаты открыть глубокий разбор", f"tarot:unlock:{reading_id}") in resumed
+    assert ("После оплаты · открыть за 1 сеанс", f"tarot:unlock:{reading_id}") in resumed
     assert all(callback is None or len(callback.encode()) <= 64 for _, callback in resumed)
 
 

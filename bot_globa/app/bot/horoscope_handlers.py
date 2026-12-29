@@ -31,6 +31,7 @@ from app.bot.persona_flow import (
     QUESTION_PROMPT,
     UNLOCKING,
 )
+from app.bot.reading_offer import history_title
 from app.bot.reading_refund_retry import offer_retry
 from app.bot.reading_story_context import continuation_story_id, target_story_keyboard
 from app.bot.reading_unlock_guard import mark_full_delivered
@@ -1210,7 +1211,7 @@ class HoroscopeHandlers:
         labels = [
             (
                 item.reading_id,
-                flow.history_label(item.topic, item.created_at),
+                history_title(flow.history_label(item.topic, item.created_at), item.status),
             )
             for item in history_page.items
         ]
@@ -1349,7 +1350,9 @@ class HoroscopeHandlers:
                     renderer,
                     full=False,
                     markup=target_story_keyboard(
-                        HOROSCOPE_FLOW.result_keyboard(outcome.reading_id, price_label),
+                        HOROSCOPE_FLOW.result_keyboard(
+                            outcome.reading_id, price_label, action=outcome.action
+                        ),
                         continuation_story_id,
                         outcome.reading_id,
                     ),
@@ -1363,7 +1366,9 @@ class HoroscopeHandlers:
                 full=False,
                 micro=True,
                 markup=target_story_keyboard(
-                    HOROSCOPE_FLOW.result_keyboard(outcome.reading_id, price_label),
+                    HOROSCOPE_FLOW.result_keyboard(
+                        outcome.reading_id, price_label, action=outcome.action
+                    ),
                     continuation_story_id,
                     outcome.reading_id,
                 ),

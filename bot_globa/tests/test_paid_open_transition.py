@@ -31,9 +31,14 @@ async def test_only_the_request_granting_access_counts_the_unlock(
             amount: int,
             *,
             retry_after_refund: UUID | None = None,
+            allow_new_spend: bool = True,
         ) -> SpendResult:
             spent = await super().spend_reading(
-                user_id, reading_id, amount, retry_after_refund=retry_after_refund
+                user_id,
+                reading_id,
+                amount,
+                retry_after_refund=retry_after_refund,
+                allow_new_spend=allow_new_spend,
             )
             if spent.outcome is SpendOutcome.SPENT:
                 charged.set()

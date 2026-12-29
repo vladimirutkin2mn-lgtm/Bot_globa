@@ -24,6 +24,7 @@ from app.services.horoscope_generation import (
     HoroscopeGenerationService,
 )
 from app.services.preview_entitlement import PreviewOutcome, ReadingPreviewVisibility
+from app.services.reading_offer import ReadingAction, ReadingOffers
 from app.services.reading_service import ReadingService
 
 
@@ -83,6 +84,7 @@ class HoroscopePreviewOutcome:
     reading_id: UUID
     generation: HoroscopeGenerationResult
     visibility: ReadingPreviewVisibility = ReadingPreviewVisibility.PREVIEW
+    action: ReadingAction = ReadingAction.CHECK
 
 
 class HoroscopeReadingUseCase:
@@ -98,11 +100,13 @@ class HoroscopeReadingUseCase:
         safety_classifier: OracleInputSafetyClassifier | None = None,
         *,
         preferences: DailyHoroscopePreferenceService | None = None,
+        offers: ReadingOffers | None = None,
     ) -> None:
         self._readings = readings
         self._preferences = preferences
         self._generation = generation
         self._entitlements = entitlements
+        self._offers = offers
         self._safety = safety_classifier or OracleInputSafetyClassifier()
         self._persona = self._required_persona()
 
@@ -115,8 +119,16 @@ class HoroscopeReadingUseCase:
         safety_classifier: OracleInputSafetyClassifier | None = None,
         *,
         preferences: DailyHoroscopePreferenceService | None = None,
+        offers: ReadingOffers | None = None,
     ) -> "HoroscopeReadingUseCase":
-        return cls(readings, generation, entitlements, safety_classifier, preferences=preferences)
+        return cls(
+            readings,
+            generation,
+            entitlements,
+            safety_classifier,
+            preferences=preferences,
+            offers=offers,
+        )
 
     def classify_input(
         self,
@@ -180,6 +192,11 @@ class HoroscopeReadingUseCase:
             reading_id=reading_id,
             generation=generation,
             visibility=visibility,
+            action=(
+                await self._offers.for_preview(user_id, reading_id, visibility)
+                if self._offers is not None
+                else ReadingAction.CHECK
+            ),
         )
 
     async def _reserve_if_possible(self, user_id: UUID, reading_id: UUID) -> None:

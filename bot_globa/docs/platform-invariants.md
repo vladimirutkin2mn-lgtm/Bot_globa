@@ -7,6 +7,11 @@ This document defines the production-sensitive behavior inherited from the Heart
 - The balance is derived from immutable `credit_transactions`; it is never maintained as an independently mutable counter.
 - One paid artifact can create at most one successful spend transaction.
 - Concurrent spends cannot make a user balance negative.
+- A preview quotes one of three actions based on access and the balance after refund
+  reservations. Buying or refreshing a quote cannot start a debit, even after a top-up.
+  The locked ledger enforces this rule. A legacy button with a price, or a callback
+  with missing or mismatched markup, must ask again before spending one session.
+  Access already granted can be reopened without spending.
 - A retry of the same spend returns the existing outcome instead of writing another debit. For an interrupted reading unlock, promotion and reversal use the amount of the original active debit even if the configured price has since changed.
 - A refund reverses one exact spend and is itself exactly once.
 - A refunded spend cannot later grant full access. A technical reversal before the grant

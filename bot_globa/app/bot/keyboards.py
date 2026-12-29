@@ -4,6 +4,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.bot import texts
 from app.bot.pricing import product_choice_label
+from app.bot.reading_offer import AFTER_PAYMENT, USE_SESSION
 from app.config import Settings
 from app.domain.billing import BillingCatalog
 from app.domain.daily_horoscope import DailyHoroscopeMode, daily_horoscope_enabled
@@ -251,7 +252,7 @@ def products_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    text="После оплаты открыть глубокий разбор",
+                    text=AFTER_PAYMENT,
                     callback_data=resume_callback,
                 )
             ]
@@ -280,9 +281,7 @@ def payment_success_keyboard(resume_callback: str | None = None) -> InlineKeyboa
 
     rows: list[list[InlineKeyboardButton]] = []
     if resume_callback is not None and resume_callback.startswith(_READING_RESUME_PREFIXES):
-        rows.append(
-            [InlineKeyboardButton(text="Открыть глубокий разбор", callback_data=resume_callback)]
-        )
+        rows.append([InlineKeyboardButton(text=USE_SESSION, callback_data=resume_callback)])
     rows.append([InlineKeyboardButton(text="← В главное меню", callback_data="menu:home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 

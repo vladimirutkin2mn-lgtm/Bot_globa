@@ -90,7 +90,7 @@ def product_choice_label(
     count = reading_count(catalog, code, settings)
     price = product_price_label(catalog, code, settings)
     if code is ProductCode.READING_SINGLE:
-        outcome = "✨ Открыть глубокий разбор" if direct_unlock else "✨ 1 глубокий разбор"
+        outcome = "Купить сеанс" if direct_unlock else "✨ 1 глубокий разбор"
     elif code is ProductCode.READING_PACK_5:
         outcome = f"🔮 {count} глубоких разборов"
     else:

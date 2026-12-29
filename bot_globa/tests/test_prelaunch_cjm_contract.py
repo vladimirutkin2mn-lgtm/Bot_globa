@@ -66,7 +66,7 @@ def test_payment_success_returns_to_the_reading_that_started_checkout() -> None:
     assert reading_resume_callback(paywall) == resume
 
     success = payment_success_keyboard(resume)
-    assert success.inline_keyboard[0][0].text == "Открыть глубокий разбор"
+    assert success.inline_keyboard[0][0].text == "Открыть за 1 сеанс"
     assert success.inline_keyboard[0][0].callback_data == resume
     assert success.inline_keyboard[-1][0].callback_data == "menu:home"
 

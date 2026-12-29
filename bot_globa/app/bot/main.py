@@ -90,6 +90,7 @@ from app.services.reading_followup import ReadingFollowUpService
 from app.services.reading_generation import ReadingGenerationService
 from app.services.reading_history import ReadingHistoryService
 from app.services.reading_memory_context import OracleReadingMemoryRetriever
+from app.services.reading_offer import ReadingOffers
 from app.services.reading_service import ReadingService
 from app.services.refund_service import RefundService
 from app.services.sensitive_content import AESGCMSensitiveContentCipher, decode_configured_key
@@ -257,6 +258,7 @@ def create_dispatcher(
     dispatcher["persona_registry"] = PersonaRegistryService(sessions)
     dispatcher["reading_history"] = ReadingHistoryService(sessions)
     preview_entitlements = PreviewEntitlementService(sessions)
+    reading_offers = ReadingOffers(sessions, settings.reading_full_price_credits)
     reading_service = ReadingService(
         sessions,
         cipher,
@@ -297,6 +299,7 @@ def create_dispatcher(
                 reading_generation,
                 drawer=drawers.get(flow.persona_code),
                 entitlements=preview_entitlements,
+                offers=reading_offers,
             ),
             monetized=monetized_readings,
             full_price_label=reading_full_price_label,
@@ -325,6 +328,7 @@ def create_dispatcher(
             quality_observer=quality_observer,
         ),
         entitlements=preview_entitlements,
+        offers=reading_offers,
         preferences=DailyHoroscopePreferenceService(sessions),
     )
     dispatcher["horoscope_renderer"] = HoroscopeRenderer()

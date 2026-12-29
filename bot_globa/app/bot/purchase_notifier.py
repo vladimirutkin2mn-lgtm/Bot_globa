@@ -5,6 +5,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.bot import texts
+from app.bot.reading_offer import USE_SESSION
 from app.domain.reading_checkout_resume import parse_reading_resume_callback
 from app.services.purchase_notification_service import NotifierError
 
@@ -16,7 +17,7 @@ def purchase_received_keyboard(resume_callback: str | None = None) -> InlineKeyb
             inline_keyboard=[
                 [
                     InlineKeyboardButton(
-                        text="Открыть разбор",
+                        text=USE_SESSION,
                         callback_data=target.callback_data,
                     )
                 ]
