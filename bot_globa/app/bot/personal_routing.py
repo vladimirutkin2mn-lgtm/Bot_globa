@@ -1,0 +1,206 @@
+"""Offline intent rules for private intake. No user text is cached or logged."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from app.bot.horoscope_flow import HOROSCOPE_FLOW
+from app.bot.horoscope_question import ASK_SCOPE, astrology_scope, other_practices
+from app.bot.persona_flow import ReadingFlow
+from app.bot.persona_flows import LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW, TAROT_FLOW
+
+
+@dataclass(frozen=True, slots=True)
+class RouteChoice:
+    flow: ReadingFlow
+    topic: str
+    clarify: bool = False
+
+
+def _words(pattern: str) -> re.Pattern[str]:
+    """Match word families at token boundaries, including hyphenated compounds."""
+    return re.compile(rf"\b(?:{pattern})\b")
+
+
+# Finite Russian inflection families. Alternate stems such as тревог-/тревож-,
+# писать/пишет and выбор/выбирать cannot all be matched by literal substrings.
+_WORK = _words(
+    r"работ\w*|сотрудни\w*|начальни\w*|руководител\w*|коллег\w*|карьер\w*|деньг\w*|денег|"
+    r"финанс\w*|бизнес\w*|проект\w*|увол\w*|оф{1,2}ер\w*|должност\w*|повышени\w*|"
+    r"зарплат\w*|преми[ияюей]|собеседовани\w*|найм\w*|заказчик\w*|клиент\w*|свое дело|"
+    r"тимлид\w*|ваканси\w*|распределени\w* задач|по смене|трудоустройств\w*"
+)
+_DECISION = _words(
+    r"выб(?:ор\w*|ир\w*|ра\w*)|вариант\w*|решени\w*|решиться ли|стоит ли|"
+    r"что лучше|что предпочесть|соглашаться ли|либо|или"
+)
+_REPEAT = _words(
+    r"повторя\w*|снова|опять|каждый раз|раз за разом|в (?:второй|третий|очередной) раз|"
+    r"вечно|в каждо[йм] (?:паре|союзе)|в каждых отношениях|по сто раз|"
+    r"как только|все время|одно и то же|одн\w* и ту же|по (?:одному )?сценарию|по кругу|паттерн\w*"
+)
+_REFLECTION = _words(
+    r"почему (?:же )?(?:я|у меня|меня)|разобраться в себе|мне трудно|"
+    r"самосабот\w*|саботир\w*|себе меша\w*|меша\w* (?:сам\w* )?себе|"
+    r"чувство вины|виню себя|злюсь на себя|мне неловко|не уверен\w* в себе|"
+    r"обесценива\w*|сомнева\w* в себе|не могу перестать|как перестать|"
+    r"боюсь|страшит|боязн\w*|страх(?:а|и|ом|ов|у|е|ами)?|страшно|трево(?:г|ж)\w*|"
+    r"волну\w*|переживаю|выгора\w*|выгорел\w*|тянет к|недоступн\w*|"
+    r"внутренн\w* конфликт\w*|повторя\w*|паттерн\w*"
+)
+_BEHAVIOUR = _words(
+    r"броса\w*|откладыва\w*|молчу|отступа\w*|попадаю|выбираю|влюбляюсь|"
+    r"загораюсь|по одному сценарию|одно и то же|не получается"
+)
+_RELATIONSHIP = _words(r"отношени\w*")
+_CHANGED = _words(r"отношени\w*.{0,40}\bизмен(?:ил|ила|ились|илось|яется|яются)")
+_COUPLE = _words(
+    r"любов\w*|влюб\w*|роман с|бывш\w*(?!\w| (?:началь|коллег|руковод|работод))|"
+    r"муж(?:а|ем|у)?|жен(?:а|у|ы|ой|е)|жених\w*|невест\w*|парень|парн[яюе]|парнем|"
+    r"девушк\w*|встречаемся|ссор\w* в паре|между нами|в паре|свидани\w*|"
+    r"расста\w*|разрыв\w*|развод\w*|"
+    r"пауз\w* в отношени\w*|после ссоры|ревн\w*|измен(?:а|ы|е|у|ой)|изменил\w* (?:мне|ему|ей)|"
+    r"люблю (?:его|ее|коллег\w*)|отношение ко мне|(?:он|она|бывш\w*) вернет\w*"
+)
+_AFFECTION = _words(r"чувств\w*|любит\w*|нрав\w*|скуча\w*|симпати\w*|взаимн\w*")
+_CONTACT = _words(
+    r"(?:на)?писа\w*|(?:на)?пиш\w*|ответи\w*|отвеча\w*|отвечу|"
+    r"(?:по)?звон\w*|проявит\w*|связаться|первый шаг|переписк\w*|обща\w*|"
+    r"помири\w*|примирени\w*|ссориться|разговар\w*|переводит тему|"
+    r"(?:позва|пригласи)\w* (?:\w+ )?на свидани\w*|"
+    r"(?:вернуть|сохранить) (?:\w+ ){0,3}(?:близость|нежность)|"
+    r"пропада\w*|игнориру\w*|после ссоры"
+)
+_PERSON = _words(r"он|она|ему|ей|него|нее|с ним|с ней|ко мне|пишет мне|мне пишет")
+_DIRECTION = _words(
+    r"(?:будем|останемся|можем быть)(?: ли)?(?: мы)?(?: еще)? вместе|"
+    r"(?:мы|нам)(?: с (?:ним|ней))? по пути|что будет между|куда (?:все|это) (?:идет|движ\w*)|"
+    r"съезжа\w*|разойтись|сойдемся|отдаля\w*|куда движ\w*|шанс на что-то серьезное|"
+    r"что будет с (?:нашими )?отношениями|отношени\w*.{0,24}"
+    r"(?:будущее|шанс|законч\w*)|расста(?:ться|ваться)|будущее у нас|как мы с (?:ней|ним) будем"
+)
+_END_RELATIONSHIP = _words(
+    r"(?:продолжа\w*|сохран\w*|заканчива\w*|закончить|спас\w*|разорва\w*) "
+    r"(?:(?:мне|ли|эти|наши) ){0,2}отношения"
+)
+_NEGATED_TOPIC = _words(r"не (?:про|о|об) (?:отношени\w*|любов\w*|работ\w*|карьер\w*)")
+
+
+def _normalized(question: str) -> str:
+    return " ".join(question.casefold().replace("ё", "е").split())
+
+
+def _love_topic(value: str) -> str:
+    if _DIRECTION.search(value) or _END_RELATIONSHIP.search(value):
+        return "choice"
+    if _CONTACT.search(value):
+        return "communication"
+    if _AFFECTION.search(value):
+        return "love"
+    if _REPEAT.search(value) and "довер" not in value:
+        return "repeating_pattern"
+    return "boundaries"
+
+
+def _reflection_topic(value: str) -> str:
+    if _REPEAT.search(value) or (_BEHAVIOUR.search(value) and "перестать" in value):
+        return "repeating_pattern"
+    return "self_reflection"
+
+
+def _within(value: str, mode: str) -> RouteChoice | None:
+    if mode == "astro":
+        scope = astrology_scope(value, chosen=True) or ASK_SCOPE
+        return RouteChoice(HOROSCOPE_FLOW, scope, scope == ASK_SCOPE)
+    if mode == "love":
+        return RouteChoice(LOVE_ORACLE_FLOW, _love_topic(value))
+    if mode == "reflection":
+        return RouteChoice(MYSTICAL_PSYCHOLOGIST_FLOW, _reflection_topic(value))
+    if mode == "work":
+        return RouteChoice(TAROT_FLOW, "decision" if _DECISION.search(value) else "work")
+    if mode != "tarot":
+        return None
+    if "карту дня" in value or "карта дня" in value:
+        topic = "general_forecast"
+    elif _WORK.search(value):
+        topic = "work"
+    elif _DECISION.search(value):
+        topic = "decision"
+    elif _REPEAT.search(value):
+        topic = "repeating_pattern"
+    elif _COUPLE.search(value) or _RELATIONSHIP.search(value):
+        topic = "love"
+    else:
+        topic = "general_forecast"
+    return RouteChoice(TAROT_FLOW, topic)
+
+
+def route_within_practice(question: str, mode: str) -> RouteChoice | None:
+    if mode not in ("love", "astro", "tarot"):
+        return None
+    return _within(_normalized(question), mode)
+
+
+def route_from_clarification(question: str, mode: str) -> RouteChoice | None:
+    if mode not in ("love", "reflection", "work"):
+        return None
+    return _within(_normalized(question), mode)
+
+
+def choose_route(question: str) -> RouteChoice:
+    """Decide both the next screen and the topic from the same input, once."""
+    value = _NEGATED_TOPIC.sub(" ", _normalized(question))
+    if scope := astrology_scope(value):
+        return RouteChoice(HOROSCOPE_FLOW, scope, scope == ASK_SCOPE)
+    requested = other_practices(value)
+    if len(requested) == 1 and (selected := _within(value, requested[0])):
+        return selected
+
+    work = bool(_WORK.search(value))
+    relationship = bool(_RELATIONSHIP.search(value))
+    repeat = bool(_REPEAT.search(value))
+    reflective = bool(_REFLECTION.search(value) or (repeat and _BEHAVIOUR.search(value)))
+    couple = bool(_COUPLE.search(value))
+    # A concrete question can override background context from an earlier sentence.
+    focus = re.split(r"[.!?…] ", value)[-1]
+    if work and couple and "между нами" in value and _AFFECTION.search(value):
+        return RouteChoice(LOVE_ORACLE_FLOW, _love_topic(value))
+    if work and focus != value:
+        if (_DIRECTION.search(focus) and (couple or relationship)) or _END_RELATIONSHIP.search(
+            focus
+        ):
+            return RouteChoice(LOVE_ORACLE_FLOW, "choice")
+        if couple and _CONTACT.search(focus) and not _WORK.search(focus):
+            return RouteChoice(LOVE_ORACLE_FLOW, "communication")
+        if _WORK.search(focus) and not _COUPLE.search(focus):
+            if _REFLECTION.search(focus) and "как справиться" in focus:
+                return RouteChoice(MYSTICAL_PSYCHOLOGIST_FLOW, _reflection_topic(focus))
+            return RouteChoice(TAROT_FLOW, "work")
+    if work:
+        # Workplace communication alone is not romantic. A personal pattern
+        # at work is distinct from a request for a career decision.
+        if couple or _CHANGED.search(value):
+            return RouteChoice(TAROT_FLOW, "work", clarify=True)
+        if repeat and reflective:
+            return RouteChoice(MYSTICAL_PSYCHOLOGIST_FLOW, "repeating_pattern")
+        return RouteChoice(TAROT_FLOW, "work")
+
+    if reflective and repeat:
+        return RouteChoice(MYSTICAL_PSYCHOLOGIST_FLOW, "repeating_pattern")
+    if (
+        couple
+        or _DIRECTION.search(value)
+        or _END_RELATIONSHIP.search(value)
+        or (_PERSON.search(value) and (_CONTACT.search(value) or _AFFECTION.search(value)))
+    ):
+        return RouteChoice(LOVE_ORACLE_FLOW, _love_topic(value))
+    if reflective:
+        return RouteChoice(MYSTICAL_PSYCHOLOGIST_FLOW, _reflection_topic(value))
+    if _DECISION.search(value):
+        return RouteChoice(TAROT_FLOW, "decision")
+    return RouteChoice(TAROT_FLOW, "general_forecast", clarify=relationship)
+
+
+def needs_route_clarification(question: str) -> bool:
+    return choose_route(question).clarify
