@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from aiogram.fsm.storage.base import StorageKey
-from aiogram.types import CallbackQuery, User
+from aiogram.types import CallbackQuery, Chat, Message, User
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -220,3 +220,24 @@ async def test_profile_intake_keeps_original_deadline_and_only_drops_draft_field
         assert await cleanup_expired_source(session, now=due) == RetentionResult(1, 1)
     assert await store.get_data(K) == {"resume": "keep"}
     assert await store.get_state(K) is None
+
+
+@pytest.mark.parametrize(
+    "action", ["oracle:consent:auto", "onboarding:consent", "oracle:forecast:stale:week_forecast"]
+)
+async def test_group_callbacks_still_reach_the_private_chat_link(action: str) -> None:
+    event = CallbackQuery(
+        id="test",
+        from_user=User(id=21, is_bot=False, first_name="Test"),
+        chat_instance="group",
+        data=action,
+        message=Message(
+            message_id=3, date=datetime.now(UTC), chat=Chat(id=-1337, type="supergroup")
+        ),
+    )
+    handle = AsyncMock()
+    state = AsyncMock()
+    data = {"state": state, "raw_state": None}
+    await FollowUpNavigationMiddleware()(handle, event, data)
+    handle.assert_awaited_once_with(event, data)
+    state.get_data.assert_not_awaited()

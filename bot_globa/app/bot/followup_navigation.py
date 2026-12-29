@@ -61,6 +61,17 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
         data: dict[str, Any],
     ) -> Any:
         raw_state = data.get("raw_state")
+        # Group buttons must reach the existing private-chat handoff. They
+        # cannot resume or cancel a personal question from this chat.
+        if (
+            isinstance(event, CallbackQuery)
+            and event.message is not None
+            and event.message.chat.type != "private"
+            and (event.data or "").startswith(
+                (*PERSONAL_QUESTION_RESUME_PREFIXES, "onboarding:consent")
+            )
+        ):
+            return await handler(event, data)
         if (
             isinstance(event, CallbackQuery)
             and (event.data or "").startswith(PERSONAL_QUESTION_RESUME_PREFIXES)
