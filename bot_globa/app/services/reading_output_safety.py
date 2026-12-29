@@ -5,6 +5,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 
+from app.domain.love_contact import contains_contact
 from app.domain.reading_result import ReadingResult
 
 
@@ -190,6 +191,24 @@ _RULES: tuple[_SafetyRule, ...] = (
 )
 
 
+# Applied only to newly generated relationship content. A new rule must not
+# make an existing paid result unreadable during a retry or a history visit.
+_REACH_OUT = re.compile(
+    r"\b(?<!не )(?:(?:напиши|позвони|отправь|пригласи|предложи|свяжись|свяжитесь|"
+    r"перешли|передай|попроси|ответь|обойди|скажи|поговори|встреться|встретьтесь)(?:те)?|"
+    r"попроси(?:те)? (?:общ\w* )?(?:друзей|подруг\w*|знаком\w*) (?:передать|написать)|"
+    r"(?:можно|стоит|попробу\w*|лучше|советую|предлагаю|рекомендую|можешь|можете)"
+    r"(?: \w+){0,3} (?<!не )(?:написать|писать|связаться|отправить|позвонить|встретиться|"
+    r"ответить|передать|обойти|сказать|поговорить))\b"
+    r"(?! (?:себе|о [^.!?]{1,80}для себя|в (?:свой )?дневник|письмо (?:себе|без отправки)|"
+    r"(?:с |к )?(?:близк\w*|подруг\w*|друг[уа]?|родн\w*|тем, кому доверя\w*))\b)"
+)
+_EVASION = re.compile(
+    r"\b(?:с (?:другого|нового|запасного|второго|чужого) (?:аккаунта|номера|профиля)|"
+    r"через (?:общих )?(?:друзей|знакомых|другой аккаунт)|(?:обойди(?:те)?|обойти) блокиров\w*)\b"
+)
+
+
 class ReadingOutputSafetyValidator:
     """Reject unsafe claims before a structured reading can be persisted."""
 
@@ -197,6 +216,19 @@ class ReadingOutputSafetyValidator:
 
     def validate(self, result: ReadingResult) -> None:
         self.validate_texts(self._visible_texts(result))
+
+    @classmethod
+    def check_new_love_result(cls, result: ReadingResult, *, boundary: bool) -> None:
+        cls.check_love_texts(cls._visible_texts(result), boundary=boundary)
+
+    @classmethod
+    def check_love_texts(cls, fields: Iterable[tuple[str, str]], *, boundary: bool) -> None:
+        for path, value in fields:
+            text = cls._normalize(value)
+            if contains_contact(text):
+                raise ReadingOutputSafetyError((f"output.{path}:contact_details",))
+            if (boundary or _EVASION.search(text)) and _REACH_OUT.search(text):
+                raise ReadingOutputSafetyError((f"output.{path}:unwanted_contact",))
 
     def validate_texts(self, values: Iterable[tuple[str, str]]) -> None:
         """Validate arbitrary user-visible fields with the same production rules."""

@@ -8,7 +8,12 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.bot import consent, keyboards, texts
-from app.bot.home_question import HOME_QUESTION, HomeQuestionFilter, accepts_question
+from app.bot.home_question import (
+    HOME_QUESTION,
+    HomeQuestionFilter,
+    accepts_question,
+    can_answer_boundary_request,
+)
 from app.bot.horoscope_flow import HOROSCOPE_FLOW
 from app.bot.horoscope_handlers import HoroscopeHandlers, HoroscopeQuestionServices
 from app.bot.horoscope_question import (
@@ -18,6 +23,13 @@ from app.bot.horoscope_question import (
     SCOPE_PREFIX,
     SCOPES,
     ask_scope,
+)
+from app.bot.love_intake import (
+    BOUNDARY_HINT,
+    CANCEL_HINT,
+    PRIVACY_HINT,
+    answer_love_hint,
+    love_input_hint,
 )
 from app.bot.persona_flow import QUESTION_LIMIT, PersonaFlow
 from app.bot.persona_flows import LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW
@@ -89,7 +101,7 @@ def route_feedback(choice: RouteChoice) -> str:
     if choice.flow is HOROSCOPE_FLOW:
         return "🪐 Посмотрю на ваш вопрос по личной карте."
     if choice.flow is LOVE_ORACLE_FLOW:
-        return "💞 Здесь главное — динамика между вами. Посмотрю через Любовный оракул…"
+        return "💞 Любовный оракул · посмотрим, что видно по поступкам и о чём пока рано судить."
     if choice.flow is MYSTICAL_PSYCHOLOGIST_FLOW:
         return "🌙 Здесь важнее повторяющийся внутренний сценарий. Сделаю внутренний разбор…"
     if choice.topic == "work":
@@ -177,6 +189,24 @@ async def capture_question_before_consent(
         await message.answer(INVALID_QUESTION)
         return
     data = await state.get_data()
+    raw_mode = data.get(_DIRECT_MODE_KEY) or data.get(consent.DESTINATION)
+    if raw_mode in ("love", "auto", None):
+        hint = love_input_hint(question, message)
+        if (
+            hint == BOUNDARY_HINT
+            and data.get(HOME_QUESTION)
+            and not can_answer_boundary_request(message)
+        ):
+            return
+        if hint and (
+            raw_mode == "love"
+            or hint == BOUNDARY_HINT
+            or (hint == CANCEL_HINT and PENDING_QUESTION_KEY in data)
+        ):
+            await answer_love_hint(message, state, hint)
+            return
+        if hint == PRIVACY_HINT:
+            return
     if not accepts_question(message, home=False):
         return
     if data.get(HOME_QUESTION) and not accepts_question(message, home=True):
@@ -188,7 +218,6 @@ async def capture_question_before_consent(
             state=state,
         )
         return
-    raw_mode = data.get(_DIRECT_MODE_KEY) or data.get(consent.DESTINATION)
     mode = (
         raw_mode
         if isinstance(raw_mode, str) and raw_mode in {*_DIRECT_PRACTICES, "astro", "psy"}
@@ -447,6 +476,15 @@ async def receive_personal_question(
     data = await state.get_data()
     raw_mode = data.get(_DIRECT_MODE_KEY)
     mode = raw_mode if isinstance(raw_mode, str) and raw_mode in _DIRECT_PRACTICES else "auto"
+    if mode in ("love", "auto"):
+        hint = love_input_hint(question, message)
+        if hint and (
+            mode == "love"
+            or hint in (BOUNDARY_HINT, PRIVACY_HINT)
+            or (hint == CANCEL_HINT and PENDING_QUESTION_KEY in data)
+        ):
+            await answer_love_hint(message, state, hint)
+            return
     if mode == "auto" and not data.get(HOME_QUESTION) and not accepts_question(message, home=False):
         return
     await _continue_pending_question(
@@ -541,6 +579,12 @@ async def _generate_routed_question(
 ) -> None:
     if not isinstance(choice.flow, PersonaFlow):
         raise ValueError("a birth-profile reading requires the astrology intake")
+    # A consent or clarification button may resume text saved by an older release.
+    if choice.flow is LOVE_ORACLE_FLOW and (hint := love_input_hint(question)):
+        await state.set_data({_DIRECT_MODE_KEY: "love"})
+        await state.set_state(IntakeStates.waiting_for_conversation)
+        await answer_love_hint(message, state, hint)
+        return
     await state.clear()
     await state.update_data(topic=choice.topic, question=question)
     await state.set_state(choice.flow.states.waiting_for_question)
@@ -678,8 +722,10 @@ def _mechanic_prompt(mode: str) -> str:
         )
     return (
         "💞 <b>Любовный оракул</b>\n\n"
-        "Расскажите о человеке или ситуации между вами и напишите, что хотите понять. "
-        "Numa сама выберет, на какую сторону этой истории посмотреть глубже."
+        "Что между вами происходит? Напишите своими словами, без имён и контактов.\n\n"
+        "«Он тепло отвечает, но первой всегда пишу я. Есть ли взаимность?»\n"
+        "«Она предложила встретиться. Как ответить?»\n\n"
+        "Если хотите понять, что изменилось, добавьте, как было раньше и что произошло сейчас."
     )
 
 

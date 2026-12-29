@@ -9,6 +9,7 @@ from app.bot.horoscope_flow import HOROSCOPE_FLOW
 from app.bot.horoscope_question import ASK_SCOPE, astrology_scope, other_practices
 from app.bot.persona_flow import ReadingFlow
 from app.bot.persona_flows import LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW, TAROT_FLOW
+from app.domain.love_oracle import asks_about_invitation
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,7 +99,7 @@ def _normalized(question: str) -> str:
 def _love_topic(value: str) -> str:
     if _DIRECTION.search(value) or _END_RELATIONSHIP.search(value):
         return "choice"
-    if _CONTACT.search(value):
+    if _CONTACT.search(value) or asks_about_invitation(value):
         return "communication"
     if _AFFECTION.search(value):
         return "love"
@@ -212,7 +213,7 @@ def choose_route(question: str) -> RouteChoice:
         or (
             not _NON_ROMANTIC.search(value)
             and _PERSON.search(value)
-            and (_CONTACT.search(value) or _AFFECTION.search(value))
+            and (_CONTACT.search(value) or _AFFECTION.search(value) or asks_about_invitation(value))
         )
     ):
         return RouteChoice(LOVE_ORACLE_FLOW, _love_topic(value))

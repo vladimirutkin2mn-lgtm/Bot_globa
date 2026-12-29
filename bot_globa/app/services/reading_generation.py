@@ -9,6 +9,7 @@ from enum import StrEnum
 from typing import Protocol
 from uuid import UUID
 
+from app.domain.love_oracle import has_contact_boundary, love_focus
 from app.domain.reading import ReadingSymbolInput
 from app.domain.reading_generation import (
     ReadingGenerationClaim,
@@ -21,7 +22,7 @@ from app.domain.reading_memory_context import ReadingMemoryContextItem, ReadingM
 from app.domain.reading_result import ReadingResult
 from app.observability.oracle_quality import OracleQualityObserver
 from app.prompts.oracle import load_oracle_reading_prompts
-from app.prompts.reading import ReadingPromptNotFoundError, ReadingPromptSet
+from app.prompts.reading import LOVE_BRIEFS, ReadingPromptNotFoundError, ReadingPromptSet
 from app.providers.analytics import OracleProductEvent
 from app.providers.llm.base import (
     LLMAuthenticationError,
@@ -38,7 +39,15 @@ from app.services.oracle_product_analytics import (
     OracleAnalyticsValue,
     OracleProductAnalytics,
 )
-from app.services.reading_result_validator import InvalidReadingResultError, ReadingResultValidator
+from app.services.reading_output_safety import (
+    ReadingOutputSafetyError,
+    ReadingOutputSafetyValidator,
+)
+from app.services.reading_result_validator import (
+    InvalidReadingResultError,
+    ReadingResultValidation,
+    ReadingResultValidator,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -161,8 +170,8 @@ class ReadingGenerationService:
             attempts += 1
             last_completion = await self._llm.generate_structured(request)
             try:
-                validated = self._validator.validate(
-                    last_completion.payload, list(expected_symbols)
+                validated = self._validate_generated(
+                    last_completion.payload, expected_symbols, context
                 )
             except InvalidReadingResultError as error:
                 if self._max_repairs == 0:
@@ -184,9 +193,8 @@ class ReadingGenerationService:
                         telemetry_prompt_version=context.prompt_version,
                     )
                 )
-                validated = self._validator.validate(
-                    last_completion.payload,
-                    list(expected_symbols),
+                validated = self._validate_generated(
+                    last_completion.payload, expected_symbols, context
                 )
             finalized = await self._store.complete_preview(
                 reading_id,
@@ -352,6 +360,23 @@ class ReadingGenerationService:
             )
             return ()
 
+    def _validate_generated(
+        self,
+        payload: str,
+        symbols: tuple[ReadingSymbolInput, ...],
+        context: ReadingGenerationContext,
+    ) -> ReadingResultValidation:
+        validated = self._validator.validate(payload, list(symbols))
+        if context.persona_code == "love_oracle":
+            try:
+                ReadingOutputSafetyValidator.check_new_love_result(
+                    validated.result,
+                    boundary=has_contact_boundary(context.question, context.context),
+                )
+            except ReadingOutputSafetyError as error:
+                raise InvalidReadingResultError("unsafe_output", error.issues) from error
+        return validated
+
     def _ready_result(self, claim: ReadingGenerationClaim) -> ReadingGenerationResult:
         if claim.ready is None:
             return ReadingGenerationResult(ReadingGenerationStatus.CORRUPTED_RESULT)
@@ -421,8 +446,12 @@ class ReadingGenerationService:
         }
         if prompts.accepts_memory_context:
             payload["memory_context"] = [item.prompt_payload() for item in memory_context]
+        instruction = prompts.request_instruction
+        if context.persona_code == "love_oracle" and context.prompt_version == "love-oracle-v4":
+            focus = love_focus(context.question, context.context, context.topic)
+            instruction = f"{instruction} {LOVE_BRIEFS[focus]}"
         return (
-            f"{prompts.request_instruction}\n\nINPUT_JSON:\n"
+            f"{instruction}\n\nINPUT_JSON:\n"
             f"{json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}"
         )
 

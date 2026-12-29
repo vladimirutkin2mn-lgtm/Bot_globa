@@ -1,7 +1,7 @@
 """Persona-neutral Telegram FSM for structured oracle readings.
 
 `create_persona_router` builds one isolated router per persona from a `PersonaFlow`;
-nothing in this module knows about tarot, love or reflection specifically.
+a persona may apply an additional local guard before a question enters the reading.
 """
 
 import asyncio
@@ -19,6 +19,7 @@ from app.bot import texts
 from app.bot.consent import ensure_consent, request_consent
 from app.bot.home_question import show_home
 from app.bot.keyboards import products_keyboard
+from app.bot.love_intake import answer_love_hint, love_input_hint
 from app.bot.memory_keyboards import memory_disabled_keyboard
 from app.bot.persona_flow import (
     CONTEXT_LIMIT,
@@ -313,6 +314,9 @@ class PersonaReadingHandlers:
                 state=state,
                 reply_markup=self._flow.question_keyboard(),
             )
+            return
+        if self._flow.namespace == "love" and (hint := love_input_hint(text, message)):
+            await answer_love_hint(message, state, hint)
             return
         await state.update_data(question=text)
         await self._generate_new(
@@ -643,6 +647,15 @@ class PersonaReadingHandlers:
         if user is None or not isinstance(topic, str) or not isinstance(question, str):
             await state.clear()
             await self._answer_unavailable(message, state)
+            return
+        # Legacy context prompts may still contain a previously saved question.
+        if self._flow.namespace == "love" and (
+            hint := love_input_hint(question, message if context else None, context=context)
+        ):
+            data.pop("question", None)
+            await state.set_data(data)
+            await state.set_state(self._flow.states.waiting_for_question)
+            await answer_love_hint(message, state, hint)
             return
         bundle = persona_readings[self._flow.persona_code]
         await state.set_state(self._flow.states.generating)
