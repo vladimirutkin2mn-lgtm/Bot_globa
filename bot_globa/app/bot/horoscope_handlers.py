@@ -53,6 +53,7 @@ from app.services.horoscope_generation import HoroscopeGenerationStatus
 from app.services.horoscope_reading import HoroscopePreviewOutcome, HoroscopePreviewRequest
 from app.services.horoscope_reading import HoroscopeReadingUseCase as UseCase
 from app.services.monetized_reading import MonetizedReadingService, MonetizedReadingStatus
+from app.services.numa_reading_funnel_signal import record_full_answer_delivered
 from app.services.onboarding import OnboardingService, TelegramIdentity
 from app.services.oracle_memory import OracleMemoryService
 from app.services.oracle_product_analytics import OracleProductAnalytics
@@ -1423,6 +1424,8 @@ class HoroscopeHandlers:
             else:
                 await message.answer(chunk, reply_markup=reply_markup)
         if full and chunks:
+            if user_id is not None:
+                record_full_answer_delivered(outcome.reading_id, user_id)
             await mark_full_delivered(state, outcome.reading_id)
         if offer_memory:
             # This optional screen must not cause the inbox to retry a delivered reading.

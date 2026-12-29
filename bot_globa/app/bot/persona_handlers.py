@@ -45,6 +45,7 @@ from app.config import Settings
 from app.domain.billing import BillingCatalog
 from app.providers.analytics import OracleProductEvent
 from app.services.monetized_reading import MonetizedReadingStatus
+from app.services.numa_reading_funnel_signal import record_full_answer_delivered
 from app.services.onboarding import OnboardingService, TelegramIdentity
 from app.services.oracle_product_analytics import OracleProductAnalytics
 from app.services.persona_reading import PersonaPreviewOutcome, PersonaPreviewRequest
@@ -862,7 +863,7 @@ class PersonaReadingHandlers:
                 outcome.reading_id,
             ),
             Scene.FULL_READING,
-            paid_reading_id=outcome.reading_id,
+            paid_reading=(outcome.reading_id, user_id),
         )
         if offer_memory:
             # This optional screen must not cause the inbox to retry a delivered reading.
@@ -909,7 +910,7 @@ async def _send_chunks(
     markup: InlineKeyboardMarkup,
     scene: Scene,
     *,
-    paid_reading_id: UUID | None = None,
+    paid_reading: tuple[UUID, UUID] | None = None,
 ) -> None:
     """Deliver a reading as an artifact: never edited away, keyboard on the last chunk.
 
@@ -923,8 +924,10 @@ async def _send_chunks(
             await answer_scene(message, scene, chunk, reply_markup=reply_markup)
         else:
             await message.answer(chunk, reply_markup=reply_markup)
-    if chunks and paid_reading_id is not None:
-        await mark_full_delivered(state, paid_reading_id)
+    if chunks and paid_reading is not None:
+        reading_id, user_id = paid_reading
+        record_full_answer_delivered(reading_id, user_id)
+        await mark_full_delivered(state, reading_id)
         try:
             await forget_screen(state)
         except Exception:
