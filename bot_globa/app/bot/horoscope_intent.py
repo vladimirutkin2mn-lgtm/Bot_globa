@@ -6,7 +6,6 @@ intake. The code is consumed once the original horoscope screen is restored.
 """
 
 from dataclasses import dataclass
-from types import MappingProxyType
 from uuid import UUID
 
 from aiogram.fsm.context import FSMContext
@@ -19,7 +18,9 @@ from app.bot.reading_update import prompt_for_change
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.bot.states import HoroscopeStates
+from app.domain import personal_day
 
+PERSONAL_DAILY_FOCUS_QUESTIONS = personal_day.PERSONAL_DAILY_FOCUS_QUESTIONS
 PENDING_HOROSCOPE_INTENT_KEY = "horoscope_pending_intent"
 _STORY_INTENT = "story"
 UPDATE_INTENT = "reading_update"
@@ -29,14 +30,6 @@ PERSONAL_DAILY_PROMPT = (
     "✨ Сегодня для вас\n\n"
     "Выберите, на что посмотреть в первую очередь. Можно взять готовую тему или задать свой "
     "вопрос — не нужно формулировать его «правильно»."
-)
-PERSONAL_DAILY_FOCUS_QUESTIONS = MappingProxyType(
-    {
-        "love": "Что сегодня особенно важно учитывать в отношениях?",
-        "work": "Что сегодня особенно важно учитывать в работе?",
-        "money": "Что сегодня особенно важно учитывать в деньгах и финансовых решениях?",
-        "general": "Что сегодня особенно важно учитывать в течение дня?",
-    }
 )
 
 

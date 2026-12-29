@@ -87,7 +87,9 @@ class HoroscopeGenerationResult:
 
 
 class HoroscopeGenerationStore(Protocol):
-    async def claim_preview(self, reading_id: UUID, user_id: UUID) -> ReadingGenerationClaim: ...
+    async def claim_preview(
+        self, reading_id: UUID, user_id: UUID, *, allow_retry: bool = True
+    ) -> ReadingGenerationClaim: ...
 
     async def complete_preview(
         self,
@@ -145,8 +147,10 @@ class HoroscopeGenerationService:
         self,
         reading_id: UUID,
         user_id: UUID,
+        *,
+        allow_retry: bool = True,
     ) -> HoroscopeGenerationResult:
-        claim = await self._store.claim_preview(reading_id, user_id)
+        claim = await self._store.claim_preview(reading_id, user_id, allow_retry=allow_retry)
         if claim.status is ReadingGenerationClaimStatus.READY:
             return self._ready_result(claim)
         mapped = self._map_claim(claim.status)

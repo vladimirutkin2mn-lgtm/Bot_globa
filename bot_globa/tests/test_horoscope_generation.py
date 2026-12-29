@@ -35,7 +35,9 @@ class RecordingStore:
         self.completed_symbols: tuple[ReadingSymbolInput, ...] | None = None
         self.failure_code: str | None = None
 
-    async def claim_preview(self, reading_id: UUID, user_id: UUID) -> ReadingGenerationClaim:
+    async def claim_preview(
+        self, reading_id: UUID, user_id: UUID, *, allow_retry: bool = True
+    ) -> ReadingGenerationClaim:
         return self.claim
 
     async def complete_preview(

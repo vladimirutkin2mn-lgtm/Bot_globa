@@ -46,7 +46,11 @@ async def open_personal_daily(
     """Continue the free digest into the existing Astrologer day-forecast funnel."""
 
     await callback.answer()
-    if not isinstance(callback.message, Message):
+    if (
+        not isinstance(callback.message, Message)
+        or callback.message.chat.type != "private"
+        or callback.message.chat.id != callback.from_user.id
+    ):
         return
     # Store the source intent before either consent gate changes the FSM state. Production
     # uses PostgreSQL FSM storage, so this small code also survives worker restarts.

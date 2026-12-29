@@ -40,6 +40,8 @@ class CapturingHoroscopeGeneration:
         self,
         reading_id: UUID,
         user_id: UUID,
+        *,
+        allow_retry: bool = True,
     ) -> HoroscopeGenerationResult:
         self.calls.append((reading_id, user_id))
         return HoroscopeGenerationResult(HoroscopeGenerationStatus.COMPLETED)

@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from app.domain.personal_day import PERSONAL_DAILY_FOCUS_QUESTIONS, is_dated_personal_day
+
 PersonaCode = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=2, max_length=64, pattern=r"^[a-z0-9_]+$"),
@@ -87,11 +89,20 @@ class ReadingDraftRequest(StrictReadingModel):
     symbol_set_code: VersionCode = "none"
     cost_units: int = Field(default=0, ge=0)
     continuation_reading_id: UUID | None = None
+    personal_day_focus: str | None = None
 
     @model_validator(mode="after")
     def validate_context(self) -> Self:
         if self.continuation_reading_id is not None and self.context is not None:
             raise ValueError("a draft must use only one source of context")
+        if self.personal_day_focus is not None and (
+            self.persona_code != "astrologer"
+            or not is_dated_personal_day(self.topic)
+            or self.context is not None
+            or self.continuation_reading_id is not None
+            or PERSONAL_DAILY_FOCUS_QUESTIONS.get(self.personal_day_focus) != self.question
+        ):
+            raise ValueError("invalid personal day preset draft")
         return self
 
 

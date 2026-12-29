@@ -33,14 +33,22 @@ class SqlAlchemyReadingGenerationStore:
         self._cipher = cipher
         self._retention_days = retention_days
 
-    async def claim_preview(self, reading_id: UUID, user_id: UUID) -> ReadingGenerationClaim:
+    @staticmethod
+    async def _lock_owner(session: AsyncSession, user_id: UUID) -> bool:
+        # Finalization enqueues a job with a foreign key to the owner. Locking only
+        # the reading first can deadlock a concurrent replay holding the owner.
+        owner = await session.scalar(
+            select(User.id)
+            .where(User.id == user_id, User.privacy_status == "active")
+            .with_for_update(of=User)
+        )
+        return owner is not None
+
+    async def claim_preview(
+        self, reading_id: UUID, user_id: UUID, *, allow_retry: bool = True
+    ) -> ReadingGenerationClaim:
         async with self._sessions.begin() as session:
-            active_user = await session.scalar(
-                select(User)
-                .where(User.id == user_id, User.privacy_status == "active")
-                .with_for_update(of=User)
-            )
-            if active_user is None:
+            if not await self._lock_owner(session, user_id):
                 return ReadingGenerationClaim(ReadingGenerationClaimStatus.NOT_FOUND)
             repository = self._repository(session)
             reading = await repository.get_owned(
@@ -68,6 +76,10 @@ class SqlAlchemyReadingGenerationStore:
                     ReadingGenerationClaimStatus.READY,
                     ready=StoredReadingResult(payload, symbols),
                 )
+            # The first request can fail after another button tap found its draft.
+            # A replay must not turn that race into a new, unbudgeted generation.
+            if status is ReadingStatus.FAILED and not allow_retry:
+                return ReadingGenerationClaim(ReadingGenerationClaimStatus.NOT_READY)
             if status not in {ReadingStatus.DRAFT, ReadingStatus.FAILED}:
                 return ReadingGenerationClaim(ReadingGenerationClaimStatus.NOT_READY)
             persona = cast("Persona | None", await session.get(Persona, reading.persona_id))
@@ -109,6 +121,8 @@ class SqlAlchemyReadingGenerationStore:
         symbols: tuple[ReadingSymbolInput, ...],
     ) -> ReadingGenerationFinalizeStatus:
         async with self._sessions.begin() as session:
+            if not await self._lock_owner(session, user_id):
+                return ReadingGenerationFinalizeStatus.NOT_FOUND
             repository = self._repository(session)
             reading = await repository.get_owned(
                 reading_id,

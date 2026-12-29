@@ -16,6 +16,23 @@ the generic Astrologer topic menu and goes straight to the `day_forecast` questi
 without a profile stays on the existing consented birth-data intake; `day_forecast` is also
 first in the Astrologer topic list so the intended continuation remains obvious after intake.
 
+## Reopening a preset
+
+The four fixed buttons reuse a reading for the same owner, local forecast date, focus,
+and revision of the active birth profile. The local date comes from daily preferences
+even when delivery is off. An explicit button supplies the server-authored question.
+A typed question (including the same wording), a story update and a different period
+remain independent. Older readings with no button provenance stay in the archive.
+
+The owner lock serializes lookup with profile edits and deletion. A deterministic UUID
+uses the profile revision, dated topic and focus within the owner's namespace. No date
+of birth, place or free text is indexed. The normal claim checks ownership and validates
+the saved facts. A paid replay checks its debit and any reversal. It never promotes
+a preview, restarts the follow-up window or emits another reading_started event.
+A refunded preview keeps the explicit confirmation path. Deleted and failed records
+require a new identity and admission. Concurrent taps cannot retry a failed generation.
+Rollback can drop the button hint without changing storage, ledger keys or old links.
+
 ## Measurement
 
 Telegram does not expose a bot-message read receipt. We therefore do **not** manufacture an
