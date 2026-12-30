@@ -116,6 +116,8 @@ async def select_checkout_reading(
     message: Message, state: FSMContext, product_code: str, back_token: str
 ) -> str | None:
     """A fresh catalogue choice replaces the target. Going back only changes the method."""
+    if await state.get_state() == PaymentStates.waiting_for_receipt_contact.state:
+        await _clear_payment_state(state, await state.get_data())
     data = await state.get_data()
     if back_token:
         return checkout_token(data, product_code, back_token)
@@ -789,8 +791,6 @@ async def buy_credits(
     user = await onboarding.current_user(callback.from_user.id)
     if user is None:
         return
-    if await state.get_state() == PaymentStates.waiting_for_receipt_contact.state:
-        await _clear_payment_state(state, await state.get_data())
     product_code, _, back_token = (callback.data or "").removeprefix("credits:buy:").partition(":")
     token = await select_checkout_reading(callback.message, state, product_code, back_token)
     if payments is None or billing_settings.billing_enabled:

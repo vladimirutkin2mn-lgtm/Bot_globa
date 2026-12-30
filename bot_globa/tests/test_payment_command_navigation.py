@@ -52,7 +52,7 @@ async def test_pay_command_opens_existing_purchase_catalogue(monkeypatch: Any) -
         30,
     )
 
-    credits.balance.assert_awaited_once_with("user-id")
+    credits.balance.assert_awaited_once_with("user-id", exclude_reserved=True)
     shown.assert_awaited_once()
     call = shown.await_args
     assert call is not None

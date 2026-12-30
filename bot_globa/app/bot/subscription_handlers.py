@@ -168,7 +168,7 @@ async def balance_and_subscription_screen(
     user, current = await _current_user_subscription(callback, onboarding, subscriptions)
     if user is None:
         return
-    balance = await credits.balance(user.id)
+    balance = await credits.balance(user.id, exclude_reserved=True)
     subscription_note = (
         "\n\n" + _status_text(current)
         if current is not None

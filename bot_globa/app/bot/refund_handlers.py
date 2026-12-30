@@ -119,7 +119,7 @@ async def payment_menu(
     user = await onboarding.current_user(identity.telegram_user_id)
     if user is None:
         return
-    balance = await credits.balance(user.id)
+    balance = await credits.balance(user.id, exclude_reserved=True)
     await show_screen(
         message,
         Scene.BALANCE,

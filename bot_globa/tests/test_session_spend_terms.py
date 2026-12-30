@@ -24,6 +24,7 @@ from app.bot import (
 )
 from app.bot.purchase_notifier import TelegramBuyerNotifier
 from app.bot.reading_offer import AFTER_PAYMENT, USE_SESSION
+from app.bot.states import PaymentStates
 from app.config import Settings
 from app.domain.billing import BillingCatalog
 from app.domain.reading_checkout_resume import ReadingCheckoutTarget
@@ -362,7 +363,11 @@ async def test_plain_catalog_does_not_inherit_an_older_target(
     monkeypatch: pytest.MonkeyPatch, state: FSMContext, settings: Settings, product: str
 ) -> None:
     await _invoice(state, settings, _RESUME)
+    await state.set_state(PaymentStates.waiting_for_receipt_contact)
+    await state.update_data(market="RU", currency="RUB", receipt_token="old")
     await _invoice(state, settings, None, product=product, order=UUID(int=11))
+    assert await state.get_state() is None
+    assert not {"market", "currency", "receipt_token"}.intersection(await state.get_data())
     await _receipt(
         monkeypatch, state, None, order=UUID(int=11), subscription=product == "subscription_monthly"
     )
@@ -432,6 +437,9 @@ async def test_balance_refresh_matches_its_button(
         await payment_status_handlers.balance_with_payment_status(*args, status, 30)
     else:
         await core_handlers.balance_screen(*args, 30)
+    credits.balance.assert_awaited_once_with(
+        onboarding.current_user.return_value.id, exclude_reserved=True
+    )
     (call,) = screen.await_args_list
     if outcome == "completed":
         assert "Последняя оплата зачислена" in call.args[2]
