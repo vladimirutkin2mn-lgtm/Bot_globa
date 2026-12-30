@@ -46,6 +46,7 @@ class ReadingCopy:
     preview_title: str = "Быстрый взгляд"
     preview_theme_title: str = "Что видно"
     preview_step_title: str = "Небольшой шаг"
+    micro_opening_title: str = ""
     show_uncertainty: bool = False
     conditions_title: str = "Условия"
     session_tip: str = ""
@@ -75,7 +76,7 @@ def _drawn_cards(copy: ReadingCopy, symbols: Sequence[ReadingSymbolContext]) -> 
 
 
 def _append_uncertainty(sections: list[str], result: ReadingResult, copy: ReadingCopy) -> None:
-    """Keep the limit of a relationship inference next to the claim in both preview arms."""
+    """Keep the limit of an interpretation next to the claim in both preview arms."""
     if copy.show_uncertainty and result.uncertainty_note != result.opening:
         sections.append(f"<b>{copy.uncertainty_title}</b>\n{quote(result.uncertainty_note)}")
 
@@ -163,9 +164,14 @@ def render_micro_preview(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> t
     """Give later readings one compact signal without repeating the full free answer."""
 
     result = _completed_result(outcome)
-    insight = result.patterns[0] if result.patterns else result.opening
+    # In a reflection the first pattern may only name the trigger. Preserve
+    # the explanation instead, without adding a second signal or a paid step.
+    insight = result.opening
+    if not copy.micro_opening_title and result.patterns:
+        insight = result.patterns[0]
+    title = copy.micro_opening_title or copy.main_theme_title
     sections = [_heading(copy.preview_title, copy, outcome.symbols)]
-    sections.append(f"<b>{copy.main_theme_title}</b> — {quote(insight)}")
+    sections.append(f"<b>{title}</b> — {quote(insight)}")
     if outcome.symbols:
         drawn = " · ".join(
             f"{quote(item.display_name)} "

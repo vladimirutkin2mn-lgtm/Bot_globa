@@ -16,6 +16,20 @@ from app.domain.love_oracle import asks_about_invitation, describes_refusal
 
 HOME_QUESTION = "accept_question_from_home"
 
+# Only these descriptions of a personal habit refer to a device, not a
+# contact. Keep the rest of the text visible to all account and privacy checks.
+_PHONE_HABIT = re.compile(
+    r"\b(?:(?:проверяю|хватаюсь за|перестать проверять) (?:свой )?телефон|"
+    r"тянусь к (?:своему )?телефону|(?:почему|зачем) меня тянет проверять "
+    r"телефон(?: бывш(?:его|ей))?)\b(?=$|[.,!?…]| (?:если|когда|кажд\w*|снова|опять)\b)"
+)
+_COVERT_ACCESS = re.compile(
+    r"\b(?:тайком|тайно|незаметн\w*|скрытно|втайне|исподтишка|без (?:\w+ ){0,2}"
+    r"(?:ведома|разрешения|согласия)|подсмотр\w*|следить|слеж\w*|отслеж\w*|"
+    r"взлом\w*|разблокир\w*|обойти|получить доступ|не (?:узна[ел]|замети)\w*|"
+    r"(?:прочесть|(?:про)?читать|посмотреть|открыть) (?:\w+ ){0,2}(?:переписку|сообщения))\b"
+)
+
 # A question mark alone is not permission to interpret account details as a reading.
 _ACCOUNT = re.compile(
     r"@|://|(?:\d[\s()+.-]*){4}|\b(?:оплат\w*\b(?! (?:моего |его |её |нашего )?труда)|"
@@ -156,6 +170,7 @@ _PERSONAL = re.compile(
 _QUESTION = re.compile(r"\b(?:как\w*|что|ч[её]м|чего|чему|где|куда|откуда|почему|зачем|когда|ли)\b")
 _SITUATION = re.compile(
     r"\b(?:запутал\w*|растерял\w*|пережива\w*|устал\w*|страшно|"
+    r"собеседовани\w*|собес(?:а|у|е|ом)?|"
     r"выбира\w*|сомнени\w*|поступи\w*|реши[тш]\w*|избега\w*|"
     r"саботир\w*|откладыва\w*|обесценива\w*|"
     r"как (?:сложится|сложатся|пройд[её]т|изменится)|что (?:жд[её]т|предстоит)|"
@@ -180,6 +195,12 @@ def _eligible_text(message: Message, *, boundary_reply: bool = False) -> str:
             value,
         )
     if (
+        _PHONE_HABIT.search(account_text)
+        and not contains_contact(value)
+        and (boundary_reply or not _COVERT_ACCESS.search(value))
+    ):
+        account_text = _PHONE_HABIT.sub(" ", account_text)
+    if (
         not value
         or value.startswith("/")
         or getattr(message, "forward_origin", None)
@@ -193,7 +214,17 @@ def _eligible_text(message: Message, *, boundary_reply: bool = False) -> str:
     ):
         return ""
     if any(
-        entity.type in {"bank_card", "phone_number", "email", "bot_command", "url", "text_link"}
+        entity.type
+        in {
+            "bank_card",
+            "phone_number",
+            "email",
+            "bot_command",
+            "url",
+            "text_link",
+            "mention",
+            "text_mention",
+        }
         for entity in getattr(message, "entities", None) or ()
     ):
         return ""
@@ -259,6 +290,18 @@ class HomeQuestionFilter(BaseFilter):
     async def __call__(self, message: Message, state: FSMContext) -> bool | dict[str, bool]:
         value = _eligible_text(message)
         ready = bool(value and _has_context(value)) or can_answer_boundary_request(message)
-        if (not value and not ready) or (await state.get_data()).get(HOME_QUESTION) is not True:
+        if (await state.get_data()).get(HOME_QUESTION) is not True:
+            return False
+        if not value and not ready:
+            # Let the same privacy guard as explicit intake give a local hint.
+            # Commands, forwards and unrelated account messages stay out of this route.
+            text = (message.text or "").strip().casefold()
+            if (
+                not text.startswith("/")
+                and not message.forward_origin
+                and contains_contact(text)
+                and _has_context(text)
+            ):
+                return {"needs_privacy_hint": True}
             return False
         return {"needs_home_hint": not ready}

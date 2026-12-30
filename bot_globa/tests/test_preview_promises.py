@@ -26,6 +26,43 @@ def _answer(card_count: int = 0, scenarios: int = 1) -> ReadingResult:
     return ReadingResult.model_validate(payload)
 
 
+def test_reflection_keeps_the_explanation_and_does_not_unlock_the_experiment() -> None:
+    copy = MYSTICAL_PSYCHOLOGIST_FLOW.copy
+    result = _answer(scenarios=2).model_copy(
+        update={
+            "opening": "Возможно, пауза усиливает тревогу.",
+            "patterns": ["Вы снова проверяете сообщения."],
+            "uncertainty_note": "Это <гипотеза> о вашей реакции.",
+        }
+    )
+    outcome = replace(_outcome(result, FreePreviewVariant.COMPLETE), symbol_set_code=None)
+    baseline = replace(outcome, free_preview_variant=FreePreviewVariant.BASELINE)
+    micro = "\n".join(render_micro_preview(outcome, copy))
+    complete = "\n".join(render_preview(outcome, copy))
+    original = "\n".join(render_preview(baseline, copy))
+    full = "\n".join(render_full(outcome, copy))
+    assert result.patterns[0] not in micro and "Возможное объяснение" in micro
+    assert result.patterns[0] in original and result.patterns[0] in full
+    for text in (micro, original, complete, full):
+        assert text.count(result.opening) == 1
+    for text in (original, complete, full):
+        assert text.count("&lt;гипотеза&gt;") == 1
+    for text in (micro, original, complete):
+        assert result.possible_scenarios[0].conditions[0] not in text
+        assert result.possible_scenarios[1].scenario not in text
+    assert result.practical_step not in micro and result.practical_step not in original
+    assert result.practical_step in complete and result.practical_step in full
+
+
+def test_reflection_does_not_repeat_a_limit_identical_to_its_opening() -> None:
+    result = _answer()
+    result = result.model_copy(update={"uncertainty_note": result.opening})
+    outcome = replace(_outcome(result, FreePreviewVariant.COMPLETE), symbol_set_code=None)
+    copy = MYSTICAL_PSYCHOLOGIST_FLOW.copy
+    for renderer in (render_preview, render_micro_preview, render_full):
+        assert "\n".join(renderer(outcome, copy)).count(result.opening) == 1
+
+
 @pytest.mark.parametrize("flow", [LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW])
 def test_no_symbols_or_alternatives_promised_for_a_single_path(flow: PersonaFlow) -> None:
     result = _answer()
