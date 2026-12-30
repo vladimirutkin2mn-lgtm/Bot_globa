@@ -62,6 +62,7 @@ from app.providers.geocoding.factory import create_geocoding_client
 from app.providers.llm.base import close_llm_client
 from app.providers.llm.factory import create_llm_client
 from app.providers.payments.composition import create_payment_components
+from app.providers.payments.stripe_gateway import StripeGateway
 from app.release_settings import OracleReleaseSettings, get_oracle_release_settings
 from app.repositories.reading_generation import SqlAlchemyReadingGenerationStore
 from app.services.birth_place_lookup import BirthPlaceLookupService
@@ -190,6 +191,11 @@ def create_dispatcher(
     subscription_gateways = {
         name.value: gateway for name, gateway in payments.subscription_gateways.items()
     }
+    # Existing customers can still stop renewals when new subscriptions are paused.
+    # Keep this adapter out of the separate sales registry.
+    stripe = one_time_gateways.get("stripe")
+    if isinstance(stripe, StripeGateway):
+        subscription_gateways["stripe"] = stripe
     refund_gateways = {name.value: gateway for name, gateway in payments.refund_gateways.items()}
     dependency_middleware = OracleDependencyMiddleware(
         sessions,

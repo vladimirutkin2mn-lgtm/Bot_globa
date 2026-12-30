@@ -150,7 +150,8 @@ class SubscriptionCheckoutService:
                 if price_reference.startswith("unconfigured:"):
                     raise SubscriptionCheckoutRejectedError("stored subscription price unavailable")
             order.checkout_creation_attempt_id = attempt
-            order.checkout_creation_started_at = now
+            # Time spent acquiring the owner lock must not consume the provider lease.
+            order.checkout_creation_started_at = datetime.now(UTC)
             request = CreateSubscriptionCheckout(
                 user_id=user_id,
                 order_id=order.id,
@@ -195,22 +196,7 @@ class SubscriptionCheckoutService:
 
     async def _save(self, order_id: UUID, attempt: UUID, value: HostedSubscriptionCheckout) -> None:
         async with self._sessions.begin() as session:
-            initial = await session.get(PaymentOrder, order_id)
-            if initial is None:
-                return
-            user = await session.scalar(
-                select(User).where(User.id == initial.user_id).with_for_update()
-            )
-            order = await session.get(PaymentOrder, order_id, with_for_update=True)
-            if order is None or order.checkout_creation_attempt_id != attempt:
-                return
-            if user is None or user.privacy_status != "active":
-                order.status = "cancelled"
-                order.failure_code = "user_deleted"
-                order.checkout_url = None
-                order.checkout_creation_attempt_id = None
-                order.checkout_creation_started_at = None
-                return
+            order = await _creating_attempt(session, order_id, attempt)
             order.provider_checkout_id = value.checkout_id
             order.checkout_url = value.url
             order.status = "pending"
@@ -229,9 +215,7 @@ class SubscriptionCheckoutService:
 
     async def _unknown(self, order_id: UUID, attempt: UUID, provider: str) -> None:
         async with self._sessions.begin() as session:
-            order = await session.get(PaymentOrder, order_id, with_for_update=True)
-            if order is None or order.checkout_creation_attempt_id != attempt:
-                return
+            order = await _creating_attempt(session, order_id, attempt)
             order.provider_status = "unknown"
             key = f"subscription:checkout:reconcile:{order_id}"
             job = await session.scalar(
@@ -254,9 +238,7 @@ class SubscriptionCheckoutService:
 
     async def _failed(self, order_id: UUID, attempt: UUID) -> None:
         async with self._sessions.begin() as session:
-            order = await session.get(PaymentOrder, order_id, with_for_update=True)
-            if order is None or order.checkout_creation_attempt_id != attempt:
-                return
+            order = await _creating_attempt(session, order_id, attempt)
             order.status = "failed"
             order.failure_code = "provider_rejected_subscription_checkout"
             session.add(
@@ -268,6 +250,37 @@ class SubscriptionCheckoutService:
                     idempotency_key=f"subscription_checkout_failed:{order.id}",
                 )
             )
+
+
+async def lock_subscription_checkout(session: AsyncSession, order_id: UUID) -> PaymentOrder | None:
+    """Follow account deletion's lock order, without caching a stale ORM order first."""
+    owner_id = select(PaymentOrder.user_id).where(PaymentOrder.id == order_id).scalar_subquery()
+    owner = await session.scalar(select(User).where(User.id == owner_id).with_for_update())
+    if owner is None or owner.privacy_status != "active":
+        return None
+    order: PaymentOrder | None = await session.scalar(
+        select(PaymentOrder)
+        .where(
+            PaymentOrder.id == order_id,
+            PaymentOrder.user_id == owner.id,
+            PaymentOrder.mode == "subscription_initial",
+        )
+        .with_for_update()
+    )
+    return order
+
+
+async def _creating_attempt(session: AsyncSession, order_id: UUID, attempt: UUID) -> PaymentOrder:
+    order = await lock_subscription_checkout(session, order_id)
+    if (
+        order is None
+        or order.status != "creating"
+        or order.checkout_creation_attempt_id != attempt
+        or order.provider_checkout_id is not None
+    ):
+        # A stale result must not reach the caller even if the provider returned a URL.
+        raise SubscriptionCheckoutRejectedError("checkout no longer available")
+    return order
 
 
 def _snapshot_text(snapshot: dict[str, object], key: str) -> str:

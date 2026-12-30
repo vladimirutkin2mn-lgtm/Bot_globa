@@ -64,7 +64,9 @@ def subscription_methods_back_keyboard() -> InlineKeyboardMarkup:
     )
 
 
-def subscription_management_keyboard(value: SubscriptionView) -> InlineKeyboardMarkup:
+def subscription_management_keyboard(
+    value: SubscriptionView, *, can_resume: bool = True
+) -> InlineKeyboardMarkup:
     action = (
         InlineKeyboardButton(
             text="Возобновить автопродление",
@@ -78,7 +80,7 @@ def subscription_management_keyboard(value: SubscriptionView) -> InlineKeyboardM
     )
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [action],
+            *([[action]] if can_resume or value.status != "cancel_at_period_end" else []),
             [InlineKeyboardButton(text="Обновить статус", callback_data="subscription:refresh")],
             [InlineKeyboardButton(text="← Назад в меню", callback_data="report:menu")],
         ]
@@ -178,7 +180,9 @@ async def balance_and_subscription_screen(
         _subscription_scene(current) if current is not None else Scene.BALANCE,
         f"Доступно сеансов: {balance // analysis_price}.{subscription_note}",
         reply_markup=(
-            subscription_management_keyboard(current)
+            subscription_management_keyboard(
+                current, can_resume=subscriptions is not None and subscriptions.can_resume
+            )
             if current is not None
             else products_keyboard(billing_catalog, billing_settings)
         ),
@@ -215,7 +219,9 @@ async def choose_subscription_market(
             callback.message,
             _subscription_scene(current),
             _status_text(current),
-            reply_markup=subscription_management_keyboard(current),
+            reply_markup=subscription_management_keyboard(
+                current, can_resume=subscriptions is not None and subscriptions.can_resume
+            ),
             state=state,
         )
         return
@@ -368,7 +374,9 @@ async def _change_subscription(
             Scene.SUBSCRIPTION_RESUME if resume else Scene.SUBSCRIPTION_CANCEL,
             text,
             reply_markup=(
-                subscription_management_keyboard(current)
+                subscription_management_keyboard(
+                    current, can_resume=subscriptions is not None and subscriptions.can_resume
+                )
                 if current is not None
                 else back_to_balance_keyboard()
             ),
@@ -386,7 +394,7 @@ async def _change_subscription(
         await show_screen(
             callback.message,
             Scene.CHECKOUT_UNAVAILABLE,
-            "Управление подпиской временно недоступно.",
+            "Нет подтверждения. Проверьте автопродление там, где оформили подписку.",
             reply_markup=back_to_balance_keyboard(),
             state=state,
         )

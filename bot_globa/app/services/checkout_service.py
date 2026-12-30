@@ -219,7 +219,9 @@ class CheckoutService:
                 receipt_label = _optional_snapshot_text(snapshot, "receipt_label")
                 if price_reference.startswith("unconfigured:"):
                     raise CheckoutRejectedError("stored product price unavailable")
-            order.checkout_creation_attempt_id, order.checkout_creation_started_at = attempt, now
+            order.checkout_creation_attempt_id = attempt
+            # Time spent acquiring the owner lock must not consume the provider lease.
+            order.checkout_creation_started_at = datetime.now(UTC)
             if receipt_contact:
                 order.encrypted_receipt_contact = self._cipher.encrypt(receipt_contact)
             request = CreateCheckout(
@@ -249,20 +251,7 @@ class CheckoutService:
 
     async def _save(self, order_id: UUID, attempt: UUID, value: HostedCheckout) -> None:
         async with self._sessions.begin() as session:
-            initial = await session.get(PaymentOrder, order_id)
-            if initial is None:
-                return
-            user = await session.scalar(
-                select(User).where(User.id == initial.user_id).with_for_update()
-            )
-            order = await session.get(PaymentOrder, order_id, with_for_update=True)
-            if not order or order.checkout_creation_attempt_id != attempt:
-                return
-            if user is None or user.privacy_status != "active":
-                order.status, order.failure_code = "cancelled", "user_deleted"
-                order.checkout_url = order.encrypted_receipt_contact = None
-                order.checkout_creation_attempt_id = order.checkout_creation_started_at = None
-                return
+            order = await _creating_attempt(session, order_id, attempt)
             order.provider_checkout_id, order.checkout_url, order.status = (
                 value.checkout_id,
                 value.url,
@@ -287,9 +276,7 @@ class CheckoutService:
 
     async def _unknown(self, order_id: UUID, attempt: UUID, provider: str) -> None:
         async with self._sessions.begin() as session:
-            order = await session.get(PaymentOrder, order_id, with_for_update=True)
-            if not order or order.checkout_creation_attempt_id != attempt:
-                return
+            order = await _creating_attempt(session, order_id, attempt)
             order.provider_status = "unknown"
             key = f"reconcile:{order_id}"
             job = await session.scalar(
@@ -311,9 +298,7 @@ class CheckoutService:
 
     async def _failed(self, order_id: UUID, attempt: UUID) -> None:
         async with self._sessions.begin() as session:
-            order = await session.get(PaymentOrder, order_id, with_for_update=True)
-            if not order or order.checkout_creation_attempt_id != attempt:
-                return
+            order = await _creating_attempt(session, order_id, attempt)
             order.status = "failed"
             order.failure_code = "provider_rejected_checkout"
             order.encrypted_receipt_contact = None
@@ -326,6 +311,42 @@ class CheckoutService:
                     idempotency_key=f"payment_failed:{order.id}",
                 )
             )
+
+
+async def lock_one_time_checkout(session: AsyncSession, order_id: UUID) -> PaymentOrder | None:
+    """Recheck the current order under the same owner-first locks as deletion."""
+    owner_id = select(PaymentOrder.user_id).where(PaymentOrder.id == order_id).scalar_subquery()
+    owner = await session.scalar(
+        select(User.id)
+        .where(User.id == owner_id, User.privacy_status == "active")
+        .with_for_update()
+    )
+    if owner is None:
+        return None
+    order: PaymentOrder | None = await session.scalar(
+        select(PaymentOrder)
+        .where(
+            PaymentOrder.id == order_id,
+            PaymentOrder.user_id == owner,
+            PaymentOrder.mode == "one_time",
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return order
+
+
+async def _creating_attempt(session: AsyncSession, order_id: UUID, attempt: UUID) -> PaymentOrder:
+    order = await lock_one_time_checkout(session, order_id)
+    if (
+        order is None
+        or order.status != "creating"
+        or order.checkout_creation_attempt_id != attempt
+        or order.provider_checkout_id is not None
+    ):
+        # The caller must not publish a hosted URL or progress for a discarded attempt.
+        raise CheckoutRejectedError("checkout no longer available")
+    return order
 
 
 async def _owns_unlockable_reading(

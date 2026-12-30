@@ -14,6 +14,7 @@ from app.domain.billing import BillingCatalog
 from app.services.credits_service import CreditsService
 from app.services.onboarding import OnboardingService
 from app.services.payment_status_service import PaymentStatusService, PaymentStatusView
+from app.services.subscription_management_service import SubscriptionManagementService
 
 _INSTALL_MARKERS: set[str] = set()
 _PAYMENT_BALANCE_CALLBACKS = frozenset({"menu:balance", "credits:refresh"})
@@ -45,6 +46,7 @@ async def balance_with_payment_status(
     billing_settings: Settings,
     payment_status: PaymentStatusService,
     privacy_retention_days: int,
+    subscriptions: SubscriptionManagementService | None = None,
 ) -> None:
     await callback.answer()
     if not isinstance(callback.message, Message):
@@ -67,6 +69,7 @@ async def balance_with_payment_status(
         else await payment_status.latest(user.id)
     )
     balance = await credits.balance(user.id)
+    current = await subscriptions.current(user.id) if subscriptions is not None else None
     resume = core_handlers._stored_resume(await state.get_data())
     await show_screen(
         callback.message,
@@ -81,6 +84,7 @@ async def balance_with_payment_status(
             billing_catalog,
             billing_settings,
             resume_callback=resume,
+            has_subscription=current is not None,
         ),
         state=state,
     )

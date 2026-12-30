@@ -3,6 +3,7 @@
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from typing import Any, cast
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -23,14 +24,19 @@ from app.bot.core_handlers import (
     create_production_checkout,
     receive_receipt_contact,
 )
+from app.bot.payment_status_handlers import balance_with_payment_status
 from app.bot.states import PaymentStates
-from app.bot.subscription_handlers import choose_subscription_market
+from app.bot.subscription_handlers import (
+    choose_subscription_market,
+    subscription_management_keyboard,
+)
 from app.config import Settings
 from app.db.models import User
 from app.domain.billing import BillingCatalog
 from app.providers.payments.base import Checkout
 from app.services.checkout_service import CheckoutRejectedError, OneTimeCheckoutResult
 from app.services.payment_service import CheckoutOutcome, CheckoutResult
+from app.services.subscription_management_service import SubscriptionView
 
 RETENTION_DAYS = 30
 
@@ -502,3 +508,51 @@ async def test_rejection_and_pending_checkout_clear_state(
     await receive_receipt_contact(message, state, onboarding, checkout, RETENTION_DAYS)
     assert await state.get_state() is None
     assert expected in sent_text(sent(session)[-1])
+
+
+@pytest.mark.parametrize("selling", [True, False])
+@pytest.mark.parametrize("existing", [True, False])
+async def test_purchases_keeps_management_separate_from_sales_and_access_refresh(
+    handler_context: tuple[Bot, RecordingSession, FSMContext, CallbackQuery, FakeOnboarding],
+    settings: Settings,
+    selling: bool,
+    existing: bool,
+) -> None:
+    _, session, state, callback, onboarding = handler_context
+    shop = settings.model_copy(update={"billing_enabled": True, "subscriptions_enabled": selling})
+    credits, payments, subscriptions = AsyncMock(), AsyncMock(), AsyncMock()
+    credits.balance.return_value = 30
+    payments.refresh.return_value = None
+    current = SubscriptionView(uuid4(), "stripe", "subscription_monthly", "active", None)
+    subscriptions.current.return_value = current if existing else None
+    await balance_with_payment_status(
+        with_data(callback, "credits:refresh"),
+        state,
+        cast("Any", onboarding),
+        credits,
+        BillingCatalog(shop),
+        shop,
+        payments,
+        RETENTION_DAYS,
+        subscriptions,
+    )
+    payments.refresh.assert_awaited_once_with(onboarding.user.id)
+    subscriptions.current.assert_awaited_once_with(onboarding.user.id)
+    markup = cast("InlineKeyboardMarkup", sent(session)[-1].reply_markup)
+    buttons = {
+        button.callback_data: button.text for row in markup.inline_keyboard for button in row
+    }
+    assert ("subscription:refresh" in buttons) == existing
+    assert ("credits:buy:subscription_monthly" in buttons) == (selling and not existing)
+    if existing:
+        assert buttons["subscription:refresh"] == "Моя подписка"
+    assert "credits:refresh" in buttons and "credits:buy:reading_single" in buttons
+
+
+def test_paused_subscription_sales_do_not_offer_resume() -> None:
+    sub = SubscriptionView(uuid4(), "stripe", "subscription_monthly", "cancel_at_period_end", None)
+    controls = subscription_management_keyboard(sub, can_resume=False)
+    assert [b.callback_data for row in controls.inline_keyboard for b in row] == [
+        "subscription:refresh",
+        "report:menu",
+    ]

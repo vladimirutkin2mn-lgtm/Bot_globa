@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
-from app.db.models import PaymentOrder, Subscription
+from app.db.models import PaymentOrder, Subscription, User
 from app.providers.payments.base import PermanentProviderError
 from app.providers.payments.subscription_gateway import (
     CreateSubscriptionCheckout,
@@ -45,6 +45,33 @@ class YooKassaSubscriptionGateway:
         return await self._gateway.create_subscription_checkout(recurring_request)
 
     async def renew_subscription(self, request: RenewSubscription) -> SubscriptionProviderFact:
+        # A queued job may have built this request before cancellation or deletion.
+        # Recheck the same boundary and method, then release the DB before provider I/O.
+        async with self._sessions() as session:
+            # Wait for any in-flight owner deletion in the lifecycle's lock order.
+            privacy = await session.scalar(
+                select(User.privacy_status)
+                .where(User.id == request.user_id)
+                .with_for_update(read=True)
+            )
+            if privacy != "active":
+                raise PermanentProviderError("subscription_renewal_unavailable")
+            method = await session.scalar(
+                select(Subscription.encrypted_payment_method)
+                .where(
+                    Subscription.user_id == request.user_id,
+                    Subscription.id == request.subscription_id,
+                    Subscription.provider == "yookassa",
+                    Subscription.provider_subscription_id == request.provider_subscription_id,
+                    Subscription.status.in_(("active", "past_due")),
+                    Subscription.cancel_at.is_(None),
+                    Subscription.canceled_at.is_(None),
+                    Subscription.current_period_end == request.period_start,
+                )
+                .with_for_update(read=True)
+            )
+        if not method or method != request.encrypted_payment_method:
+            raise PermanentProviderError("subscription_renewal_unavailable")
         return await self._gateway.renew_subscription(request)
 
     async def fetch_subscription_event(

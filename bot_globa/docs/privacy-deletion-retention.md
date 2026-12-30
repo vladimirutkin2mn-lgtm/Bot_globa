@@ -7,7 +7,7 @@ versioned AES-256-GCM envelopes. HKDF derives independent source and result keys
 Source expiry is set when source is submitted (30 days by default). Completed encrypted reports do
 not automatically expire. Analysis deletion clears all content in every state. Account deletion
 removes Telegram/profile identity, analysis content and active checkout secrets while retaining an
-identity-free internal UUID.
+internal UUID for financial reconciliation. The temporary Stars exception is described below.
 
 ## Telegram account deletion
 
@@ -22,7 +22,21 @@ The existing per-user event lock serializes two simultaneous taps.
 The deletion service removes personal content. The financial history stays with the old
 account and unused sessions do not transfer on a new `/start`. A local subscription status
 alone cannot confirm that an external provider has stopped recurring payments. Tell users
-to verify renewal before deleting the account. External reconciliation is tracked in #264.
+to verify renewal before deletion and to check the original provider afterwards. A prompt
+from before this notice is invalid even if its five minutes have not elapsed.
+
+For an existing Telegram Stars subscription only, the deletion transaction may temporarily
+store the original Telegram user ID in a separate encrypted envelope. It is bound to the
+task, deleted account UUID, subscription and original charge. Only the billing worker
+uses it to stop renewal. It cannot be used to send messages, identify a new account or
+restore access. Dispatch is allowed for up to 24 hours. Confirmation or handoff to manual
+review clears the envelope immediately. Maintenance also clears expired envelopes, even
+with payment processing disabled. Physical removal can lag the deadline if workers are
+down. Alert on overdue cleanup. The retained task contains financial references,
+provider, timing and status fields. Never record routing values in logs or analytics.
+
+See [payment operations](payment-operations-runbook.md#deleted-accounts-and-automatic-renewal)
+for the read-only report and manual reconciliation of older subscriptions in #264.
 
 ## Reading source expiry
 

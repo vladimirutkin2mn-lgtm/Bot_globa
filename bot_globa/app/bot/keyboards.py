@@ -223,11 +223,18 @@ def products_keyboard(
     settings: Settings,
     *,
     resume_callback: str | None = None,
+    has_subscription: bool = False,
 ) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
+    if has_subscription:
+        rows.append(
+            [InlineKeyboardButton(text="Моя подписка", callback_data="subscription:refresh")]
+        )
     direct_unlock = resume_callback is not None
     for code in READING_PURCHASE_CODES:
-        if code is ProductCode.SUBSCRIPTION_MONTHLY and not settings.subscriptions_enabled:
+        if code is ProductCode.SUBSCRIPTION_MONTHLY and (
+            has_subscription or not settings.subscriptions_enabled
+        ):
             continue
         rows.append(
             [

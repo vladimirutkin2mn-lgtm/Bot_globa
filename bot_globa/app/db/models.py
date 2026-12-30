@@ -433,6 +433,7 @@ class Subscription(Base):
         ForeignKey("billing_customers.id", ondelete="RESTRICT")
     )
     provider: Mapped[str] = mapped_column(String(32))
+    unsettled_resumes: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     provider_subscription_id: Mapped[str] = mapped_column(String(255), unique=True)
     product_code: Mapped[str] = mapped_column(String(64))
     product_version: Mapped[int] = mapped_column(Integer)
@@ -600,3 +601,45 @@ class BillingOutboxEvent(Base):
     last_error_code: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DeletionRenewal(Base):
+    """One immutable source. Only the short-lived Stars routing value is encrypted here."""
+
+    __tablename__ = "deletion_renewals"
+    __table_args__ = (
+        CheckConstraint(
+            "(subscription_id IS NULL) <> (order_id IS NULL)", name="ck_deletion_source"
+        ),
+        CheckConstraint(
+            "state IN ('pending','processing','manual_review','confirmed')",
+            name="ck_deletion_state",
+        ),
+        CheckConstraint(
+            "recipient IS NULL OR (provider='telegram_stars' AND subscription_id IS NOT NULL "
+            "AND state IN ('pending','processing'))",
+            name="ck_deletion_recipient",
+        ),
+        Index(
+            "ix_deletion_due",
+            "available_at",
+            postgresql_where=text("state IN ('pending','processing')"),
+        ),
+        Index("ix_deletion_expiry", "expires_at", postgresql_where=text("recipient IS NOT NULL")),
+    )
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    subscription_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("subscriptions.id"), unique=True
+    )
+    order_id: Mapped[UUID | None] = mapped_column(ForeignKey("payment_orders.id"), unique=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    source_status: Mapped[str] = mapped_column(String(32))
+    state: Mapped[str] = mapped_column(String(24))
+    reason: Mapped[str | None] = mapped_column(String(48))
+    recipient: Mapped[bytes | None] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    claim_id: Mapped[UUID | None]
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

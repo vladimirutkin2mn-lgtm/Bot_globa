@@ -205,6 +205,13 @@ class StripeGateway:
     ) -> SubscriptionProviderFact:
         if event_type.startswith("checkout.session."):
             session = await self._retrieve_checkout_subscription(object_id)
+            if (
+                _value(session, "status") == "open"
+                and _value(session, "payment_status") == "unpaid"
+                and _value(session, "subscription") is None
+            ):
+                # An open checkout can still be paid. It has no subscription to inspect yet.
+                raise UnknownProviderOutcomeError
             subscription = await self._expanded_subscription(_value(session, "subscription"))
             invoice = _value(subscription, "latest_invoice")
             if invoice:
@@ -224,10 +231,35 @@ class StripeGateway:
     async def fetch_subscription(self, subscription_id: str) -> SubscriptionProviderFact:
         return await self.fetch_subscription_event("subscription_reconciliation", subscription_id)
 
+    async def cancel_deleted_subscription(
+        self, subscription_id: str, owner: UUID, idempotency_key: str
+    ) -> SubscriptionStateFact:
+        """Verify the remote owner before requesting an end-of-period stop."""
+
+        def checked_state(subscription: object) -> SubscriptionStateFact:
+            if type(_value(subscription, "cancel_at_period_end")) is not bool:
+                raise ProviderStateMismatchError("subscription_cancel_flag")
+            fact = self._state_fact(subscription)
+            if fact.provider_subscription_id != subscription_id or fact.user_id != owner:
+                raise ProviderStateMismatchError("subscription_owner")
+            return fact
+
+        current = checked_state(
+            await self._retrieve_subscription(subscription_id, expand_invoice=False)
+        )
+        if current.cancel_at_period_end or current.status in ("canceled", "incomplete_expired"):
+            return current
+        changed = await self._update_subscription(
+            subscription_id, {"cancel_at_period_end": True}, idempotency_key=idempotency_key
+        )
+        return checked_state(changed)
+
     async def cancel_subscription(self, subscription_id: str) -> SubscriptionStateFact:
         subscription = await self._update_subscription(
             subscription_id, {"cancel_at_period_end": True}
         )
+        if type(_value(subscription, "cancel_at_period_end")) is not bool:
+            raise ProviderStateMismatchError("subscription_cancel_flag")
         return self._state_fact(subscription)
 
     async def resume_subscription(self, subscription_id: str) -> SubscriptionStateFact:
@@ -266,13 +298,15 @@ class StripeGateway:
         except self._stripe.StripeError as exc:
             raise PermanentProviderError(type(exc).__name__) from exc
 
-    async def _retrieve_subscription(self, subscription_id: str) -> object:
+    async def _retrieve_subscription(
+        self, subscription_id: str, *, expand_invoice: bool = True
+    ) -> object:
         try:
             return await asyncio.wait_for(
                 asyncio.to_thread(
                     self._client.subscriptions.retrieve,
                     subscription_id,
-                    params={"expand": ["latest_invoice.payment_intent"]},
+                    params={"expand": ["latest_invoice.payment_intent"]} if expand_invoice else {},
                 ),
                 self._timeout,
             )
@@ -288,13 +322,17 @@ class StripeGateway:
             raise PermanentProviderError("missing_subscription")
         return value
 
-    async def _update_subscription(self, subscription_id: str, params: dict[str, object]) -> object:
+    async def _update_subscription(
+        self, subscription_id: str, params: dict[str, object], *, idempotency_key: str | None = None
+    ) -> object:
+        options = {"options": {"idempotency_key": idempotency_key}} if idempotency_key else {}
         try:
             return await asyncio.wait_for(
                 asyncio.to_thread(
                     self._client.subscriptions.update,
                     subscription_id,
                     params,
+                    **options,
                 ),
                 self._timeout,
             )
@@ -377,13 +415,21 @@ class StripeGateway:
 
     def _state_fact(self, subscription: object) -> SubscriptionStateFact:
         metadata = _metadata(subscription)
+        period_end = _value(subscription, "current_period_end")
+        if period_end is None and _value(subscription, "cancel_at_period_end") is True:
+            # Modern subscriptions carry period ends on items. canceled_at can be
+            # the request time, which must never shorten an already paid period.
+            period_end = _value(subscription, "cancel_at")
+            items = _value(_value(subscription, "items"), "data")
+            if period_end is None and isinstance(items, list) and len(items) == 1:
+                period_end = _value(items[0], "current_period_end")
         return SubscriptionStateFact(
             user_id=_uuid_metadata(metadata, "user_id"),
             provider="stripe",
             provider_subscription_id=_required_text(_value(subscription, "id"), "subscription_id"),
             status=str(_value(subscription, "status") or "unknown"),
             current_period_start=_optional_datetime(_value(subscription, "current_period_start")),
-            current_period_end=_optional_datetime(_value(subscription, "current_period_end")),
+            current_period_end=_optional_datetime(period_end),
             cancel_at_period_end=bool(_value(subscription, "cancel_at_period_end")),
             canceled_at=_optional_datetime(_value(subscription, "canceled_at")),
         )

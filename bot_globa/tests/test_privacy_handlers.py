@@ -118,6 +118,10 @@ async def test_actual_privacy_screen_prompt_and_cancel(chat: DeletionChat) -> No
     rendered = _rendered(chat.telegram.methods)
     assert any("30" in value and "шифруются" in value and "памяти" in value for value in rendered)
     assert texts.DELETE_ALL_PROMPT in rendered
+    for notice in (texts.PRIVACY_INFO, texts.DELETE_ALL_PROMPT):
+        assert "Telegram ID" in notice and "24 часов" in notice and "зашифрованном" in notice
+    assert "попробуем" in texts.DELETE_ALL_PROMPT
+    assert "не подтверждает отмену" in texts.DELETE_ALL_DONE
     assert texts.DELETE_ALL_CANCELLED in rendered
     assert not chat.deletion.calls and texts.DELETE_ALL_DONE not in rendered
 
@@ -128,7 +132,7 @@ async def test_actual_confirmation_is_single_use_and_clears_fsm(chat: DeletionCh
     assert len(action.encode()) <= 64
     owner = chat.users.users[42].id
     data = await chat.state.get_data()
-    assert data["privacy_delete_action"] == action
+    assert data["privacy_delete_action_v2"] == action
     assert data["privacy_delete_owner"] == str(owner)
     assert isinstance(data["privacy_delete_until"], int) and data["privacy_delete_until"] > time()
     assert not chat.deletion.calls
@@ -140,13 +144,17 @@ async def test_actual_confirmation_is_single_use_and_clears_fsm(chat: DeletionCh
     assert _rendered(chat.telegram.methods).count(texts.DELETE_ALL_DONE) == 1
 
 
-@pytest.mark.parametrize("reason", ["restart", "owner_changed", "expired"])
+@pytest.mark.parametrize("reason", ["restart", "owner_changed", "expired", "old_notice"])
 async def test_confirmation_does_not_survive_restart_account_change_or_timeout(
     chat: DeletionChat, reason: str
 ) -> None:
     action = await chat.prompt(3)
     if reason == "restart":
         await chat.send(start_update(4))
+    elif reason == "old_notice":
+        data = await chat.state.get_data()
+        data["privacy_delete_action"] = data.pop("privacy_delete_action_v2")
+        await chat.state.set_data(data)
     elif reason == "owner_changed":
         # Keep the same Telegram ID and a live FSM to isolate the account binding.
         old = chat.users.users.pop(42)
