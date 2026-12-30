@@ -1,13 +1,14 @@
 """Deterministic renderer tests for fact-bound Horoscope results."""
 
 import json
+from datetime import date
 
 import pytest
 
 from app.bot.horoscope_renderer import HoroscopeRenderer, HoroscopeRenderError
 from app.bot.reading_renderer import TARGET_CHUNK
 from app.bot.typography import quote
-from app.domain.horoscope import AstrologyReadingResult
+from app.domain.horoscope import AstrologyReadingResult, HoroscopeScope
 from tests.horoscope_helpers import sample_fact_bundle, valid_horoscope_payload
 
 
@@ -69,3 +70,39 @@ def test_share_card_never_expands_chart_coordinates() -> None:
     assert share == "A reflective pattern\nPause, observe, and choose one reversible next step."
     assert "°" not in share
     assert "Асцендент" not in share
+
+
+@pytest.mark.parametrize(
+    ("scope", "period"),
+    [
+        (HoroscopeScope.DAY_FORECAST, "30.12.2026"),
+        (HoroscopeScope.WEEK_FORECAST, "28.12.2026 – 03.01.2027"),
+        (HoroscopeScope.MONTH_FORECAST, "01.12.2026 – 31.12.2026"),
+        (HoroscopeScope.NATAL_PROFILE, None),
+    ],
+)
+def test_every_view_shows_the_saved_period_without_recalculation(
+    scope: HoroscopeScope, period: str | None
+) -> None:
+    bundle = sample_fact_bundle(scope, reference_date=date(2026, 12, 30))
+    result = AstrologyReadingResult.model_validate_json(json.dumps(valid_horoscope_payload(bundle)))
+    renderer = HoroscopeRenderer()
+    for render in (renderer.render, renderer.render_preview, renderer.render_micro_preview):
+        text = render(result, bundle).text
+        if period is None:
+            assert "2026" not in text
+        else:
+            assert text.index(period) < text.index(result.overview)
+
+
+def test_full_astrology_escapes_the_interpretation_limit_once() -> None:
+    bundle = sample_fact_bundle()
+    payload = valid_horoscope_payload(bundle)
+    note = "Карта <не решает> за вас & не гарантирует события."
+    for repeated in (False, True):
+        payload["uncertainty_note"] = note
+        if repeated:
+            payload["overview"] = note
+        result = AstrologyReadingResult.model_validate_json(json.dumps(payload))
+        full = HoroscopeRenderer().render(result, bundle).text
+        assert full.count(quote(note)) == 1 and note not in full
