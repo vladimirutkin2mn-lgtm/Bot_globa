@@ -21,12 +21,15 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from app.bot.keyboards import main_menu_keyboard
 from app.bot.love_intake import (
     BOUNDARY_HINT,
-    CANCEL_HINT,
-    PRIVACY_HINT,
-    answer_love_hint,
-    love_input_hint,
 )
 from app.bot.persona_flow import FOLLOWUP_NAMESPACE, MENU_BUTTON, NOT_ONBOARDED
+from app.bot.reading_continuation_input import (
+    SMALL_TALK,
+    WITHOUT_CONTEXT,
+    answer_continuation_hint,
+    asks_remaining,
+    continuation_hint,
+)
 from app.bot.reading_renderer import chunk_sections
 from app.bot.reading_story_context import (
     STORY_CONTINUATION_ID_KEY,
@@ -332,16 +335,22 @@ class ReadingFollowUpHandlers:
             await state.clear()
             await message.answer(UNAVAILABLE, reply_markup=main_menu_keyboard())
             return
-        hint = love_input_hint(question, message)
+        hint = continuation_hint(question, message)
+        if hint == WITHOUT_CONTEXT or (not hint and asks_remaining(question)):
+            if hint == WITHOUT_CONTEXT:
+                # Invalidate the old toggle before any read or reply can fail.
+                await state.update_data(include_session_context=False, context_action=None)
+            current = await reading_followups.inspect(reading_id, user.id)
+            await _answer_session_request(
+                message, state, current, reading_id, data, story_id, reset=hint == WITHOUT_CONTEXT
+            )
+            return
         if hint:
-            is_love = data.get("love_followup")
-            if is_love is None:
-                # Old prompts have no marker. Telegram metadata is lost once we pass
-                # plain text to ask(), so check the owned reading while it is available.
-                is_love = (await reading_followups.inspect(reading_id, user.id)).is_love
-            if is_love is True or hint in (CANCEL_HINT, PRIVACY_HINT):
-                await answer_love_hint(message, state, hint)
-                return
+            if hint == SMALL_TALK:
+                await message.answer(f"Уточнение не потрачено. {hint}")
+            else:
+                await answer_continuation_hint(message, state, hint)
+            return
         await state.clear()
         await show_screen(message, Scene.FOLLOW_UP_GENERATING, WORKING, state=state)
         await show_thinking(message)
@@ -402,7 +411,7 @@ class ReadingFollowUpHandlers:
                     current,
                     story_id=story_id,
                     include=data.get("include_session_context") is True,
-                    retry_hint=hint or BOUNDARY_HINT,
+                    retry_hint=BOUNDARY_HINT,
                 )
                 return
             await state.set_state(ReadingFollowUpStates.waiting_for_question)
@@ -410,7 +419,7 @@ class ReadingFollowUpHandlers:
             retry_hint = INVALID
             if data.get("love_followup") is True or outcome.is_love:
                 restored["love_followup"] = True
-                retry_hint = hint or (BOUNDARY_HINT if outcome.is_love else INVALID)
+                retry_hint = BOUNDARY_HINT if outcome.is_love else INVALID
             if story_id is not None:
                 restored[STORY_CONTINUATION_ID_KEY] = str(story_id)
             await state.update_data(restored)
@@ -487,6 +496,45 @@ async def offer_new_reading(
         reply_markup=_with_replay(current, keyboard, story_id),
         state=state,
     )
+
+
+async def _answer_session_request(
+    message: Message,
+    state: FSMContext,
+    current: ReadingFollowUpResultView,
+    reading_id: UUID,
+    data: dict[str, object],
+    story_id: UUID | None,
+    *,
+    reset: bool,
+) -> None:
+    """Read the owned session or renew the prompt after a text opt-out."""
+    if current.status is ReadingFollowUpStatus.EXPIRED:
+        text = SESSION_EXPIRED
+    elif current.status is ReadingFollowUpStatus.NOT_ELIGIBLE:
+        text = UNAVAILABLE
+    elif current.status is ReadingFollowUpStatus.PROCESSING:
+        text = PROCESSING
+    elif current.status not in (ReadingFollowUpStatus.READY, ReadingFollowUpStatus.COMPLETED):
+        text = CHANGED
+    elif current.remaining_questions <= 0:
+        text = SESSION_EXHAUSTED
+    elif (current.view is not None and current.view.reading_id != reading_id) or (
+        current.view.completed_at if current.view else None
+    ) != _expected_time(data):
+        text = CHANGED
+    elif reset:
+        await show_followup_question(
+            message, state, reading_id, current, story_id=story_id, retry_hint=WITHOUT_CONTEXT
+        )
+        return
+    else:
+        await message.answer(
+            f"Осталось вопросов — {current.remaining_questions}. Уточнение не потрачено."
+        )
+        return
+    await state.clear()
+    await message.answer(text, reply_markup=_return_keyboard(story_id))
 
 
 async def show_followup_question(
