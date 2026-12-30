@@ -18,7 +18,12 @@ from aiogram.types import (
 
 from app.bot import texts
 from app.bot.consent import ensure_consent
-from app.bot.core_handlers import bind_stars_order, checkout_token, confirmed_stars_resume
+from app.bot.core_handlers import (
+    bind_stars_order,
+    checkout_token,
+    close_receipt_form,
+    confirmed_stars_resume,
+)
 from app.bot.keyboards import (
     payment_methods_back_button,
     payment_success_keyboard,
@@ -111,6 +116,7 @@ async def create_stars_invoice(
     user = await onboarding.current_user(callback.from_user.id)
     if user is None:
         return
+    await close_receipt_form(state)
     product_code, _, raw_token = (callback.data or "").removeprefix("credits:stars:").partition(":")
     try:
         invoice = await telegram_stars.create_invoice(user.id, product_code)

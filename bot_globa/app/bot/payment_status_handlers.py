@@ -64,6 +64,7 @@ async def balance_with_payment_status(
     user = await onboarding.current_user(callback.from_user.id)
     if user is None:
         return
+    await core_handlers.close_receipt_form(state)
     payment = (
         await payment_status.refresh(user.id)
         if callback.data == "credits:refresh"

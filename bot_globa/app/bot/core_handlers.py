@@ -112,12 +112,17 @@ def checkout_token(data: dict[str, object], product_code: str, token: object) ->
     return token if data.get(_PAYMENT_SCREEN_KEY) == screen else None
 
 
+async def close_receipt_form(state: FSMContext) -> None:
+    """Do not collect the next message for a checkout the owner has left."""
+    if await state.get_state() == PaymentStates.waiting_for_receipt_contact.state:
+        await _clear_payment_state(state, await state.get_data())
+
+
 async def select_checkout_reading(
     message: Message, state: FSMContext, product_code: str, back_token: str
 ) -> str | None:
     """A fresh catalogue choice replaces the target. Going back only changes the method."""
-    if await state.get_state() == PaymentStates.waiting_for_receipt_contact.state:
-        await _clear_payment_state(state, await state.get_data())
+    await close_receipt_form(state)
     data = await state.get_data()
     if back_token:
         return checkout_token(data, product_code, back_token)
@@ -746,6 +751,7 @@ async def balance_screen(
     user = await onboarding.current_user(callback.from_user.id)
     if user is None:
         return
+    await close_receipt_form(state)
     balance = await credits.balance(user.id, exclude_reserved=True)
     await show_screen(
         callback.message,
@@ -877,6 +883,7 @@ async def create_production_checkout(
     user = await onboarding.current_user(callback.from_user.id)
     if user is None:
         return
+    await close_receipt_form(state)
     state_data = await state.get_data()
     parts = _callback_parts(callback)
     if len(parts) not in (5, 6):

@@ -448,3 +448,28 @@ async def test_balance_refresh_matches_its_button(
         _assert_picker(call.kwargs["reply_markup"])
     else:
         assert call.kwargs["reply_markup"].inline_keyboard[0][0].callback_data == expected
+
+
+@pytest.mark.parametrize("destination", ["stars", "active_subscription"])
+async def test_changing_payment_method_closes_receipt_form(
+    settings: Settings, state: FSMContext, destination: str
+) -> None:
+    methods = await _methods(state, settings, _RESUME)
+    await state.set_state(PaymentStates.waiting_for_receipt_contact)
+    await state.update_data(market="RU", currency="RUB", receipt_token="old")
+    if destination == "stars":
+        await _invoice(state, settings, _RESUME, methods=methods, legacy=True)
+    else:
+        callback, onboarding, subscriptions = AsyncMock(), AsyncMock(), AsyncMock()
+        callback.message = MagicMock(spec=Message)
+        callback.from_user = User(id=1, first_name="Test", is_bot=False)
+        callback.data = "credits:buy:subscription_monthly"
+        onboarding.current_user.return_value = SimpleNamespace(id=uuid4())
+        subscriptions.current.return_value = SimpleNamespace(
+            id=uuid4(), status="active", current_period_end=None
+        )
+        await subscription_handlers.choose_subscription_market(
+            callback, state, onboarding, subscriptions, BillingCatalog(settings), settings, 30
+        )
+    assert await state.get_state() is None
+    assert not {"market", "currency", "receipt_token"}.intersection(await state.get_data())

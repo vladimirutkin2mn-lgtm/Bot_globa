@@ -8,7 +8,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from app.bot import texts
 from app.bot.consent import ensure_consent
-from app.bot.core_handlers import select_checkout_reading
+from app.bot.core_handlers import close_receipt_form, select_checkout_reading
 from app.bot.keyboards import (
     back_to_balance_keyboard,
     has_payment_routes,
@@ -168,6 +168,7 @@ async def balance_and_subscription_screen(
     user, current = await _current_user_subscription(callback, onboarding, subscriptions)
     if user is None:
         return
+    await close_receipt_form(state)
     balance = await credits.balance(user.id, exclude_reserved=True)
     subscription_note = (
         "\n\n" + _status_text(current)
@@ -219,6 +220,7 @@ async def choose_subscription_market(
     if user is None:
         return
     if current is not None:
+        await close_receipt_form(state)
         await show_screen(
             callback.message,
             _subscription_scene(current),
@@ -282,6 +284,7 @@ async def create_subscription_checkout(
     user = await onboarding.current_user(callback.from_user.id)
     if user is None or subscription_checkout is None:
         return
+    await close_receipt_form(state)
     parts = (callback.data or "").split(":")
     if len(parts) != 5:
         await show_screen(
