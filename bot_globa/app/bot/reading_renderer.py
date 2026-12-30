@@ -15,6 +15,7 @@ from app.bot.conversion_hooks import (
 )
 from app.bot.typography import quote
 from app.domain.conversion_experiment import ConversionHookVariant, FreePreviewVariant
+from app.domain.love_oracle import advises_no_contact
 from app.domain.reading import SymbolOrientation
 from app.domain.reading_generation import ReadingSymbolContext
 from app.domain.reading_result import ReadingResult
@@ -22,6 +23,8 @@ from app.services.persona_reading import PersonaPreviewOutcome
 
 TELEGRAM_LIMIT = 4096
 TARGET_CHUNK = 3600
+
+NO_CONTACT_OFFER = "<i>В полном разборе — что можно сделать самостоятельно.</i>"
 
 REVEAL_TITLE = "Открываю карты"
 REVEAL_CLOSING = "Читаю расклад…"
@@ -124,11 +127,16 @@ def _render_complete_preview(
         offer = f"толкование второй карты, {offer}"
     elif len(result.symbols) > 2:
         offer = f"толкование остальных карт, {offer}"
+    invitation = f"В полном разборе — {offer}. "
+    if advises_no_contact(result.opening):
+        invitation = (
+            "В полном разборе — толкование остальных карт. " if len(result.symbols) > 1 else ""
+        )
     sections.extend(
         [
             f"<b>{copy.preview_step_title}:</b>\n{quote(result.practical_step)}",
             (
-                f"<i>В полном разборе — {offer}. "
+                f"<i>{invitation}"
                 "После открытия можно задать до 3 уточняющих вопросов в течение 24 часов.</i>"
             ),
         ]
@@ -150,7 +158,11 @@ def _render_baseline_preview(
     theme = quote(result.opening)
     if result.patterns and result.patterns[0] != result.opening:
         pattern = quote(result.patterns[0])
-        theme = f"{theme}\n\n{pattern}" if outcome.symbols else f"{pattern}\n\n{theme}"
+        theme = (
+            f"{theme}\n\n{pattern}"
+            if outcome.symbols or advises_no_contact(result.opening)
+            else f"{pattern}\n\n{theme}"
+        )
     sections.append(f"<b>{copy.main_theme_title}:</b> {theme}")
     _append_uncertainty(sections, result, copy)
     if outcome.symbols:
@@ -167,7 +179,8 @@ def render_micro_preview(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> t
     # In a reflection the first pattern may only name the trigger. Preserve
     # the explanation instead, without adding a second signal or a paid step.
     insight = result.opening
-    if not copy.micro_opening_title and result.patterns:
+    protect_lead = advises_no_contact(result.opening)
+    if not copy.micro_opening_title and result.patterns and not protect_lead:
         insight = result.patterns[0]
     title = copy.micro_opening_title or copy.main_theme_title
     sections = [_heading(copy.preview_title, copy, outcome.symbols)]
@@ -179,12 +192,14 @@ def render_micro_preview(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> t
             for item in outcome.symbols
         )
         sections.append(f"<b>Карты:</b> {drawn}\n<i>↑ прямая · ↓ перевёрнутая</i>")
-    if result.possible_scenarios:
+    if result.possible_scenarios and not protect_lead:
         label = _micro_scenario_label(
             outcome.conversion_variant, multiple=len(result.possible_scenarios) > 1
         )
         sections.append(f"<b>{label}</b>\n{quote(result.possible_scenarios[0].scenario)}")
-    sections.append("<i>В полном разборе — условия и практический шаг.</i>")
+        sections.append("<i>В полном разборе — условия и практический шаг.</i>")
+    else:
+        sections.append(NO_CONTACT_OFFER)
     return chunk_sections(tuple(sections))
 
 
@@ -266,6 +281,8 @@ def _locked_hook(
     symbol_set_code: str | None,
     variant: ConversionHookVariant,
 ) -> str:
+    if advises_no_contact(result.opening):
+        return NO_CONTACT_OFFER
     hook = copy.hook
     if symbol_set_code is not None:
         hook = next(

@@ -21,6 +21,7 @@ class SessionTurn(StrictModel):
     def safe_for_context(self) -> bool:
         return (
             not self.answer.safety.high_risk_detected
+            and not self.answer.safety.categories
             and OracleInputSafetyClassifier()
             .classify(self.question, self.answer.answer)
             .may_reach_persona_prompt
@@ -78,11 +79,12 @@ class ReadingSessionContext:
             return saved.previous
         if row.answer_ciphertext is None or row.completed_at is None:
             raise ValueError("incomplete follow-up answer")
-        answer = ReadingFollowUpAnswer.model_validate(
-            self._cipher.decrypt_json(
-                ContentPurpose.READING_FOLLOW_UP_ANSWER, row.answer_ciphertext
-            )
+        # Decryption returns JSON scalars. Strict validation in Python mode
+        # would reject a saved safety category because it is an enum on the model.
+        raw = self._cipher.decrypt_json(
+            ContentPurpose.READING_FOLLOW_UP_ANSWER, row.answer_ciphertext
         )
+        answer = ReadingFollowUpAnswer.model_validate_json(json.dumps(raw))
         latest = SessionTurn(question=saved.question, answer=answer, completed_at=row.completed_at)
         return [*saved.previous, latest]
 

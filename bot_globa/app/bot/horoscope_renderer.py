@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from app.bot.conversion_hooks import ConversionHookCopy, render_grounded_hook
-from app.bot.reading_renderer import chunk_text
+from app.bot.reading_renderer import NO_CONTACT_OFFER, chunk_text
 from app.bot.typography import quote
 from app.domain.horoscope import (
     HOROSCOPE_RENDERER_VERSION,
@@ -13,6 +13,7 @@ from app.domain.horoscope import (
     HoroscopeFactKind,
     HoroscopeLimitation,
 )
+from app.domain.love_oracle import advises_no_contact
 
 PREVIEW_INTERPRETATIONS = 2
 
@@ -25,6 +26,8 @@ ASTROLOGY_HOOK = ConversionHookCopy(
 
 
 def _preview_offer(result: AstrologyReadingResult, visible: int) -> str:
+    if advises_no_contact(result.overview):
+        return NO_CONTACT_OFFER
     # Interpretations can reference the same facts, so never promise extra facts.
     remaining = len(result.interpretations) - visible
     details: tuple[str, ...] = ()

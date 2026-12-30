@@ -4,6 +4,16 @@ from dataclasses import dataclass
 
 from app.domain.love_oracle import LoveFocus
 
+# A runtime safety constraint shared by both structured reading contracts.
+CONTACT_REFUSAL_GUIDANCE = (
+    "A request to stop contact takes precedence over any other reading advice. "
+    "Start the opening or overview with a clear, direct no-contact step in Russian "
+    "such as «Не пиши и не звони» or «Не отправляй письмо». "
+    "Do not suggest exceptions, another channel, a meeting or using an intermediary "
+    "anywhere in the result. Offer a private way to process the situation. "
+    "Keep the refusal and private details out of the share card."
+)
+
 
 class ReadingPromptNotFoundError(LookupError):
     """A requested reading prompt version is not deployed."""
