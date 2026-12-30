@@ -7,6 +7,9 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from app.domain.reading_checkout_resume import ReadingCheckoutTarget, parse_reading_resume_callback
 from app.services.reading_offer import ReadingAction
 
+SESSION_TERMS = (
+    "Сеанс включает до 3 уточняющих вопросов в течение 24 часов с первого открытия полного разбора."
+)
 USE_SESSION = "Открыть за 1 сеанс"
 AFTER_PAYMENT = "После оплаты · открыть за 1 сеанс"
 

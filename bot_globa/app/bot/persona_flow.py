@@ -14,11 +14,13 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.bot.reading_offer import preview_action
 from app.bot.reading_renderer import ReadingCopy
+from app.bot.reading_session import ACTIVE_SESSION_BUTTON, session_display
 from app.bot.safety_intake import SafetyIntake, state_name
 from app.services.monetized_reading import MonetizedReadingService
 from app.services.oracle_memory import OracleMemoryService
 from app.services.persona_reading import PersonaReadingUseCase
 from app.services.reading_offer import ReadingAction
+from app.services.reading_session import ReadingSession
 
 MENU_BUTTON = "← В главное меню"
 CANCEL_BUTTON = "Отмена"
@@ -26,7 +28,7 @@ BACK_TO_TOPICS_BUTTON = "← Назад к темам"
 BACK_TO_READINGS_BUTTON = "← К моим разборам"
 SKIP_CONTEXT_BUTTON = "Без контекста"
 RETRY_BUTTON = "Попробовать ещё раз"
-FOLLOWUP_BUTTON = "💬 Рассказать, что изменилось"
+FOLLOWUP_BUTTON = ACTIVE_SESSION_BUTTON
 ADD_TO_STORY_BUTTON = "＋ Добавить к истории"
 FOLLOWUP_NAMESPACE = "rfu"
 FEEDBACK_NAMESPACE = "rfb"
@@ -204,20 +206,25 @@ class ReadingFlow:
     def full_result_keyboard(
         self,
         reading_id: UUID,
+        session: ReadingSession | None = None,
     ) -> InlineKeyboardMarkup:
-        """A paid result is the entry point back into its 24-hour session."""
+        """The callback rechecks ownership, deadline and remaining questions on tap."""
+        label = session_display(session).button
         rows = [
-            [
-                InlineKeyboardButton(
-                    text=FOLLOWUP_BUTTON,
-                    callback_data=f"{FOLLOWUP_NAMESPACE}:ask:{reading_id}",
-                )
-            ],
             feedback_buttons(reading_id),
             [add_to_story_button(reading_id)],
             [InlineKeyboardButton(text=BACK_TO_READINGS_BUTTON, callback_data="menu:readings")],
             [InlineKeyboardButton(text=MENU_BUTTON, callback_data=self._menu)],
         ]
+        if label:
+            rows.insert(
+                0,
+                [
+                    InlineKeyboardButton(
+                        text=label, callback_data=f"{FOLLOWUP_NAMESPACE}:ask:{reading_id}"
+                    )
+                ],
+            )
         return InlineKeyboardMarkup(inline_keyboard=rows)
 
     def result_keyboard(

@@ -40,20 +40,6 @@ async def test_unlock_and_follow_up_on_the_saved_horoscope(
     user, cipher, profiles = await _setup(payment_db, 897011)
     readings = ReadingService(payment_db, cipher)
     llm = GoldenHoroscopeLLM()
-    use_case = HoroscopeReadingUseCase.from_services(
-        readings,
-        _generation(payment_db, cipher, profiles, llm),
-        entitlements=PreviewEntitlementService(payment_db),
-    )
-    preview = await use_case.create_preview(
-        user.id, HoroscopePreviewRequest(topic=scope, question="Какие привычки полезно замечать?")
-    )
-    reading_id = preview.reading_id
-    assert preview.generation.result is not None and preview.generation.facts is not None
-    credits = CreditsService(payment_db)
-    monetized = MonetizedReadingService(
-        payment_db, credits, readings, 1, expected_schema=ASTROLOGY_READING_SCHEMA_VERSION
-    )
     followup_llm = SequenceLLM(answer_payload(["title"]))
     followups = ReadingFollowUpService(
         payment_db,
@@ -63,6 +49,22 @@ async def test_unlock_and_follow_up_on_the_saved_horoscope(
         "fake",
         "test",
         prompt_version="reading_followup_v2",
+    )
+    use_case = HoroscopeReadingUseCase.from_services(
+        readings,
+        _generation(payment_db, cipher, profiles, llm),
+        entitlements=PreviewEntitlementService(payment_db),
+        followups=followups,
+    )
+    preview = await use_case.create_preview(
+        user.id, HoroscopePreviewRequest(topic=scope, question="Какие привычки полезно замечать?")
+    )
+    assert preview.session is None
+    reading_id = preview.reading_id
+    assert preview.generation.result is not None and preview.generation.facts is not None
+    credits = CreditsService(payment_db)
+    monetized = MonetizedReadingService(
+        payment_db, credits, readings, 1, expected_schema=ASTROLOGY_READING_SCHEMA_VERSION
     )
     question = "Что стоит попробовать?"
     assert (
@@ -91,6 +93,8 @@ async def test_unlock_and_follow_up_on_the_saved_horoscope(
     assert again.result == unlocked.result and not again.newly_unlocked
     replay = await use_case.generate_existing_preview(reading_id, user.id)
     assert replay.visibility is ReadingPreviewVisibility.FULL
+    assert replay.session is not None and replay.session.remaining == 3
+    assert replay.session.expires_at is not None
     assert replay.generation.idempotent
     assert replay.generation.result == unlocked.result
     assert replay.generation.facts == preview.generation.facts
@@ -101,6 +105,10 @@ async def test_unlock_and_follow_up_on_the_saved_horoscope(
     answer = await followups.ask(reading_id, user.id, question)
     assert answer.status is ReadingFollowUpStatus.COMPLETED
     assert (await followups.inspect(reading_id, user.id)).remaining_questions == 2
+    reopened = await use_case.generate_existing_preview(reading_id, user.id)
+    assert reopened.session is not None and reopened.session.remaining == 2
+    assert reopened.session.expires_at == replay.session.expires_at
+    assert reopened.session.has_replay and reopened.generation.result == replay.generation.result
     assert followup_llm.calls == 1
     prompt = followup_llm.requests[0].user_prompt
     assert preview.generation.result.overview in prompt

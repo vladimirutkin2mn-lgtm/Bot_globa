@@ -7,6 +7,7 @@ from aiogram.types import Chat, InlineKeyboardMarkup, Message, User
 
 from app.bot import refund_handlers
 from app.bot.commands import BOT_COMMANDS
+from app.bot.states import PaymentStates
 
 
 def test_private_command_menu_prefers_payment_over_refund() -> None:
@@ -26,7 +27,9 @@ async def test_pay_command_opens_existing_purchase_catalogue(monkeypatch: Any) -
         from_user=telegram_user,
         text="/pay",
     )
-    state = SimpleNamespace()
+    state = AsyncMock()
+    state.get_state.return_value = PaymentStates.waiting_for_receipt_contact.state
+    state.get_data.return_value = {"receipt_token": "old"}
     user = SimpleNamespace(id="user-id")
     onboarding = SimpleNamespace(current_user=AsyncMock(return_value=user))
     credits = SimpleNamespace(balance=AsyncMock(return_value=200))
@@ -52,7 +55,9 @@ async def test_pay_command_opens_existing_purchase_catalogue(monkeypatch: Any) -
         30,
     )
 
-    credits.balance.assert_awaited_once_with("user-id")
+    state.clear.assert_awaited_once_with()
+    state.update_data.assert_not_awaited()
+    credits.balance.assert_awaited_once_with("user-id", exclude_reserved=True)
     shown.assert_awaited_once()
     call = shown.await_args
     assert call is not None

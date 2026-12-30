@@ -9,6 +9,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.bot.consent import ensure_consent
+from app.bot.core_handlers import close_receipt_form
 from app.bot.keyboards import back_to_balance_keyboard, products_keyboard
 from app.bot.scene_media import Scene
 from app.bot.screen import send_artifact, show_screen
@@ -119,7 +120,8 @@ async def payment_menu(
     user = await onboarding.current_user(identity.telegram_user_id)
     if user is None:
         return
-    balance = await credits.balance(user.id)
+    await close_receipt_form(state)
+    balance = await credits.balance(user.id, exclude_reserved=True)
     await show_screen(
         message,
         Scene.BALANCE,

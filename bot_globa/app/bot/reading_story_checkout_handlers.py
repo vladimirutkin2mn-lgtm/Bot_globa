@@ -17,7 +17,7 @@ from app.bot.keyboards import products_keyboard
 from app.bot.persona_flow import PersonaReadingBundle
 from app.bot.persona_flows import MVP_READING_FLOWS
 from app.bot.persona_handlers import PersonaReadingHandlers
-from app.bot.reading_offer import confirm_session_keyboard, offer_target
+from app.bot.reading_offer import SESSION_TERMS, confirm_session_keyboard, offer_target
 from app.bot.reading_refund_retry import (
     RETRY_PREFIX,
     RetryChoice,
@@ -245,7 +245,7 @@ async def _open(
                 message,
                 Scene.PREVIEW,
                 "У вас есть сеанс. Его можно использовать для этого разбора. "
-                "Пока ничего не списано.",
+                f"Пока ничего не списано.\n\n{SESSION_TERMS}",
                 state=state,
                 reply_markup=confirm_session_keyboard(target),
             )

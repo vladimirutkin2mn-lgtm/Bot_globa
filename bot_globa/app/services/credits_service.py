@@ -67,14 +67,35 @@ class ExpiryResult:
     balance: int = 0
 
 
+def spendable_credits(user_id: UUID) -> ColumnElement[int]:
+    """Use one snapshot for the available amount on previews and payment screens."""
+    balance = (
+        select(func.coalesce(func.sum(CreditTransaction.amount), 0))
+        .where(CreditTransaction.user_id == user_id)
+        .scalar_subquery()
+    )
+    reserved = (
+        select(func.coalesce(func.sum(CreditReservation.credit_units), 0))
+        .where(
+            CreditReservation.user_id == user_id,
+            CreditReservation.status == "active",
+        )
+        .scalar_subquery()
+    )
+    return balance - reserved
+
+
 class CreditsService:
     """Serialize each user's debits by locking their durable user row."""
 
     def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
         self._sessions = sessions
 
-    async def balance(self, user_id: UUID) -> int:
+    async def balance(self, user_id: UUID, *, exclude_reserved: bool = False) -> int:
         async with self._sessions() as session:
+            if exclude_reserved:
+                available = await session.scalar(select(spendable_credits(user_id)))
+                return max(0, int(available or 0))
             return int(
                 await session.scalar(
                     select(func.coalesce(func.sum(CreditTransaction.amount), 0)).where(

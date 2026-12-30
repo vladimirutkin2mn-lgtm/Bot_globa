@@ -52,6 +52,7 @@ async def test_double_tap_after_partial_send_delivers_once_and_history_still_ope
     outcome = replace(_outcome(with_symbols=True), visibility=ReadingPreviewVisibility.FULL)
     target = f"{route}:unlock:{outcome.reading_id}"
     astro = SimpleNamespace(
+        session=outcome.session,
         reading_id=outcome.reading_id,
         visibility=ReadingPreviewVisibility.FULL,
         generation=SimpleNamespace(
@@ -67,7 +68,9 @@ async def test_double_tap_after_partial_send_delivers_once_and_history_still_ope
     memory = AsyncMock()
     memory.should_offer_consent.return_value = True
     bundle = SimpleNamespace(use_case=use_case, monetized=monetized, memory=memory)
-    renderer = SimpleNamespace(render=lambda *_: SimpleNamespace(chunks=lambda: ("first", "last")))
+    renderer = SimpleNamespace(
+        render=lambda *_, session=None: SimpleNamespace(chunks=lambda: ("first", "last"))
+    )
     onboarding = AsyncMock()
     onboarding.current_user.return_value = SimpleNamespace(id=owner_id)
 

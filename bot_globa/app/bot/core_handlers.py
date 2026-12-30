@@ -1,6 +1,8 @@
 """Domain-neutral Telegram onboarding, account, privacy and credit routes."""
 
 from datetime import datetime
+from secrets import token_urlsafe
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from aiogram import F, Router
@@ -74,6 +76,9 @@ from app.services.receipt_contact import InvalidReceiptContactError, validate_re
 
 router = Router(name="oracle_core")
 _PAYMENT_RESUME_KEY = "payment_resume_callback"
+_PAYMENT_SCREEN_KEY = "payment_resume_screen"
+_STARS_BINDING_KEY = "stars_reading_order"
+_CHECKOUT_KEYS = (_PAYMENT_RESUME_KEY, _PAYMENT_SCREEN_KEY, _STARS_BINDING_KEY)
 _CONSENT_DESTINATIONS = frozenset({"tarot", "love", "psy", "astro"})
 
 
@@ -94,16 +99,85 @@ def _consent_destination(data: str | None, prefix: str) -> str | None:
 
 def _stored_resume(data: dict[str, object]) -> str | None:
     value = data.get(_PAYMENT_RESUME_KEY)
-    return value if isinstance(value, str) else None
+    target = parse_reading_resume_callback(value) if isinstance(value, str) else None
+    return target.callback_data if target is not None else None
+
+
+def checkout_token(data: dict[str, object], product_code: str, token: object) -> str | None:
+    """A mutable FSM target alone cannot authenticate an earlier method button."""
+    resume = _stored_resume(data)
+    if not resume or not isinstance(token, str) or not token:
+        return None
+    screen = {"product": product_code, "target": resume, "token": token}
+    return token if data.get(_PAYMENT_SCREEN_KEY) == screen else None
+
+
+async def close_receipt_form(state: FSMContext) -> None:
+    """Do not collect the next message for a checkout the owner has left."""
+    if await state.get_state() == PaymentStates.waiting_for_receipt_contact.state:
+        await _clear_payment_state(state, await state.get_data())
+
+
+async def select_checkout_reading(
+    message: Message, state: FSMContext, product_code: str, back_token: str
+) -> str | None:
+    """A fresh catalogue choice replaces the target. Going back only changes the method."""
+    await close_receipt_form(state)
+    data = await state.get_data()
+    if back_token:
+        return checkout_token(data, product_code, back_token)
+    resume = reading_resume_callback(message.reply_markup)
+    if resume is None:
+        if any(key in data for key in _CHECKOUT_KEYS):
+            for key in _CHECKOUT_KEYS:
+                data.pop(key, None)
+            await state.set_data(data)
+        return None
+    # Eleven URL-safe bytes leave room for the product, market and currency in 64 bytes.
+    token = token_urlsafe(8)
+    previous = data.get(_PAYMENT_SCREEN_KEY)
+    if (
+        not isinstance(previous, dict)
+        or previous.get("product") != product_code
+        or resume != _stored_resume(data)
+    ):
+        data.pop(_STARS_BINDING_KEY, None)
+    data[_PAYMENT_RESUME_KEY] = resume
+    data[_PAYMENT_SCREEN_KEY] = {"product": product_code, "target": resume, "token": token}
+    await state.set_data(data)
+    return token
+
+
+async def bind_stars_order(
+    state: FSMContext, product_code: str, order_id: UUID, token: str, *, reused: bool
+) -> str | None:
+    data = await state.get_data()
+    verified = checkout_token(data, product_code, token)
+    if verified is not None and not reused:
+        binding = {"order": str(order_id), "target": _stored_resume(data)}
+        await state.update_data({_STARS_BINDING_KEY: binding})
+    elif verified is None and confirmed_stars_resume(data, order_id) is not None:
+        # Telegram can show the same pending order from two screens. The receipt
+        # cannot tell which invoice was paid, so require an explicit reading choice.
+        data.pop(_STARS_BINDING_KEY, None)
+        await state.set_data(data)
+    return verified
+
+
+def confirmed_stars_resume(data: dict[str, object], order_id: UUID) -> str | None:
+    """Use only after payment confirmation. The callback also includes the story, if any."""
+    resume = _stored_resume(data)
+    if data.get(_STARS_BINDING_KEY) == {"order": str(order_id), "target": resume}:
+        return resume
+    return None
 
 
 async def _clear_payment_state(state: FSMContext, data: dict[str, object]) -> None:
     """Drop receipt data while keeping the concrete reading the purchase should return to."""
 
-    resume = _stored_resume(data)
     await state.clear()
-    if resume is not None:
-        await state.update_data({_PAYMENT_RESUME_KEY: resume})
+    if _stored_resume(data) is not None:
+        await state.update_data({key: data[key] for key in _CHECKOUT_KEYS if key in data})
 
 
 async def _show_onboarding_step(
@@ -677,8 +751,8 @@ async def balance_screen(
     user = await onboarding.current_user(callback.from_user.id)
     if user is None:
         return
-    balance = await credits.balance(user.id)
-    resume = _stored_resume(await state.get_data())
+    await close_receipt_form(state)
+    balance = await credits.balance(user.id, exclude_reserved=True)
     await show_screen(
         callback.message,
         Scene.BALANCE,
@@ -688,7 +762,7 @@ async def balance_screen(
         reply_markup=products_keyboard(
             billing_catalog,
             billing_settings,
-            resume_callback=resume,
+            choose_reading=True,
         ),
         state=state,
     )
@@ -723,18 +797,14 @@ async def buy_credits(
     user = await onboarding.current_user(callback.from_user.id)
     if user is None:
         return
-    state_data = await state.get_data()
-    if await state.get_state() == PaymentStates.waiting_for_receipt_contact.state:
-        await _clear_payment_state(state, state_data)
-    resume = reading_resume_callback(callback.message.reply_markup)
-    if resume is not None:
-        await state.update_data({_PAYMENT_RESUME_KEY: resume})
-    product_code = _callback_parts(callback)[-1]
+    product_code, _, back_token = (callback.data or "").removeprefix("credits:buy:").partition(":")
+    token = await select_checkout_reading(callback.message, state, product_code, back_token)
     if payments is None or billing_settings.billing_enabled:
         market = payment_market_keyboard(
             product_code,
             catalog=billing_catalog,
             settings=billing_settings,
+            token=token,
         )
         if not has_payment_routes(market):
             await show_screen(
@@ -759,7 +829,7 @@ async def buy_credits(
             callback.message,
             Scene.CHECKOUT,
             texts.CHECKOUT_CREATING,
-            reply_markup=checkout_creating_keyboard(product_code),
+            reply_markup=checkout_creating_keyboard(product_code, token),
             state=state,
         )
         return
@@ -775,6 +845,7 @@ async def buy_credits(
                 product_code,
                 catalog=billing_catalog,
                 settings=billing_settings,
+                token=token,
             ),
             state=state,
         )
@@ -783,7 +854,7 @@ async def buy_credits(
         callback.message,
         Scene.CHECKOUT,
         "Тестовая оплата — реальные деньги не списываются.",
-        reply_markup=checkout_keyboard(outcome.checkout.url, product_code),
+        reply_markup=checkout_keyboard(outcome.checkout.url, product_code, token),
         state=state,
     )
 
@@ -812,10 +883,10 @@ async def create_production_checkout(
     user = await onboarding.current_user(callback.from_user.id)
     if user is None:
         return
+    await close_receipt_form(state)
     state_data = await state.get_data()
-    reading_target = parse_reading_resume_callback(_stored_resume(state_data))
     parts = _callback_parts(callback)
-    if len(parts) != 5:
+    if len(parts) not in (5, 6):
         await show_screen(
             callback.message,
             Scene.CHECKOUT_UNAVAILABLE,
@@ -824,15 +895,22 @@ async def create_production_checkout(
             state=state,
         )
         return
-    _, _, product_code, market, currency = parts
+    _, _, product_code, market, currency = parts[:5]
+    token = checkout_token(state_data, product_code, parts[5] if len(parts) == 6 else None)
+    reading_target = parse_reading_resume_callback(_stored_resume(state_data)) if token else None
     if billing_settings.yookassa_receipts_required and market == "RU" and currency == "RUB":
         await state.set_state(PaymentStates.waiting_for_receipt_contact)
-        await state.update_data(product_code=product_code, market=market, currency=currency)
+        state_data.update(product_code=product_code, market=market, currency=currency)
+        if token:
+            state_data["receipt_token"] = token
+        else:
+            state_data.pop("receipt_token", None)
+        await state.set_data(state_data)
         await show_screen(
             callback.message,
             Scene.RECEIPT_CONTACT,
             texts.RECEIPT_CONTACT,
-            reply_markup=receipt_contact_keyboard(product_code),
+            reply_markup=receipt_contact_keyboard(product_code, token),
             state=state,
         )
         return
@@ -849,7 +927,7 @@ async def create_production_checkout(
             callback.message,
             Scene.CHECKOUT_UNAVAILABLE,
             texts.CHECKOUT_UNAVAILABLE,
-            reply_markup=checkout_unavailable_keyboard(product_code, market, currency),
+            reply_markup=checkout_unavailable_keyboard(product_code, market, currency, token),
             state=state,
         )
         return
@@ -858,7 +936,7 @@ async def create_production_checkout(
             callback.message,
             Scene.CHECKOUT,
             texts.CHECKOUT_CREATING,
-            reply_markup=checkout_creating_keyboard(product_code),
+            reply_markup=checkout_creating_keyboard(product_code, token),
             state=state,
         )
         return
@@ -866,7 +944,7 @@ async def create_production_checkout(
         callback.message,
         Scene.CHECKOUT,
         "Откройте защищённую страницу платёжного провайдера.",
-        reply_markup=checkout_keyboard(result.url, product_code),
+        reply_markup=checkout_keyboard(result.url, product_code, token),
         state=state,
     )
 
@@ -897,6 +975,7 @@ async def receive_receipt_contact(
             state=state,
         )
         return
+    token = checkout_token(data, str(data.get("product_code")), data.get("receipt_token"))
     try:
         contact = validate_receipt_contact(message.text)
         product_code = str(data["product_code"])
@@ -911,14 +990,16 @@ async def receive_receipt_contact(
             market,
             currency,
             receipt_contact=contact.value,
-            reading_target=parse_reading_resume_callback(_stored_resume(data)),
+            reading_target=parse_reading_resume_callback(_stored_resume(data)) if token else None,
         )
     except InvalidReceiptContactError:
         await show_screen(
             message,
             Scene.RECEIPT_CONTACT,
             "Некорректный email или телефон. Проверьте формат и отправьте ещё раз.",
-            reply_markup=receipt_contact_keyboard(str(data.get("product_code", "reading_single"))),
+            reply_markup=receipt_contact_keyboard(
+                str(data.get("product_code", "reading_single")), token
+            ),
             state=state,
         )
         return
@@ -933,6 +1014,7 @@ async def receive_receipt_contact(
                     str(data.get("product_code", "reading_single")),
                     str(data.get("market", "RU")),
                     str(data.get("currency", "RUB")),
+                    token,
                 )
             ),
             state=state,
@@ -944,7 +1026,7 @@ async def receive_receipt_contact(
             message,
             Scene.CHECKOUT,
             "Откройте защищённую страницу платёжного провайдера.",
-            reply_markup=checkout_keyboard(result.url, product_code),
+            reply_markup=checkout_keyboard(result.url, product_code, token),
             state=state,
         )
     else:
@@ -952,7 +1034,7 @@ async def receive_receipt_contact(
             message,
             Scene.CHECKOUT,
             texts.CHECKOUT_CREATING,
-            reply_markup=checkout_creating_keyboard(product_code),
+            reply_markup=checkout_creating_keyboard(product_code, token),
             state=state,
         )
 

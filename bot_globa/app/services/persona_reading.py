@@ -25,9 +25,11 @@ from app.domain.persona import PersonaDefinition, persona_definition
 from app.domain.reading import ReadingDraftRequest
 from app.domain.reading_generation import ReadingSymbolContext
 from app.services.preview_entitlement import PreviewOutcome, ReadingPreviewVisibility
+from app.services.reading_followup import ReadingFollowUpService
 from app.services.reading_generation import ReadingGenerationResult, ReadingGenerationService
 from app.services.reading_offer import ReadingAction, ReadingOffers
 from app.services.reading_service import ReadingService
+from app.services.reading_session import ReadingSession, reading_session
 
 READING_RESULT_SCHEMA_VERSION = "reading-result-v1"
 
@@ -136,6 +138,7 @@ class PersonaPreviewOutcome:
     conversion_variant: ConversionHookVariant = ConversionHookVariant.A
     free_preview_variant: FreePreviewVariant = FreePreviewVariant.COMPLETE
     action: ReadingAction = ReadingAction.CHECK
+    session: ReadingSession | None = None
 
 
 class PersonaReadingUseCase:
@@ -150,6 +153,7 @@ class PersonaReadingUseCase:
         drawer: SymbolDrawer | None = None,
         entitlements: ReadingPreviewEntitlement | None = None,
         offers: ReadingOffers | None = None,
+        followups: ReadingFollowUpService | None = None,
         safety_classifier: OracleInputSafetyClassifier | None = None,
     ) -> None:
         self._persona = _required_persona(persona_code)
@@ -158,6 +162,7 @@ class PersonaReadingUseCase:
         self._drawer = drawer
         self._entitlements = entitlements
         self._offers = offers
+        self._followups = followups
         self._safety = safety_classifier or OracleInputSafetyClassifier()
 
     @classmethod
@@ -170,6 +175,7 @@ class PersonaReadingUseCase:
         drawer: SymbolDrawer | None = None,
         entitlements: ReadingPreviewEntitlement | None = None,
         offers: ReadingOffers | None = None,
+        followups: ReadingFollowUpService | None = None,
         safety_classifier: OracleInputSafetyClassifier | None = None,
     ) -> "PersonaReadingUseCase":
         """Production-friendly typed constructor without transport dependencies."""
@@ -180,6 +186,7 @@ class PersonaReadingUseCase:
             drawer=drawer,
             entitlements=entitlements,
             offers=offers,
+            followups=followups,
             safety_classifier=safety_classifier,
         )
 
@@ -279,6 +286,7 @@ class PersonaReadingUseCase:
             symbols=symbols,
             symbol_set_code=symbol_set_code,
             visibility=visibility,
+            session=await reading_session(self._followups, visibility, reading_id, user_id),
             action=(
                 await self._offers.for_preview(user_id, reading_id, visibility)
                 if self._offers is not None

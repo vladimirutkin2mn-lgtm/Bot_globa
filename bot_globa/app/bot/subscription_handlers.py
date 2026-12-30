@@ -8,6 +8,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from app.bot import texts
 from app.bot.consent import ensure_consent
+from app.bot.core_handlers import close_receipt_form, select_checkout_reading
 from app.bot.keyboards import (
     back_to_balance_keyboard,
     has_payment_routes,
@@ -39,12 +40,14 @@ router = Router(name="subscriptions")
 def subscription_market_keyboard(
     catalog: BillingCatalog,
     settings: Settings,
+    token: str | None = None,
 ) -> InlineKeyboardMarkup:
     return payment_market_keyboard(
         "subscription_monthly",
         catalog=catalog,
         settings=settings,
         recurring=True,
+        token=token,
     )
 
 
@@ -165,7 +168,8 @@ async def balance_and_subscription_screen(
     user, current = await _current_user_subscription(callback, onboarding, subscriptions)
     if user is None:
         return
-    balance = await credits.balance(user.id)
+    await close_receipt_form(state)
+    balance = await credits.balance(user.id, exclude_reserved=True)
     subscription_note = (
         "\n\n" + _status_text(current)
         if current is not None
@@ -190,6 +194,7 @@ async def balance_and_subscription_screen(
     )
 
 
+@router.callback_query(F.data.startswith("credits:buy:subscription_monthly:"))
 @router.callback_query(F.data == "credits:buy:subscription_monthly")
 async def choose_subscription_market(
     callback: CallbackQuery,
@@ -215,6 +220,7 @@ async def choose_subscription_market(
     if user is None:
         return
     if current is not None:
+        await close_receipt_form(state)
         await show_screen(
             callback.message,
             _subscription_scene(current),
@@ -225,7 +231,11 @@ async def choose_subscription_market(
             state=state,
         )
         return
-    keyboard = subscription_market_keyboard(billing_catalog, billing_settings)
+    back_token = (callback.data or "").removeprefix("credits:buy:").partition(":")[2]
+    token = await select_checkout_reading(
+        callback.message, state, "subscription_monthly", back_token
+    )
+    keyboard = subscription_market_keyboard(billing_catalog, billing_settings, token)
     if not billing_settings.subscriptions_enabled or not has_payment_routes(keyboard):
         # Distinguish "only the recurring rail is off" from "the shop is off": offering the
         # other products is a way forward in the first case and a dead end in the second.
@@ -274,6 +284,7 @@ async def create_subscription_checkout(
     user = await onboarding.current_user(callback.from_user.id)
     if user is None or subscription_checkout is None:
         return
+    await close_receipt_form(state)
     parts = (callback.data or "").split(":")
     if len(parts) != 5:
         await show_screen(

@@ -5,6 +5,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.bot import texts
+from app.bot.keyboards import reading_resume_callback
 from app.bot.reading_offer import USE_SESSION
 from app.domain.reading_checkout_resume import parse_reading_resume_callback
 from app.services.purchase_notification_service import NotifierError
@@ -45,11 +46,13 @@ class TelegramBuyerNotifier:
         readings: int,
         resume_callback: str | None = None,
     ) -> None:
+        keyboard = purchase_received_keyboard(resume_callback)
         try:
             await self._bot.send_message(
                 telegram_user_id,
-                texts.PURCHASE_RECEIVED.format(readings=readings),
-                reply_markup=purchase_received_keyboard(resume_callback),
+                texts.PURCHASE_RECEIVED.format(readings=readings)
+                + texts.session_terms_for(reading_resume_callback(keyboard)),
+                reply_markup=keyboard,
             )
         except TelegramAPIError as exc:
             raise NotifierError(str(exc)) from exc

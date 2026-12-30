@@ -1,5 +1,6 @@
 """Chronological reading history, with optional user-managed folders."""
 
+import logging
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -46,6 +47,7 @@ from app.services.reading_story import (
     ReadingStoryTitleError,
 )
 
+logger = logging.getLogger(__name__)
 router = Router(name="reading-stories")
 
 _PAGE_SIZE = 6
@@ -592,9 +594,15 @@ async def _annotated_buttons(
     buttons = []
     for button in _reading_buttons(items, page=page):
         if button.full:
-            followup = await reading_followups.inspect(
-                reading_id=button.reading_id, user_id=user_id
-            )
+            try:
+                followup = await reading_followups.inspect(
+                    reading_id=button.reading_id, user_id=user_id
+                )
+            except Exception:
+                # A missing indicator must not hide any of the owner's paid readings.
+                logger.warning("reading_history_session_check_failed")
+                buttons.append(button)
+                continue
             if _has_active_followup(followup.status, followup.remaining_questions):
                 buttons.append(replace(button, active_followup=True))
                 continue

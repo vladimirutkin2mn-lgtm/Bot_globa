@@ -24,6 +24,7 @@ from app.services.onboarding import OnboardingService
 from app.services.reading_followup import ReadingFollowUpService, ReadingFollowUpStatus
 from app.services.reading_history import ReadingHistoryService
 from app.services.reading_service import ReadingService
+from app.services.reading_session import inspect_for_display
 from app.services.reading_story import ReadingStoryNotFoundError, ReadingStoryService
 
 router = Router(name="reading-story-continuation")
@@ -90,7 +91,14 @@ async def continue_story(
             await callback.message.answer(_STALE)
         return
     context = _continuation_context(story.title, anchor)
-    followup = await reading_followups.inspect(anchor.reading_id, user.id)
+    followup = await inspect_for_display(reading_followups, anchor.reading_id, user.id)
+    if followup is None:
+        await state.clear()
+        await callback.message.answer(
+            "Не удалось проверить уточнения. Откройте разбор в истории и попробуйте ещё раз.",
+            reply_markup=story_continuation_cancel_keyboard(story.id),
+        )
+        return
     if followup.status is ReadingFollowUpStatus.PROCESSING:
         await state.clear()
         await show_screen(

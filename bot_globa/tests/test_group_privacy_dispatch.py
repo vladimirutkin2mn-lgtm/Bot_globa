@@ -6,6 +6,7 @@ import sys
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 from aiogram import Bot
 from aiogram.dispatcher.event.bases import UNHANDLED
@@ -19,7 +20,11 @@ from app.bot.main import close_dispatcher, create_dispatcher
 from app.bot.numa_runtime_analytics import runtime_signal
 from app.bot.states import OnboardingStates
 from app.config import Settings
-from app.services.telegram_stars_service import TelegramStarsStateError
+from app.services.telegram_stars_service import (
+    TelegramStarsCompletion,
+    TelegramStarsStateError,
+    stars_payload,
+)
 
 
 def test_public_chats_cannot_enter_private_routes() -> None:
@@ -167,10 +172,11 @@ async def _exercise_dispatcher() -> None:
             assert screen.await_count == 3
 
             # Settle a service update without revealing the buyer or their balance to a group.
+            order_id = uuid4()
             receipt = SuccessfulPayment(
                 currency="XTR",
                 total_amount=1,
-                invoice_payload="test",
+                invoice_payload=stars_payload(order_id),
                 telegram_payment_charge_id="synthetic",
                 provider_payment_charge_id="test",
             )
@@ -181,16 +187,21 @@ async def _exercise_dispatcher() -> None:
                         update={"chat": Chat(id=actor.id + 1, type=kind)}
                     )
                 stars.side_effect = [
-                    SimpleNamespace(outcome="completed", subscription=False),
-                    SimpleNamespace(outcome="manual_review"),
+                    TelegramStarsCompletion("completed", order_id, 1, False),
+                    TelegramStarsCompletion("manual_review", order_id, 0, False),
                     TelegramStarsStateError(),
                 ]
-                for _ in range(3):
+                for attempt in range(3):
                     screen.reset_mock()
                     stars.reset_mock()
                     await send(destination.model_copy(update={"successful_payment": receipt}))
                     stars.assert_awaited_once()
                     assert screen.await_count == int(owner)
+                    if owner and attempt == 0:
+                        # Without an order-bound reading the owner must explicitly choose.
+                        rows = screen.await_args_list[-1].kwargs["reply_markup"].inline_keyboard
+                        actions = [b.callback_data for row in rows for b in row]
+                        assert actions == ["menu:readings", "menu:home"]
     finally:
         await close_dispatcher(dp)
         await bot.session.close()

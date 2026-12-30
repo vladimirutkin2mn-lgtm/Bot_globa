@@ -25,8 +25,10 @@ from app.services.horoscope_generation import (
     HoroscopeGenerationService,
 )
 from app.services.preview_entitlement import PreviewOutcome, ReadingPreviewVisibility
+from app.services.reading_followup import ReadingFollowUpService
 from app.services.reading_offer import ReadingAction, ReadingOffers
 from app.services.reading_service import ReadingService
+from app.services.reading_session import ReadingSession, reading_session
 
 
 class HoroscopeConfigurationError(RuntimeError):
@@ -101,6 +103,7 @@ class HoroscopePreviewOutcome:
     generation: HoroscopeGenerationResult
     visibility: ReadingPreviewVisibility = ReadingPreviewVisibility.PREVIEW
     action: ReadingAction = ReadingAction.CHECK
+    session: ReadingSession | None = None
 
 
 class HoroscopeReadingUseCase:
@@ -117,12 +120,14 @@ class HoroscopeReadingUseCase:
         *,
         preferences: DailyHoroscopePreferenceService | None = None,
         offers: ReadingOffers | None = None,
+        followups: ReadingFollowUpService | None = None,
     ) -> None:
         self._readings = readings
         self._preferences = preferences
         self._generation = generation
         self._entitlements = entitlements
         self._offers = offers
+        self._followups = followups
         self._safety = safety_classifier or OracleInputSafetyClassifier()
         self._persona = self._required_persona()
 
@@ -136,6 +141,7 @@ class HoroscopeReadingUseCase:
         *,
         preferences: DailyHoroscopePreferenceService | None = None,
         offers: ReadingOffers | None = None,
+        followups: ReadingFollowUpService | None = None,
     ) -> "HoroscopeReadingUseCase":
         return cls(
             readings,
@@ -144,6 +150,7 @@ class HoroscopeReadingUseCase:
             safety_classifier,
             preferences=preferences,
             offers=offers,
+            followups=followups,
         )
 
     def classify_input(
@@ -216,6 +223,7 @@ class HoroscopeReadingUseCase:
             reading_id=reading_id,
             generation=generation,
             visibility=visibility,
+            session=await reading_session(self._followups, visibility, reading_id, user_id),
             action=(
                 await self._offers.for_preview(user_id, reading_id, visibility)
                 if self._offers is not None
