@@ -33,7 +33,7 @@ NO_CONTACT_OFFER = "<i>В полном разборе — что можно сд
 
 # Only replace a standalone description of an image. A qualifier attached to
 # the same sentence may carry a separate warning and must survive verbatim.
-_IMAGE_DISCLAIMER = re.compile(
+_METAPHOR_NOTE = re.compile(
     r"^(?:[^.!?…\n;:,]{1,80} [—–-] (?:образ|метафора)\b"
     r"|(?:образ|метафора) [^.!?…\n;:,]{1,80} [—–-] )"
     r"[^.!?…\n;:]{0,180}?\bне диагноз\b(?: (?:твоим|вашим) [а-яё-]+)?(?:[.!?…]+|$)",
@@ -101,7 +101,7 @@ def _append_uncertainty(
     if not copy.show_uncertainty or note == result.opening:
         return
     if preview and copy.plain_preview_limit:
-        note = _IMAGE_DISCLAIMER.sub(copy.plain_preview_limit, note, count=1)
+        note = _METAPHOR_NOTE.sub(copy.plain_preview_limit, note, count=1)
     sections.append(f"<b>{copy.uncertainty_title}</b>\n{quote(note)}")
 
 
