@@ -37,6 +37,7 @@ from app.bot.persona_flow import (
 )
 from app.bot.reading_offer import history_title
 from app.bot.reading_refund_retry import offer_retry
+from app.bot.reading_renderer import preview_chunks
 from app.bot.reading_story_context import continuation_story_id, target_story_keyboard
 from app.bot.reading_unlock_guard import mark_full_delivered
 from app.bot.scene_media import Scene
@@ -1555,12 +1556,12 @@ class HoroscopeHandlers:
             await self._answer_unavailable(message, state)
             return
         if full:
-            rendered = renderer.render(result, facts)
+            rendered = renderer.render(result, facts, session=outcome.session)
         elif micro:
             rendered = renderer.render_micro_preview(result, facts)
         else:
             rendered = renderer.render_preview(result, facts)
-        chunks = rendered.chunks()
+        chunks = rendered.chunks() if full else preview_chunks((rendered.text,), outcome.action)
         offer_memory = False
         if full and user_id is not None and oracle_memory is not None:
             try:
@@ -1568,7 +1569,7 @@ class HoroscopeHandlers:
             except Exception:
                 logger.warning("memory_offer_check_failed", exc_info=True)
         final = target_story_keyboard(
-            markup or HOROSCOPE_FLOW.full_result_keyboard(outcome.reading_id),
+            markup or HOROSCOPE_FLOW.full_result_keyboard(outcome.reading_id, outcome.session),
             continuation_story_id,
             outcome.reading_id,
         )

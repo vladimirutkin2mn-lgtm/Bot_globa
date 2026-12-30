@@ -71,6 +71,21 @@ async def _user(sessions: async_sessionmaker[AsyncSession], telegram_id: int) ->
         return user
 
 
+async def test_only_one_invoice_can_bind_a_reading_to_a_pending_stars_order(
+    payment_db: async_sessionmaker[AsyncSession],
+) -> None:
+    user = await _user(payment_db, 700_007)
+    service = _service(payment_db)
+    first, second = await asyncio.gather(
+        service.create_invoice(user.id, "reading_single"),
+        service.create_invoice(user.id, "reading_single"),
+    )
+    assert first.order_id == second.order_id and first.payload == second.payload
+    assert sorted([first.reused, second.reused]) == [False, True]
+    other = await service.create_invoice(user.id, "reading_pack_5")
+    assert not other.reused and other.order_id != first.order_id
+
+
 async def test_one_time_stars_payment_grants_once_under_replay(
     payment_db: async_sessionmaker[AsyncSession],
 ) -> None:

@@ -1,6 +1,7 @@
 """Domain-neutral Telegram onboarding, account, privacy and credit routes."""
 
 from datetime import datetime
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from aiogram import F, Router
@@ -34,6 +35,7 @@ from app.bot.keyboards import (
     more_menu_keyboard,
     onboarding_intro_keyboard,
     payment_market_keyboard,
+    payment_methods_back_button,
     privacy_confirmation_keyboard,
     privacy_keyboard,
     products_keyboard,
@@ -74,6 +76,9 @@ from app.services.receipt_contact import InvalidReceiptContactError, validate_re
 
 router = Router(name="oracle_core")
 _PAYMENT_RESUME_KEY = "payment_resume_callback"
+_PAYMENT_PRODUCT_KEY = "payment_resume_product"
+_STARS_BINDING_KEY = "stars_reading_order"
+_CHECKOUT_KEYS = (_PAYMENT_RESUME_KEY, _PAYMENT_PRODUCT_KEY, _STARS_BINDING_KEY)
 _CONSENT_DESTINATIONS = frozenset({"tarot", "love", "psy", "astro"})
 
 
@@ -94,16 +99,55 @@ def _consent_destination(data: str | None, prefix: str) -> str | None:
 
 def _stored_resume(data: dict[str, object]) -> str | None:
     value = data.get(_PAYMENT_RESUME_KEY)
-    return value if isinstance(value, str) else None
+    target = parse_reading_resume_callback(value) if isinstance(value, str) else None
+    return target.callback_data if target is not None else None
+
+
+async def select_checkout_reading(message: Message, state: FSMContext, product_code: str) -> None:
+    """A fresh catalogue choice replaces the target. Going back only changes the method."""
+    data = await state.get_data()
+    markup = message.reply_markup
+    if markup and data.get(_PAYMENT_PRODUCT_KEY) == product_code:
+        back = payment_methods_back_button(product_code)
+        if any(
+            b.callback_data == back.callback_data and b.text == back.text
+            for row in markup.inline_keyboard
+            for b in row
+        ):
+            return
+    resume = reading_resume_callback(markup)
+    if resume and resume == _stored_resume(data) and data.get(_PAYMENT_PRODUCT_KEY) == product_code:
+        return
+    if not resume and not any(key in data for key in _CHECKOUT_KEYS):
+        return
+    for key in _CHECKOUT_KEYS:
+        data.pop(key, None)
+    if resume is not None:
+        data.update({_PAYMENT_RESUME_KEY: resume, _PAYMENT_PRODUCT_KEY: product_code})
+    await state.set_data(data)
+
+
+async def bind_stars_order(state: FSMContext, product_code: str, order_id: UUID) -> None:
+    data = await state.get_data()
+    resume = _stored_resume(data)
+    if resume is not None and data.get(_PAYMENT_PRODUCT_KEY) == product_code:
+        await state.update_data({_STARS_BINDING_KEY: {"order": str(order_id), "target": resume}})
+
+
+def confirmed_stars_resume(data: dict[str, object], order_id: UUID) -> str | None:
+    """Use only after payment confirmation. The callback also includes the story, if any."""
+    resume = _stored_resume(data)
+    if data.get(_STARS_BINDING_KEY) == {"order": str(order_id), "target": resume}:
+        return resume
+    return None
 
 
 async def _clear_payment_state(state: FSMContext, data: dict[str, object]) -> None:
     """Drop receipt data while keeping the concrete reading the purchase should return to."""
 
-    resume = _stored_resume(data)
     await state.clear()
-    if resume is not None:
-        await state.update_data({_PAYMENT_RESUME_KEY: resume})
+    if _stored_resume(data) is not None:
+        await state.update_data({key: data[key] for key in _CHECKOUT_KEYS if key in data})
 
 
 async def _show_onboarding_step(
@@ -678,7 +722,6 @@ async def balance_screen(
     if user is None:
         return
     balance = await credits.balance(user.id)
-    resume = _stored_resume(await state.get_data())
     await show_screen(
         callback.message,
         Scene.BALANCE,
@@ -688,7 +731,7 @@ async def balance_screen(
         reply_markup=products_keyboard(
             billing_catalog,
             billing_settings,
-            resume_callback=resume,
+            choose_reading=True,
         ),
         state=state,
     )
@@ -723,13 +766,10 @@ async def buy_credits(
     user = await onboarding.current_user(callback.from_user.id)
     if user is None:
         return
-    state_data = await state.get_data()
     if await state.get_state() == PaymentStates.waiting_for_receipt_contact.state:
-        await _clear_payment_state(state, state_data)
-    resume = reading_resume_callback(callback.message.reply_markup)
-    if resume is not None:
-        await state.update_data({_PAYMENT_RESUME_KEY: resume})
+        await _clear_payment_state(state, await state.get_data())
     product_code = _callback_parts(callback)[-1]
+    await select_checkout_reading(callback.message, state, product_code)
     if payments is None or billing_settings.billing_enabled:
         market = payment_market_keyboard(
             product_code,

@@ -307,6 +307,17 @@ def create_dispatcher(
         settings.reading_full_price_credits,
         expected_schema=READING_RESULT_SCHEMA_VERSION,
     )
+    reading_followups = ReadingFollowUpService(
+        sessions,
+        cipher,
+        llm,
+        analytics,
+        settings.llm_provider,
+        settings.llm_model,
+        prompt_version="reading_followup_v3",
+        max_repair_attempts=settings.llm_max_repair_attempts,
+    )
+    dispatcher["reading_followups"] = reading_followups
     # Only the tarot persona has a deterministic symbol set; the others reason in words.
     drawers: dict[str, SymbolDrawer] = {TAROT_FLOW.persona_code: TarotSymbolDrawer()}
     dispatcher["persona_readings"] = {
@@ -318,6 +329,7 @@ def create_dispatcher(
                 drawer=drawers.get(flow.persona_code),
                 entitlements=preview_entitlements,
                 offers=reading_offers,
+                followups=reading_followups,
             ),
             monetized=monetized_readings,
             full_price_label=reading_full_price_label,
@@ -347,6 +359,7 @@ def create_dispatcher(
         ),
         entitlements=preview_entitlements,
         offers=reading_offers,
+        followups=reading_followups,
         preferences=DailyHoroscopePreferenceService(sessions),
     )
     dispatcher["horoscope_renderer"] = HoroscopeRenderer()
@@ -366,16 +379,6 @@ def create_dispatcher(
         expected_schema=ASTROLOGY_READING_SCHEMA_VERSION,
     )
     dispatcher["reading_full_price_label"] = reading_full_price_label
-    dispatcher["reading_followups"] = ReadingFollowUpService(
-        sessions,
-        cipher,
-        llm,
-        analytics,
-        settings.llm_provider,
-        settings.llm_model,
-        prompt_version="reading_followup_v3",
-        max_repair_attempts=settings.llm_max_repair_attempts,
-    )
     return dispatcher
 
 

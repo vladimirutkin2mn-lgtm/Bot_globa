@@ -4,13 +4,14 @@ from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
-from app.bot import core_handlers, subscription_handlers
+from app.bot import core_handlers, subscription_handlers, texts
 from app.bot.consent import ensure_consent
 from app.bot.keyboards import products_keyboard
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.config import Settings
 from app.domain.billing import BillingCatalog
+from app.providers.payments.telegram_stars import TELEGRAM_STARS_PROVIDER
 from app.services.credits_service import CreditsService
 from app.services.onboarding import OnboardingService
 from app.services.payment_status_service import PaymentStatusService, PaymentStatusView
@@ -70,20 +71,28 @@ async def balance_with_payment_status(
     )
     balance = await credits.balance(user.id)
     current = await subscriptions.current(user.id) if subscriptions is not None else None
-    resume = core_handlers._stored_resume(await state.get_data())
+    resume = None
+    if (
+        balance >= billing_settings.reading_full_price_credits
+        and payment is not None
+        and payment.status == "completed"
+        and payment.provider == TELEGRAM_STARS_PROVIDER
+    ):
+        resume = core_handlers.confirmed_stars_resume(await state.get_data(), payment.order_id)
     await show_screen(
         callback.message,
         Scene.BALANCE,
         (
             "Доступно глубоких разборов: "
             f"{balance // billing_settings.reading_full_price_credits}."
-            f"{_status_copy(payment)}\n\n"
-            "Выберите вариант:"
+            f"{_status_copy(payment)}"
+            f"{texts.session_terms_for(resume)}\n\nВыберите вариант:"
         ),
         reply_markup=products_keyboard(
             billing_catalog,
             billing_settings,
             resume_callback=resume,
+            choose_reading=True,
             has_subscription=current is not None,
         ),
         state=state,

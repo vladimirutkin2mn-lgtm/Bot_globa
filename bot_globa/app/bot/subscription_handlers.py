@@ -8,6 +8,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from app.bot import texts
 from app.bot.consent import ensure_consent
+from app.bot.core_handlers import select_checkout_reading
 from app.bot.keyboards import (
     back_to_balance_keyboard,
     has_payment_routes,
@@ -225,6 +226,7 @@ async def choose_subscription_market(
             state=state,
         )
         return
+    await select_checkout_reading(callback.message, state, "subscription_monthly")
     keyboard = subscription_market_keyboard(billing_catalog, billing_settings)
     if not billing_settings.subscriptions_enabled or not has_payment_routes(keyboard):
         # Distinguish "only the recurring rail is off" from "the shop is off": offering the

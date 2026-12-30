@@ -13,6 +13,8 @@ from app.bot.conversion_hooks import (
     ConversionHookCopy,
     render_grounded_hook,
 )
+from app.bot.reading_offer import SESSION_TERMS
+from app.bot.reading_session import session_display
 from app.bot.typography import quote
 from app.domain.conversion_experiment import ConversionHookVariant, FreePreviewVariant
 from app.domain.love_oracle import advises_no_contact
@@ -20,6 +22,7 @@ from app.domain.reading import SymbolOrientation
 from app.domain.reading_generation import ReadingSymbolContext
 from app.domain.reading_result import ReadingResult
 from app.services.persona_reading import PersonaPreviewOutcome
+from app.services.reading_offer import ReadingAction
 
 TELEGRAM_LIMIT = 4096
 TARGET_CHUNK = 3600
@@ -132,16 +135,19 @@ def _render_complete_preview(
         invitation = (
             "В полном разборе — толкование остальных карт. " if len(result.symbols) > 1 else ""
         )
-    sections.extend(
-        [
-            f"<b>{copy.preview_step_title}:</b>\n{quote(result.practical_step)}",
-            (
-                f"<i>{invitation}"
-                "После открытия можно задать до 3 уточняющих вопросов в течение 24 часов.</i>"
-            ),
-        ]
+    sections.append(f"<b>{copy.preview_step_title}:</b>\n{quote(result.practical_step)}")
+    sections.append(
+        f"<i>{invitation}После открытия разбор сохранится. "
+        "Его можно перечитать без повторного списания.</i>"
     )
-    return chunk_sections(tuple(sections))
+    return preview_chunks(tuple(sections), outcome.action)
+
+
+def preview_chunks(sections: tuple[str, ...], action: ReadingAction) -> tuple[str, ...]:
+    """Keep terms intact in the last message, directly above the action."""
+    if action in (ReadingAction.BUY, ReadingAction.USE_SESSION):
+        sections = (*sections, f"<i>{SESSION_TERMS}</i>")
+    return chunk_sections(sections)
 
 
 def _render_baseline_preview(
@@ -169,7 +175,7 @@ def _render_baseline_preview(
         drawn = _drawn_cards(copy, outcome.symbols)
         sections.append(f"<b>{copy.drawn_symbols_title}</b>\n{drawn}")
     sections.append(_locked_hook(result, copy, outcome.symbol_set_code, ConversionHookVariant.A))
-    return chunk_sections(tuple(sections))
+    return preview_chunks(tuple(sections), outcome.action)
 
 
 def render_micro_preview(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> tuple[str, ...]:
@@ -200,7 +206,7 @@ def render_micro_preview(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> t
         sections.append("<i>В полном разборе — условия и практический шаг.</i>")
     else:
         sections.append(NO_CONTACT_OFFER)
-    return chunk_sections(tuple(sections))
+    return preview_chunks(tuple(sections), outcome.action)
 
 
 def render_full(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> tuple[str, ...]:
@@ -255,13 +261,10 @@ def render_full(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> tuple[str,
     sections.append(f"<b>{copy.practical_step_title}:</b>\n{quote(result.practical_step)}")
     if result.symbols and not copy.show_uncertainty and result.uncertainty_note != result.opening:
         sections.append(f"<b>{copy.uncertainty_title}</b>\n{quote(result.uncertainty_note)}")
-    if copy.session_tip:
+    display = session_display(outcome.session)
+    if copy.session_tip and display.can_ask:
         sections.append(copy.session_tip)
-    sections.append(
-        "Разбор сохранён в «Моих разборах». В течение 24 часов после открытия полного "
-        "разбора можно задать до 3 уточняющих вопросов — Numa продолжит с уже известным "
-        "контекстом."
-    )
+    sections.append(display.text)
     return chunk_sections(tuple(sections))
 
 

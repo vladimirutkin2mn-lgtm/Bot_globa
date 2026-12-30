@@ -18,7 +18,11 @@ from aiogram.types import (
 
 from app.bot import texts
 from app.bot.consent import ensure_consent
-from app.bot.keyboards import payment_methods_back_button, payment_success_keyboard
+from app.bot.core_handlers import bind_stars_order, confirmed_stars_resume
+from app.bot.keyboards import (
+    payment_methods_back_button,
+    payment_success_keyboard,
+)
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.config import Settings
@@ -33,7 +37,6 @@ from app.services.telegram_stars_service import (
 )
 
 router = Router(name="telegram_stars")
-_PAYMENT_RESUME_KEY = "payment_resume_callback"
 
 
 def payment_terms_text(settings: Settings) -> str:
@@ -119,6 +122,10 @@ async def create_stars_invoice(
         )
         return
 
+    # A pending order can be shown again from a different reading of the same SKU.
+    # Only its original issue can establish the target.
+    if not invoice.reused:
+        await bind_stars_order(state, product_code, invoice.order_id)
     description = _invoice_description(invoice)
     if invoice.subscription_period is not None:
         link = await bot.create_invoice_link(
@@ -242,13 +249,15 @@ async def complete_stars_payment(
     # Keep the service dependency in the handler signature for compatibility with the
     # existing dependency graph, but do not expose the internal credit ledger in UX copy.
     _ = credits
-    data = await state.get_data()
-    resume = data.get(_PAYMENT_RESUME_KEY)
+    resume = None
+    if not completed.subscription or payment.is_first_recurring is True:
+        resume = confirmed_stars_resume(await state.get_data(), completed.order_id)
+    receipt = "Подписка активна." if completed.subscription else "Оплата подтверждена."
     await show_screen(
         message,
         Scene.SUBSCRIPTION_ACTIVE if completed.subscription else Scene.BALANCE,
-        "Подписка активна." if completed.subscription else "Оплата подтверждена.",
-        reply_markup=payment_success_keyboard(resume if isinstance(resume, str) else None),
+        receipt + texts.session_terms_for(resume),
+        reply_markup=payment_success_keyboard(resume),
         state=state,
     )
 

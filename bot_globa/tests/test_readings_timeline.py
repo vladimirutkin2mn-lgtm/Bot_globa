@@ -148,3 +148,20 @@ async def test_stale_or_group_buttons_cannot_expose_metadata(
     ui.chat.screen.assert_not_awaited()
     ui.history.list_ready_all.assert_not_awaited()
     ui.store.list_for_user.assert_not_awaited()
+
+
+async def test_failed_counter_keeps_paid_readings_openable_and_checks_next_item(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ui = Timeline(monkeypatch)
+    first, second = _choice(60), _choice(0)
+    ui.history.list_ready_all.return_value = ReadingHistoryChoicePage((first, second), 0, 6, False)
+    ui.chat.service.inspect.side_effect = [
+        RuntimeError("unavailable"),
+        ReadingFollowUpResultView(ReadingFollowUpStatus.READY, remaining_questions=3),
+    ]
+    await ui.click("menu:readings")
+    buttons = ui.buttons()
+    assert buttons[f"tarot:history:open:{first.reading_id}"].startswith("🔓")
+    assert buttons[f"tarot:history:open:{second.reading_id}"].startswith("🟢")
+    ui.chat.service.ask.assert_not_awaited()

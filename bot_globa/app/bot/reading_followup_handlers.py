@@ -162,13 +162,20 @@ class ReadingFollowUpHandlers:
             await state.clear()
             await callback.message.answer(UNAVAILABLE, reply_markup=main_menu_keyboard())
             return
-        current = await reading_followups.inspect(reading_id, user.id)
+        # Even a failed check must not leave another reading waiting for a question.
+        await state.clear()
+        try:
+            current = await reading_followups.inspect(reading_id, user.id)
+        except Exception:
+            logger.warning("reading_followup_check_failed")
+            await callback.message.answer(
+                "Не удалось проверить уточнения. Попробуйте ещё раз. Вопрос не потрачен.",
+                reply_markup=_retry_keyboard(reading_id, label="Проверить уточнения"),
+            )
+            return
         if current.status is ReadingFollowUpStatus.NOT_ELIGIBLE:
-            await state.clear()
             await callback.message.answer(NOT_ELIGIBLE, reply_markup=main_menu_keyboard())
             return
-        # Never leave a different reading waiting for input behind the new screen.
-        await state.clear()
         if session_ended(current):
             await offer_new_reading(
                 callback.message, state, reading_id, current, user.id, reading_service
@@ -269,8 +276,15 @@ class ReadingFollowUpHandlers:
             await message.answer(REPLAY_UNAVAILABLE)
             return
         reading_id, story_id = target
-        # The session stores only the latest answer. Never substitute it for an older one.
-        current = await reading_followups.inspect(reading_id, user.id)
+        # Retry only the original versioned button. Never substitute a newer answer.
+        try:
+            current = await reading_followups.inspect(reading_id, user.id)
+        except Exception:
+            logger.warning("reading_followup_replay_check_failed")
+            await message.answer(
+                "Не удалось проверить доступ к ответу. Нажмите ту же кнопку ещё раз."
+            )
+            return
         if (
             current.status is not ReadingFollowUpStatus.COMPLETED
             or current.view is None
@@ -775,7 +789,9 @@ def _return_keyboard(story_id: UUID | None) -> InlineKeyboardMarkup:
     )
 
 
-def _retry_keyboard(reading_id: UUID, story_id: UUID | None = None) -> InlineKeyboardMarkup:
+def _retry_keyboard(
+    reading_id: UUID, story_id: UUID | None = None, *, label: str = RETRY_BUTTON
+) -> InlineKeyboardMarkup:
     callback = (
         story_question_callback(story_id, reading_id)
         if story_id is not None
@@ -783,7 +799,7 @@ def _retry_keyboard(reading_id: UUID, story_id: UUID | None = None) -> InlineKey
     )
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text=RETRY_BUTTON, callback_data=callback)],
+            [InlineKeyboardButton(text=label, callback_data=callback)],
             *back_to_readings(story_id).inline_keyboard,
             [InlineKeyboardButton(text=MENU_BUTTON, callback_data="report:menu")],
         ]

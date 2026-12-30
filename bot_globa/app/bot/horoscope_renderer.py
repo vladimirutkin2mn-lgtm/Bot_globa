@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from app.bot.conversion_hooks import ConversionHookCopy, render_grounded_hook
 from app.bot.reading_renderer import NO_CONTACT_OFFER, chunk_text
+from app.bot.reading_session import session_display
 from app.bot.typography import quote
 from app.domain.horoscope import (
     HOROSCOPE_RENDERER_VERSION,
@@ -14,6 +15,7 @@ from app.domain.horoscope import (
     HoroscopeLimitation,
 )
 from app.domain.love_oracle import advises_no_contact
+from app.services.reading_session import ReadingSession
 
 PREVIEW_INTERPRETATIONS = 2
 
@@ -113,6 +115,8 @@ class HoroscopeRenderer:
         self,
         result: AstrologyReadingResult,
         facts: HoroscopeFactBundle,
+        *,
+        session: ReadingSession | None = None,
     ) -> RenderedHoroscope:
         labels = self._verified_labels(result, facts)
         lines = [f"<b>{quote(result.title)}</b>", *self._period(facts), "", quote(result.overview)]
@@ -131,13 +135,7 @@ class HoroscopeRenderer:
         if result.uncertainty_note != result.overview:
             lines.extend(("", quote(result.uncertainty_note)))
         lines.extend(self._closing_lines(result))
-        lines.extend(
-            (
-                "",
-                "Разбор сохранён в разделе «Мои разборы». В течение 24 часов можно задать "
-                "до 3 уточняющих вопросов — они уже включены в покупку.",
-            )
-        )
+        lines.extend(("", session_display(session).text))
         return RenderedHoroscope(
             text="\n".join(lines),
             facts_digest=result.facts_digest,

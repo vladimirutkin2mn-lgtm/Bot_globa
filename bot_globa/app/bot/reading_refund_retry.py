@@ -16,6 +16,7 @@ from aiogram.types import (
     TelegramObject,
 )
 
+from app.bot.reading_offer import SESSION_TERMS, USE_SESSION
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.domain.reading_checkout_resume import ReadingCheckoutTarget, reading_target_from_snapshot
@@ -109,11 +110,12 @@ async def offer_retry(
         message,
         Scene.GENERATION_FAILED,
         "Полный разбор не открылся. Списание за эту попытку вернули на баланс.\n\n"
-        "Разбор сохранён. Можно попробовать открыть его снова или вернуться к нему позже.",
+        "Разбор сохранён. Можно попробовать открыть его снова или вернуться к нему позже.\n\n"
+        f"{SESSION_TERMS}",
         state=state,
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text="Открыть за 1 сеанс", callback_data=token)],
+                [InlineKeyboardButton(text=USE_SESSION, callback_data=token)],
                 [_back_to_readings()],
             ]
         ),

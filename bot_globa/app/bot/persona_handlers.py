@@ -907,7 +907,7 @@ class PersonaReadingHandlers:
             state,
             render_full(outcome, self._flow.copy),
             target_story_keyboard(
-                self._flow.full_result_keyboard(outcome.reading_id),
+                self._flow.full_result_keyboard(outcome.reading_id, outcome.session),
                 continuation_story_id,
                 outcome.reading_id,
             ),

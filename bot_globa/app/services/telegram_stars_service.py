@@ -65,6 +65,7 @@ class TelegramStarsInvoice:
     amount: int
     credits: int
     subscription_period: int | None
+    reused: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,7 +159,7 @@ class TelegramStarsPaymentService:
                 .with_for_update()
             )
             if order is not None:
-                return self._invoice_from_order(order)
+                return self._invoice_from_order(order, reused=True)
 
             order_id = uuid4()
             payload = stars_payload(order_id)
@@ -547,13 +548,14 @@ class TelegramStarsPaymentService:
         return await self._subscriptions.apply(fact)
 
     @staticmethod
-    def _invoice_from_order(order: PaymentOrder) -> TelegramStarsInvoice:
+    def _invoice_from_order(order: PaymentOrder, *, reused: bool = False) -> TelegramStarsInvoice:
         snapshot = dict(order.commercial_snapshot)
         payload = order.provider_checkout_id
         if payload is None or parse_stars_payload(payload) != order.id:
             raise TelegramStarsStateError("stored Stars invoice identity is invalid")
         return TelegramStarsInvoice(
             order_id=order.id,
+            reused=reused,
             payload=payload,
             title=_snapshot_text(snapshot, "invoice_title"),
             description=_snapshot_text(snapshot, "invoice_description"),

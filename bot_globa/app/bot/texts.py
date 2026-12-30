@@ -1,5 +1,6 @@
 """Centralized Russian interface copy."""
 
+from app.bot.reading_offer import SESSION_TERMS
 from app.platform.identity import PRODUCT_IDENTITY
 
 BRAND_NAME = PRODUCT_IDENTITY.consumer_brand
@@ -36,8 +37,8 @@ PAYWALL = (
     "✨ Продолжить этот разбор — {price}.\n\n"
     "В полной версии вы увидите, как может развиваться ситуация, "
     "при каких условиях и что можно сделать сейчас.\n\n"
-    "После открытия можно задать до 3 уточняющих вопросов по этой же ситуации "
-    "в течение 24 часов — без доплаты. Разбор останется сохранён и после окончания этого окна."
+    f"{SESSION_TERMS} Уточнения по этой же ситуации — без доплаты. "
+    "Разбор останется сохранён и после окончания этого окна."
 )
 RECEIPT_CONTACT = (
     "Куда отправить кассовый чек? Пришлите email или телефон в международном формате. "
@@ -96,3 +97,8 @@ DELETE_ALL_DONE = (
     "Удаление аккаунта не подтверждает отмену списаний.\n\n"
     "/start создаст новый аккаунт без прежних разборов и сеансов."
 )
+
+
+def session_terms_for(resume_callback: str | None) -> str:
+    """Only a payment screen that can open a specific reading offers to spend a session."""
+    return f"\n\n{SESSION_TERMS}" if resume_callback is not None else ""

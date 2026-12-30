@@ -9,14 +9,8 @@ from app.config import Settings
 from app.domain.billing import BillingCatalog
 from app.domain.daily_horoscope import DailyHoroscopeMode, daily_horoscope_enabled
 from app.domain.products import READING_PURCHASE_CODES, ProductCode, format_user_price
+from app.domain.reading_checkout_resume import parse_reading_resume_callback
 from app.providers.payments.base import BillingMarket
-
-_READING_RESUME_PREFIXES = (
-    "tarot:unlock:",
-    "love:unlock:",
-    "psy:unlock:",
-    "astro:unlock:",
-)
 
 
 def onboarding_intro_keyboard() -> InlineKeyboardMarkup:
@@ -218,14 +212,21 @@ def privacy_confirmation_keyboard(action: str) -> InlineKeyboardMarkup:
     )
 
 
+def _reading_picker() -> InlineKeyboardButton:
+    return InlineKeyboardButton(text="Выбрать разбор", callback_data="menu:readings")
+
+
 def products_keyboard(
     catalog: BillingCatalog,
     settings: Settings,
     *,
     resume_callback: str | None = None,
     has_subscription: bool = False,
+    choose_reading: bool = False,
 ) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
+    if choose_reading and resume_callback is None:
+        rows.append([_reading_picker()])
     if has_subscription:
         rows.append(
             [InlineKeyboardButton(text="Моя подписка", callback_data="subscription:refresh")]
@@ -250,13 +251,9 @@ def products_keyboard(
             ]
         )
     if resume_callback is not None:
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    text=AFTER_PAYMENT,
-                    callback_data=resume_callback,
-                )
-            ]
+        rows.insert(
+            0 if choose_reading else len(rows),
+            [InlineKeyboardButton(text=AFTER_PAYMENT, callback_data=resume_callback)],
         )
     else:
         rows.append([InlineKeyboardButton(text="Обновить доступ", callback_data="credits:refresh")])
@@ -272,8 +269,9 @@ def reading_resume_callback(keyboard: InlineKeyboardMarkup | None) -> str | None
     for row in keyboard.inline_keyboard:
         for button in row:
             callback = button.callback_data
-            if callback is not None and callback.startswith(_READING_RESUME_PREFIXES):
-                return callback
+            target = parse_reading_resume_callback(callback)
+            if target is not None:
+                return target.callback_data
     return None
 
 
@@ -281,8 +279,11 @@ def payment_success_keyboard(resume_callback: str | None = None) -> InlineKeyboa
     """Return a buyer to the thing they paid to unlock before offering generic navigation."""
 
     rows: list[list[InlineKeyboardButton]] = []
-    if resume_callback is not None and resume_callback.startswith(_READING_RESUME_PREFIXES):
-        rows.append([InlineKeyboardButton(text=USE_SESSION, callback_data=resume_callback)])
+    target = parse_reading_resume_callback(resume_callback)
+    if target is not None:
+        rows.append([InlineKeyboardButton(text=USE_SESSION, callback_data=target.callback_data)])
+    elif resume_callback is None:
+        rows.append([_reading_picker()])
     rows.append([InlineKeyboardButton(text="← В главное меню", callback_data="menu:home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
