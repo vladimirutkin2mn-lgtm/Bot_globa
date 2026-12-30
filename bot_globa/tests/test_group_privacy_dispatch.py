@@ -105,6 +105,7 @@ async def _exercise_dispatcher() -> None:
                 )
                 for data in (
                     "privacy:confirm_all",
+                    "privacy:confirm_all:" + "a" * 32,
                     "memory:home",
                     "oracle:love",
                     "rfs:preview:test",

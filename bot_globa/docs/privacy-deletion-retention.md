@@ -9,6 +9,19 @@ not automatically expire. Analysis deletion clears all content in every state. A
 removes Telegram/profile identity, analysis content and active checkout secrets while retaining an
 identity-free internal UUID.
 
+## Telegram account deletion
+
+The private confirmation button is valid for five minutes for one account UUID. It contains
+a random token. The account binding and deadline stay in the encrypted Telegram state.
+The next prompt replaces the token. Leaving the screen, cancelling or restarting invalidates
+it, even when the navigation request is rate limited. Legacy buttons cannot confirm deletion.
+The existing per-user event lock serializes two simultaneous taps.
+
+The deletion service removes personal content. The financial history stays with the old
+account and unused sessions do not transfer on a new `/start`. A local subscription status
+alone cannot confirm that an external provider has stopped recurring payments. Tell users
+to verify renewal before deleting the account. External reconciliation is tracked in #264.
+
 ## Reading source expiry
 
 `RAW_CONTENT_RETENTION_DAYS` sets a deadline at draft creation. Once it passes,

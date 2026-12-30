@@ -21,6 +21,7 @@ from app.bot.personal_oracle_handlers import (
     PERSONAL_QUESTION_RESUME_PREFIXES,
     personal_oracle_safety_intake,
 )
+from app.bot.privacy_confirmation import DeletionStates
 from app.bot.reading_followup_handlers import followup_safety_intake
 from app.bot.reading_story_link_handlers import ReadingStoryLinkStates
 from app.bot.safety_intake import SafetyIntake
@@ -41,6 +42,7 @@ logger = logging.getLogger(__name__)
 _PRIVATE_TEXT_STATES = frozenset(
     {
         None,
+        DeletionStates.confirming.state,
         OnboardingStates.waiting_for_consent.state,
         HoroscopeStates.waiting_for_birth_place.state,
         HoroscopeStates.waiting_for_birth_date.state,

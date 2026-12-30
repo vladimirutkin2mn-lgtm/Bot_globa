@@ -27,6 +27,7 @@ from app.bot.persona_handlers import create_persona_router
 from app.bot.personal_oracle_handlers import router as personal_oracle_router
 from app.bot.postgres_fsm import PostgresEventIsolation, PostgresFSMStorage
 from app.bot.pricing import product_price_label
+from app.bot.privacy_confirmation import DeletionNavigation
 from app.bot.rate_limit import FixedWindowRateLimiter, RateLimitMiddleware
 from app.bot.reading_feedback_handlers import router as reading_feedback_router
 from app.bot.reading_followup_handlers import create_reading_followup_router
@@ -218,6 +219,10 @@ def create_dispatcher(
     owner = PrivateChatOwner()
     dispatcher.message.outer_middleware(owner)
     dispatcher.callback_query.outer_middleware(owner)
+    # Leaving the deletion screen revokes consent even on a rate-limited tap.
+    deletion_navigation = DeletionNavigation()
+    dispatcher.message.outer_middleware(deletion_navigation)
+    dispatcher.callback_query.outer_middleware(deletion_navigation)
     dispatcher.message.outer_middleware(rate_middleware)
     dispatcher.callback_query.outer_middleware(rate_middleware)
     retry_navigation = ReadingRetryNavigation()
