@@ -22,20 +22,69 @@ _WITHOUT_CONTEXT = re.compile(
     r"(?:диалог\w*|переписк\w*|вопрос\w*|сообщени\w*|ответ\w*|контекст\w*|уточнени\w*|"
     r"истори[юи]))\b"
 )
-_DELETE = re.compile(
-    r"\b(?:удали(?:те|ть)?|забудь(?:те)?|очисти(?:те|ть)?) "
-    r"(?:(?:наш\w*|мо\w*|все|эт\w*|всю|весь|пожалуйста|"
-    r"прошл\w*|предыдущ\w*|последн\w*) ){0,3}"
-    r"(?:диалог|переписку|историю|данные|контекст|сообщени[ея]|память|чат|аккаунт|профиль|все|"
-    r"вопросы?|ответы?|уточнени[ея])\b"
+# Keep the action separate from its object. Word order and politeness should
+# not determine whether a request to keep a conversation private is honoured.
+_PRIVATE_OBJECT = re.compile(
+    r"\b(?:диалог\w*|разговор\w*|переписк\w*|истори[юия]|данны\w*|контекст\w*|"
+    r"сообщени\w*|памят\w*|чат\w*|аккаунт\w*|профил\w*|текст\w*|информаци\w*|"
+    r"вопрос\w*|ответ\w*|уточнени\w*|разбор\w*|запис\w*|нейросет\w*|ии|модел\w*)\b"
 )
-# Keep these checks narrower than the home screen. A follow-up may be a short
-# answer or a personal question about prices, dates, work or paying for something.
+_NO_TRANSFER = re.compile(
+    r"\b(?:не (?:разрешаю|даю согласия|соглас[еа]н\w*|хочу чтобы|позволяю)|"
+    r"отзываю согласие|запрещаю|прекрати\w*|перестань\w*|"
+    r"не (?:надо |нужно |смей |стоит |хочу |буд\w* |долж\w* )?"
+    r"(?:\w+ ){0,2}(?:отправ\w*|переда\w*|перешл\w*|пересыл\w*|сохраня\w*|"
+    r"храни\w*|запомина\w*|раскрыва\w*|показыва\w*|делись|использ\w*|обрабатыва\w*))\b"
+)
+_REPORTED_REQUEST = re.compile(
+    r"\b(?:попросил\w*|просил\w*|сказал\w*|запретил\w*) (?:его|ее|ему|ей|их|им|мужа|жену)\b"
+)
+_PRIVATE_STOP = (
+    "Ввод отменён. Это сообщение и предыдущий диалог не отправлены модели. "
+    "Управлять данными можно в /start → «Ещё» → «Приватность и удаление»."
+)
+# A direct command can include courtesy words. A reported request such as
+# «Он просит удалить переписку» describes the user's situation.
+_DELETE = re.compile(
+    r"^(?:(?:я|а|как|где|мне|пожалуйста|можно|можешь|можете|вы|ты|ли|хочу|прошу|"
+    r"нужно|надо|давай|помоги\w*|подскажи\w*|могу|теперь|тогда|сначала|срочно|"
+    r"все|это|мой|мои|наш\w*|бот|нума|numa) ){0,8}"
+    r"(?:удали(?:те|ть)?|сотри(?:те)?|стереть|убери(?:те)?|убрать|забудь(?:те)?|"
+    r"забыть|очисти(?:те|ть)?)\b"
+)
 _ACK = re.compile(
-    r"(?:привет(?:ствую)?|здравствуйте|доброе утро|добрый (?:день|вечер)|"
-    r"да|нет|ок(?:ей)?|ok(?:ay)?|ясно|понятно|понял[аи]?|хорошо|"
-    r"(?:(?:да|нет|ок) )?(?:большое )?спасибо(?: большое| вам| за ответ| за разбор)?|"
-    r"благодарю(?: вас)?)"
+    r"привет(?:ствую|ик)?|здравствуй(?:те)?|доброе утро|добрый (?:день|вечер)|"
+    r"доброго дня|спокойной ночи|до свидания|пока|"
+    r"(?:(?:сейчас|щас|подожди|подождите) )?(?:минутку|секунду|секундочку|момент)|"
+    r"(?:(?:да|нет|ага|угу|ок(?:ей)?|ok(?:ay)?|спасибо|благодарю|ясно|понятно|понял[аи]?|"
+    r"хорошо|ладно|отлично|супер|класс|верно|точно|согласна|согласен|все ясно|"
+    r"разобрал[аи]?сь|теперь понятно|все понятно|спасибо большое|большое спасибо|"
+    r"огромное спасибо|спасибо за (?:ответ|разбор|помощь|совет|подсказку)|"
+    r"благодарю вас|спасибо вам)(?: |$)){1,5}"
+)
+_PAUSE = re.compile(
+    r"(?:(?:ой|я|спасибо|извини(?:те)?|ладно|пока|хорошо) )*"
+    r"(?:не туда(?: написал[аи]?| отправил[аи]?)?|ошиб(?:ся|лась)(?: чатом)?|"
+    r"случайно(?: отправил[аи]?| нажал[аи]?)?|подумаю|(?:подумаю и )?(?:вернусь|напишу|"
+    r"отвечу|спрошу|продолжим)(?: (?:потом|попозже|позже|завтра))?|"
+    r"(?:больше )?вопросов (?:больше |пока )?нет|пока (?:хватит|все)|на этом все)"
+)
+_DAILY = re.compile(r"\b(?:рассыл\w*|уведомлени\w*|гороскоп\w*|доставк\w*)\b")
+_DAILY_ACTION = re.compile(
+    r"\b(?:включ\w*|отключ\w*|отпис\w*|отмен\w*|настро\w*|выключ\w*|"
+    r"не (?:получ\w*|приш\w*|приход\w*|присылай\w*)|время|часовой пояс)\b"
+)
+_HISTORY = re.compile(
+    r"\b(?:где|покаж\w*|найти|найди\w*|вернуться|открыть|посмотреть|прочитать)\b"
+    r".{0,40}\b(?:разбор\w*|расклад\w*|истори[ию]|прошл\w* ответ\w*)\b"
+)
+_PRICE = re.compile(
+    r"\b(?:сколько (?:стоит|стоят|звезд|рублей)|платн\w*|бесплатн\w*|цена|стоимость|"
+    r"доплачив\w*|платить|заплатить|доплатить|нужны звезды)\b"
+)
+_PRICE_TARGET = re.compile(
+    r"\b(?:это|здесь|у вас|вопрос\w*|уточнени\w*|разбор\w*|расклад\w*|сеанс\w*|"
+    r"продолжени\w*|ответ\w*|подписк\w*|гороскоп\w*|таро|звезд\w*)\b"
 )
 # A standalone support request is not the same as e.g. «Как оплатить учёбу?».
 _SUPPORT = re.compile(
@@ -62,7 +111,9 @@ _ACCOUNT = re.compile(
 _LIMIT = re.compile(
     r"(?:а )?(?:сколько (?:еще )?осталось|"
     r"сколько (?:еще |мне |у меня |тут |здесь |осталось |остается )*"
-    r"(?:(?:уточняющ\w* )?вопрос\w*|уточнени\w*|раз можно спросить)(?: (?:мне |у меня )?осталось)?|"
+    r"(?:(?:уточняющ\w* )?вопрос\w*|уточнени\w*|"
+    r"раз (?:еще )?(?:можно|я могу) (?:спросить|уточнить|задать вопрос))"
+    r"(?: (?:мне |у меня )?осталось)?|"
     r"можно (?:спросить|уточнить) еще|"
     r"(?:могу ли я |можно )?еще (?:задать вопрос|спросить|уточнить)|"
     r"(?:есть ли |остались ли |у меня (?:еще )?остались )"
@@ -87,15 +138,30 @@ def continuation_hint(text: str, message: Message) -> str | None:
         return hint
     value = _words(text)
     # A request may continue with a question. Do not pass either part to the model.
-    if _DELETE.search(value):
+    private = _PRIVATE_OBJECT.search(value)
+    if _DELETE.match(value) and (private or value.endswith((" все", " это"))):
         return _DELETE_HINT
-    if value in {"отмени уточнение", "отменить уточнение", "спасибо дальше не нужно"}:
-        return CANCEL_HINT
     if _WITHOUT_CONTEXT.search(value):
         return WITHOUT_CONTEXT
+    if (
+        private and _NO_TRANSFER.search(value) and not _REPORTED_REQUEST.search(value)
+    ) or value.startswith(
+        ("отзываю согласие", "не передавай", "не отправляй в ии", "никому не пересылай")
+    ):
+        return _PRIVATE_STOP
+    if value in {"отмени уточнение", "отменить уточнение", "спасибо дальше не нужно"}:
+        return CANCEL_HINT
+    if _PAUSE.fullmatch(value):
+        return CANCEL_HINT
     if value in {"учесть диалог", "учесть прошлый вопрос"}:
         return "Выбор не изменился. Для нового выбора откройте «Мои разборы»."
+    if _DAILY.search(value) and _DAILY_ACTION.search(value):
+        return "Откройте /start → «Гороскоп на сегодня» → «Настройки»."
     if hint or _SUPPORT.fullmatch(value) or _ACCOUNT.search(value):
+        return ACCOUNT_HINT
+    if _HISTORY.search(value):
+        return "Откройте /start → «Мои разборы». Там можно перечитать готовый ответ."
+    if _PRICE.search(value) and _PRICE_TARGET.search(value):
         return ACCOUNT_HINT
     if not value or _ACK.fullmatch(value):
         return SMALL_TALK
@@ -103,7 +169,7 @@ def continuation_hint(text: str, message: Message) -> str | None:
 
 
 async def answer_continuation_hint(message: Message, state: FSMContext, hint: str) -> None:
-    if hint == _DELETE_HINT:
+    if hint in (_DELETE_HINT, _PRIVATE_STOP):
         # Never delete data based on free text. Discard the pending choice of context.
         await state.clear()
         await message.answer(hint)

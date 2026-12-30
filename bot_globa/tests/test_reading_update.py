@@ -231,6 +231,22 @@ async def test_text_can_withdraw_the_prior_question_before_a_new_reading(
     assert chat.generate.await_args_list[-1].kwargs["continuation_reading_id"] is None
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["Не отправляй наш диалог в ИИ", "Сотри наш разговор", "Никому не пересылай мои сообщения"],
+)
+async def test_do_not_share_request_closes_update_without_submitting(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    chat = UpdateChat(monkeypatch)
+    await chat.choose((await chat.open_result())["Учесть прошлый вопрос"])
+    await chat.submit(text=text)
+    chat.generate.assert_not_awaited()
+    chat.service.ask.assert_not_awaited()
+    assert await chat.state.get_state() is None
+    assert not await chat.state.get_data()
+
+
 @pytest.mark.parametrize("case", ["cancel", "forward", "contact"])
 async def test_new_reading_blocks_forwarded_and_private_text_before_dispatch(
     monkeypatch: pytest.MonkeyPatch, case: str
