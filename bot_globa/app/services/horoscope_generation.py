@@ -16,6 +16,7 @@ from app.domain.horoscope import (
     HoroscopeFactBundle,
     HoroscopeLimitation,
     HoroscopeScope,
+    visible_astrology_texts,
 )
 from app.domain.horoscope_topic import HoroscopeTopic
 from app.domain.natal_chart import NATAL_CHART_ENGINE_VERSION
@@ -33,6 +34,7 @@ from app.prompts.horoscope import (
     HoroscopePromptSet,
     load_horoscope_prompts,
 )
+from app.prompts.reading import CONTACT_REFUSAL_GUIDANCE
 from app.providers.analytics import OracleProductEvent
 from app.providers.llm.base import (
     LLMAuthenticationError,
@@ -46,6 +48,7 @@ from app.providers.llm.base import (
     LLMUnexpectedError,
 )
 from app.services.horoscope_result_validator import (
+    HoroscopeResultValidation,
     HoroscopeResultValidator,
     InvalidHoroscopeResultError,
 )
@@ -57,6 +60,11 @@ from app.services.natal_chart import BirthProfileUnavailableError
 from app.services.oracle_product_analytics import (
     OracleAnalyticsValue,
     OracleProductAnalytics,
+)
+from app.services.reading_output_safety import (
+    ContactPolicy,
+    ReadingOutputSafetyError,
+    ReadingOutputSafetyValidator,
 )
 
 logger = logging.getLogger(__name__)
@@ -194,6 +202,7 @@ class HoroscopeGenerationService:
                 scope,
                 reference_date=topic.reference_date,
             )
+            policy = ContactPolicy.for_input(context.question, context.context)
             user_prompt = self._user_prompt(context.question, context.context, facts, prompts)
             if context.is_continuation:
                 user_prompt = f"{CONTINUATION_INSTRUCTION}\n{user_prompt}"
@@ -209,7 +218,7 @@ class HoroscopeGenerationService:
             attempts += 1
             completion = await self._llm.generate_structured(request)
             try:
-                validated = self._validator.validate(completion.payload, facts)
+                validated = self._validate_generated(completion.payload, facts, policy)
             except InvalidHoroscopeResultError as error:
                 if self._max_repairs == 0:
                     raise
@@ -229,7 +238,7 @@ class HoroscopeGenerationService:
                         telemetry_prompt_version=context.prompt_version,
                     )
                 )
-                validated = self._validator.validate(completion.payload, facts)
+                validated = self._validate_generated(completion.payload, facts, policy)
             finalized = await self._store.complete_preview(
                 reading_id,
                 user_id,
@@ -482,6 +491,19 @@ class HoroscopeGenerationService:
         }
         return values.get(status)
 
+    def _validate_generated(
+        self, payload: str, facts: HoroscopeFactBundle, policy: ContactPolicy
+    ) -> HoroscopeResultValidation:
+        validated = self._validator.validate(payload, facts)
+        try:
+            ReadingOutputSafetyValidator.check_contact_advice(
+                visible_astrology_texts(validated.result), boundary=policy.boundary
+            )
+            policy.check_lead("overview", validated.result.overview)
+        except ReadingOutputSafetyError as error:
+            raise InvalidHoroscopeResultError("unsafe_output", error.issues) from error
+        return validated
+
     @staticmethod
     def _user_prompt(
         question: str,
@@ -495,8 +517,11 @@ class HoroscopeGenerationService:
             "user_question": question,
             "optional_context": context,
         }
+        instruction = prompts.request_instruction
+        if ContactPolicy.for_input(question, context).refusal:
+            instruction = f"{instruction} {CONTACT_REFUSAL_GUIDANCE}"
         return (
-            f"{prompts.request_instruction}\n\nINPUT_JSON:\n"
+            f"{instruction}\n\nINPUT_JSON:\n"
             f"{json.dumps(input_payload, ensure_ascii=False, separators=(',', ':'))}\n\n"
             "FACT_BUNDLE_JSON:\n"
             f"{json.dumps(facts.payload(), ensure_ascii=False, separators=(',', ':'))}"

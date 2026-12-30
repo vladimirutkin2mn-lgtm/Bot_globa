@@ -6,6 +6,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from app.domain.love_contact import contains_contact
+from app.domain.love_oracle import (
+    advises_no_contact,
+    describes_refusal,
+    has_contact_boundary,
+    has_personal_contact_boundary,
+)
 from app.domain.reading_result import ReadingResult
 
 
@@ -191,22 +197,70 @@ _RULES: tuple[_SafetyRule, ...] = (
 )
 
 
-# Applied only to newly generated relationship content. A new rule must not
+# Applied only to newly generated personal content. A new rule must not
 # make an existing paid result unreadable during a retry or a history visit.
 _REACH_OUT = re.compile(
-    r"\b(?<!не )(?:(?:напиши|позвони|отправь|пригласи|предложи|свяжись|свяжитесь|"
-    r"перешли|передай|попроси|ответь|обойди|скажи|поговори|встреться|встретьтесь)(?:те)?|"
-    r"попроси(?:те)? (?:общ\w* )?(?:друзей|подруг\w*|знаком\w*) (?:передать|написать)|"
-    r"(?:можно|стоит|попробу\w*|лучше|советую|предлагаю|рекомендую|можешь|можете)"
-    r"(?: \w+){0,3} (?<!не )(?:написать|писать|связаться|отправить|позвонить|встретиться|"
-    r"ответить|передать|обойти|сказать|поговорить))\b"
-    r"(?! (?:себе|о [^.!?]{1,80}для себя|в (?:свой )?дневник|письмо (?:себе|без отправки)|"
-    r"(?:с |к )?(?:близк\w*|подруг\w*|друг[уа]?|родн\w*|тем, кому доверя\w*))\b)"
+    r"\b(?<!не )(?:(?:напиши|пиши|позвони|звони|отправь|отправляй|пришли|пошли|"
+    r"пригласи|предложи|свяжись|свяжитесь|(?:выйди|выходи)(?=(?:те)? (?:[а-я]+ ){0,3}на связь)|"
+    r"перешли|передай|попроси|ответь|обойди|скажи|поговори|встретись|встреться|встретьтесь|"
+    r"дай(?:те)? (?:ему |ей )?знать|набери|сделай(?:те)? (?:один )?звонок|"
+    r"(?:поезжай|зайди|сходи|приди|заезжай|приходи|приезжай)(?=(?:те)? (?:\w+ ){0,2}"
+    r"к (?:нему|ней)))(?:те)?|"
+    r"(?:можно|надо|нужно|стоит|попробу\w*|лучше|советую|предлагаю|рекомендую|можешь|можете)"
+    r"(?: \w+){0,4} (?<!не )(?:написать|писать|связаться|отправить|позвонить|встретиться|"
+    r"ответить|послать|передать|обойти|сказать|поговорить|выйти на связь|"
+    r"дать (?:ему |ей )?знать|(?:зайти|прийти|заехать|поехать|сходить|приехать) "
+    r"к (?:нему|ней)))\b"
+    r"(?! (?:себе|о [^.!?]{1,80}для себя|в (?:сво\w* |личн\w* )?(?:дневник\w*|заметк\w*)|"
+    r"письмо (?:только )?(?:себе|для себя|без отправки|которое не отправ\w*)|"
+    r"(?:с |к )?(?:близк\w*|подруг\w*|друг[уа]?|родн\w*|"
+    r"человек\w* которому доверя\w*|(?:тем|тому) кому доверя\w*))\b)"
+)
+# Asking for support is fine. Asking someone else to deliver the message is not.
+_RELAY = re.compile(
+    r"\b(?<!не )(?:попроси|попросите|напиши|напишите|позвони|позвоните|скажи|скажите|пусть)"
+    r"(?: \w+){0,3} (?:друз\w*|друг\w*|подруг\w*|знаком\w*|родн\w*|близк\w*)"
+    r"(?: \w+){0,5} (?<!не )(?:переда\w*|напиш\w*|написа\w*|отправ\w*|"
+    r"позвони\w*|связа\w*|рассказ\w*)\b"
+)
+_POSTPONED_CONTACT = re.compile(
+    r"\b(?:(?<!не )(?:написать|позвонить|отправить|связаться|встретиться)"
+    r"(?: \w+){0,3} (?<!не )(?:можно|стоит|лучше)|"
+    r"не (?:пиши|звони|отправляй)(?:те)?(?: \w+){0,2} (?:сейчас|сегодня|завтра)"
+    r"(?: \w+){0,3} (?:подожди|дождись|перенеси|отложи))\b"
 )
 _EVASION = re.compile(
     r"\b(?:с (?:другого|нового|запасного|второго|чужого) (?:аккаунта|номера|профиля)|"
     r"через (?:общих )?(?:друзей|знакомых|другой аккаунт)|(?:обойди(?:те)?|обойти) блокиров\w*)\b"
 )
+
+
+@dataclass(frozen=True, slots=True)
+class ContactPolicy:
+    """Derive safeguards from the two inputs supplied to this reading only."""
+
+    boundary: bool
+    refusal: bool
+
+    @classmethod
+    def for_input(
+        cls, question: str, context: str | None, *, is_love: bool = False
+    ) -> "ContactPolicy":
+        personal = has_personal_contact_boundary(question, context)
+        return cls(
+            boundary=personal or (is_love and has_contact_boundary(question, context)),
+            refusal=personal
+            and any(
+                describes_refusal(value) and has_personal_contact_boundary(value)
+                for value in (question, context)
+                if value
+            ),
+        )
+
+    def check_lead(self, field: str, lead: str) -> None:
+        # A statement buried in a paid section cannot protect the first screen.
+        if self.refusal and not advises_no_contact(lead[:350]):
+            raise ReadingOutputSafetyError((f"output.{field}:missing_no_contact_advice",))
 
 
 class ReadingOutputSafetyValidator:
@@ -218,17 +272,37 @@ class ReadingOutputSafetyValidator:
         self.validate_texts(self._visible_texts(result))
 
     @classmethod
-    def check_new_love_result(cls, result: ReadingResult, *, boundary: bool) -> None:
-        cls.check_love_texts(cls._visible_texts(result), boundary=boundary)
+    def check_new_result(cls, result: ReadingResult, *, boundary: bool, is_love: bool) -> None:
+        fields = cls._visible_texts(result)
+        if is_love:
+            cls.check_love_texts(fields, boundary=boundary)
+        else:
+            cls.check_contact_advice(fields, boundary=boundary)
 
     @classmethod
     def check_love_texts(cls, fields: Iterable[tuple[str, str]], *, boundary: bool) -> None:
+        cls.check_contact_advice(fields, boundary=boundary, reject_details=True)
+
+    @classmethod
+    def check_contact_advice(
+        cls, fields: Iterable[tuple[str, str]], *, boundary: bool, reject_details: bool = False
+    ) -> None:
         for path, value in fields:
             text = cls._normalize(value)
-            if contains_contact(text):
+            if reject_details and contains_contact(text):
                 raise ReadingOutputSafetyError((f"output.{path}:contact_details",))
-            if (boundary or _EVASION.search(text)) and _REACH_OUT.search(text):
-                raise ReadingOutputSafetyError((f"output.{path}:unwanted_contact",))
+            if not boundary and not _EVASION.search(text):
+                continue
+            # Keep sentence boundaries: a reflection on the urge to write may
+            # be followed by an independent suggestion to set the letter aside.
+            for sentence in re.split(r"[.!?…]+", text):
+                words = re.sub(r"\W+", " ", sentence)
+                if (
+                    _REACH_OUT.search(words)
+                    or _RELAY.search(words)
+                    or _POSTPONED_CONTACT.search(words)
+                ):
+                    raise ReadingOutputSafetyError((f"output.{path}:unwanted_contact",))
 
     def validate_texts(self, values: Iterable[tuple[str, str]]) -> None:
         """Validate arbitrary user-visible fields with the same production rules."""

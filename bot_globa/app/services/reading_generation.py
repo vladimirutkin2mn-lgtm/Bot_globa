@@ -9,7 +9,7 @@ from enum import StrEnum
 from typing import Protocol
 from uuid import UUID
 
-from app.domain.love_oracle import has_contact_boundary, love_focus
+from app.domain.love_oracle import love_focus
 from app.domain.reading import ReadingSymbolInput
 from app.domain.reading_generation import (
     CONTINUATION_INSTRUCTION,
@@ -23,7 +23,12 @@ from app.domain.reading_memory_context import ReadingMemoryContextItem, ReadingM
 from app.domain.reading_result import ReadingResult
 from app.observability.oracle_quality import OracleQualityObserver
 from app.prompts.oracle import load_oracle_reading_prompts
-from app.prompts.reading import LOVE_BRIEFS, ReadingPromptNotFoundError, ReadingPromptSet
+from app.prompts.reading import (
+    CONTACT_REFUSAL_GUIDANCE,
+    LOVE_BRIEFS,
+    ReadingPromptNotFoundError,
+    ReadingPromptSet,
+)
 from app.providers.analytics import OracleProductEvent
 from app.providers.llm.base import (
     LLMAuthenticationError,
@@ -41,6 +46,7 @@ from app.services.oracle_product_analytics import (
     OracleProductAnalytics,
 )
 from app.services.reading_output_safety import (
+    ContactPolicy,
     ReadingOutputSafetyError,
     ReadingOutputSafetyValidator,
 )
@@ -372,14 +378,18 @@ class ReadingGenerationService:
         context: ReadingGenerationContext,
     ) -> ReadingResultValidation:
         validated = self._validator.validate(payload, list(symbols))
-        if context.persona_code == "love_oracle":
-            try:
-                ReadingOutputSafetyValidator.check_new_love_result(
-                    validated.result,
-                    boundary=has_contact_boundary(context.question, context.context),
-                )
-            except ReadingOutputSafetyError as error:
-                raise InvalidReadingResultError("unsafe_output", error.issues) from error
+        policy = ContactPolicy.for_input(
+            context.question, context.context, is_love=context.persona_code == "love_oracle"
+        )
+        try:
+            ReadingOutputSafetyValidator.check_new_result(
+                validated.result,
+                boundary=policy.boundary,
+                is_love=context.persona_code == "love_oracle",
+            )
+            policy.check_lead("opening", validated.result.opening)
+        except ReadingOutputSafetyError as error:
+            raise InvalidReadingResultError("unsafe_output", error.issues) from error
         return validated
 
     def _ready_result(self, claim: ReadingGenerationClaim) -> ReadingGenerationResult:
@@ -457,6 +467,8 @@ class ReadingGenerationService:
         if context.persona_code == "love_oracle" and context.prompt_version == "love-oracle-v4":
             focus = love_focus(context.question, context.context, context.topic)
             instruction = f"{instruction} {LOVE_BRIEFS[focus]}"
+        if ContactPolicy.for_input(context.question, context.context).refusal:
+            instruction = f"{instruction} {CONTACT_REFUSAL_GUIDANCE}"
         return (
             f"{instruction}\n\nINPUT_JSON:\n"
             f"{json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}"

@@ -22,7 +22,11 @@ from app.db.models import User
 from app.db.reading_followups import ReadingFollowUp
 from app.db.reading_models import Reading, ReadingPrivateContent
 from app.domain.love_contact import contains_contact, requests_unwanted_contact
-from app.domain.love_oracle import has_contact_boundary
+from app.domain.love_oracle import (
+    advises_no_contact,
+    has_contact_boundary,
+    has_personal_contact_boundary,
+)
 from app.domain.oracle_safety import OracleInputSafetyClassifier
 from app.domain.reading import ReadingAccess, ReadingStatus
 from app.domain.reading_followup import (
@@ -295,15 +299,27 @@ class ReadingFollowUpService:
             prompts = self._prompt_loader(self._prompt_version)
             reading_json = json.dumps(result.model_dump(mode="json"), ensure_ascii=False)
             system = prompts.system
-            contact_boundary = False
+            # Use only the material included in this turn. Earlier exchanges
+            # are absent unless the user explicitly chose to include dialogue.
+            opening = result.opening if isinstance(result, ReadingResult) else result.overview
+            detect_boundary = (
+                has_contact_boundary if reservation.is_love else has_personal_contact_boundary
+            )
+            contact_boundary = (
+                detect_boundary(parsed.question, reservation.context_json)
+                or detect_boundary(reading_json)
+                or advises_no_contact(opening)
+            )
             if reservation.is_love:
-                # Only use material already included in this turn. Previous turns
-                # are empty unless the user explicitly chose to include dialogue.
-                contact_boundary = has_contact_boundary(parsed.question, reservation.context_json)
-                contact_boundary |= has_contact_boundary(reading_json)
                 system += LOVE_FOLLOWUP_GUIDANCE
             elif isinstance(result, ReadingResult) and result.symbols:
                 system += tarot_numbering_guidance(result, reservation.symbol_set_code)
+            if contact_boundary and not reservation.is_love:
+                system += (
+                    "\nRespect the request to stop contact. Do not suggest writing, calling, "
+                    "meeting, using another channel or reaching out through an intermediary. "
+                    "Offer a private step that does not require contact."
+                )
             allowed = ",".join(sorted(allowed_reading_refs(result)))
             variables = {
                 "question": parsed.question,
@@ -343,17 +359,13 @@ class ReadingFollowUpService:
                             ReadingFollowUpStatus.FAILED_RELEASED, failure_code="claim_expired"
                         ),
                     )
-                # Never ask the repair to preserve unsafe text. If schema validation
-                # failed first, a Love or Tarot draft did not pass the text check either.
-                prior_output = completion.payload[:20_000]
-                if isinstance(error.__cause__, ReadingOutputSafetyError) or (
-                    isinstance(error, ValidationError)
-                    and (
-                        reservation.is_love
-                        or (isinstance(result, ReadingResult) and result.symbols)
-                    )
+                # Only a reference/semantic error after the text checks can
+                # reuse a draft. Schema failures leave its contents unchecked.
+                prior_output = "{}"
+                if isinstance(error, ReadingFollowUpSemanticError) and not isinstance(
+                    error.__cause__, ReadingOutputSafetyError
                 ):
-                    prior_output = "{}"
+                    prior_output = completion.payload[:20_000]
                 completion = await self._llm.generate_structured(
                     LLMRequest(
                         system,
@@ -662,7 +674,7 @@ class ReadingFollowUpService:
             latest.question,
             latest.answer.answer,
             tuple(latest.answer.limitations),
-            latest.answer.safety.high_risk_detected,
+            latest.answer.safety.high_risk_detected or bool(latest.answer.safety.categories),
             latest.completed_at,
         )
 
@@ -710,17 +722,20 @@ class ReadingFollowUpService:
         answer = ReadingFollowUpAnswer.model_validate_json(payload)
         # Reject unsafe text before checking references. A second error in a
         # reference must not send the rejected draft back for a format repair.
-        if is_love or (isinstance(result, ReadingResult) and result.symbols):
-            fields = [
-                ("answer", answer.answer),
-                *(("limitations", item) for item in answer.limitations),
-            ]
-            try:
-                ReadingOutputSafetyValidator().validate_texts(fields)
-                if is_love:
-                    ReadingOutputSafetyValidator.check_love_texts(fields, boundary=contact_boundary)
-            except ReadingOutputSafetyError as error:
-                raise ReadingFollowUpSemanticError(list(error.issues)) from error
+        fields = [
+            ("answer", answer.answer),
+            *(("limitations", item) for item in answer.limitations),
+        ]
+        try:
+            if answer.safety.categories and not answer.safety.high_risk_detected:
+                raise ReadingOutputSafetyError(("output.safety:inconsistent_risk_flag",))
+            ReadingOutputSafetyValidator().validate_texts(fields)
+            if is_love:
+                ReadingOutputSafetyValidator.check_love_texts(fields, boundary=contact_boundary)
+            else:
+                ReadingOutputSafetyValidator.check_contact_advice(fields, boundary=contact_boundary)
+        except ReadingOutputSafetyError as error:
+            raise ReadingFollowUpSemanticError(list(error.issues)) from error
         validate_reading_followup_semantics(answer, result)
         return answer
 

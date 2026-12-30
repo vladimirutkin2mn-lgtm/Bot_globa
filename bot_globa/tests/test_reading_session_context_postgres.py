@@ -37,6 +37,8 @@ def _payload(text: str, *, high_risk: bool = False) -> str:
     payload = json.loads(answer_payload())
     payload["answer"] = text
     payload["safety"]["high_risk_detected"] = high_risk
+    if high_risk:
+        payload["safety"]["categories"] = ["violence_or_stalking"]
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -97,7 +99,10 @@ async def test_context_in_primary_and_repair_is_ordered_bounded_and_explicit(
         [first_turn, second_turn],
     ]
     assert llm.requests[2].repair
-    assert json.loads(llm.requests[2].user_prompt.splitlines()[-1]) == invalid
+    # An invalid schema has not passed the safety checks. Keep the approved
+    # dialogue for repair, but never reuse an unchecked draft as an example.
+    assert json.loads(llm.requests[2].user_prompt.splitlines()[-1]) == "{}"
+    assert "ненадёжный вывод" not in llm.requests[2].user_prompt
     assert all(
         str(uid) not in req.user_prompt and str(rid) not in req.user_prompt for req in llm.requests
     )
@@ -174,6 +179,7 @@ async def test_context_never_crosses_owners_or_uses_high_risk_text(payment_db: S
     svc = _service(payment_db, llm)
     first = await svc.ask(rid, uid, Q1)
     assert first.view is not None
+    assert (await svc.inspect(rid, uid)).view == first.view
     for who, status in [
         (uuid4(), ReadingFollowUpStatus.NOT_ELIGIBLE),
         (uid, ReadingFollowUpStatus.SESSION_CHANGED),
