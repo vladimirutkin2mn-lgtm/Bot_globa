@@ -59,6 +59,12 @@ locks before the call. Ambiguous network outcomes get at most three attempts wit
 A crash or indeterminate resume can leave a marker. Check the provider before resolving
 it. Do not clear markers just to unblock the queue.
 
+Before account deletion, existing subscribers reach management through
+**Ещё → Покупки → Моя подписка**. Pausing subscription sales removes the purchase
+and resume actions while preserving the ability to stop an existing renewal. The
+emergency switch and global billing gate still block manual cancellation. No provider
+confirmation means the customer should check the original provider.
+
 Disabling new subscription sales does not stop this cleanup. Disabling billing, setting
 the global kill switch or removing the provider adapter sends affected stops to
 `manual_review`. It does not turn them into successes or restart them automatically

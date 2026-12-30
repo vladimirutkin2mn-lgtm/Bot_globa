@@ -219,7 +219,9 @@ class CheckoutService:
                 receipt_label = _optional_snapshot_text(snapshot, "receipt_label")
                 if price_reference.startswith("unconfigured:"):
                     raise CheckoutRejectedError("stored product price unavailable")
-            order.checkout_creation_attempt_id, order.checkout_creation_started_at = attempt, now
+            order.checkout_creation_attempt_id = attempt
+            # Time spent acquiring the owner lock must not consume the provider lease.
+            order.checkout_creation_started_at = datetime.now(UTC)
             if receipt_contact:
                 order.encrypted_receipt_contact = self._cipher.encrypt(receipt_contact)
             request = CreateCheckout(

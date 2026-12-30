@@ -150,7 +150,8 @@ class SubscriptionCheckoutService:
                 if price_reference.startswith("unconfigured:"):
                     raise SubscriptionCheckoutRejectedError("stored subscription price unavailable")
             order.checkout_creation_attempt_id = attempt
-            order.checkout_creation_started_at = now
+            # Time spent acquiring the owner lock must not consume the provider lease.
+            order.checkout_creation_started_at = datetime.now(UTC)
             request = CreateSubscriptionCheckout(
                 user_id=user_id,
                 order_id=order.id,

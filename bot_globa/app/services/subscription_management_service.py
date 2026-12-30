@@ -61,6 +61,10 @@ class SubscriptionManagementService:
         self._processor = processor
         self._telegram_stars = telegram_stars
 
+    @property
+    def can_resume(self) -> bool:
+        return self._settings.permits_renewal()
+
     async def current(self, user_id: UUID) -> SubscriptionView | None:
         async with self._sessions() as session:
             value = await session.scalar(
@@ -80,18 +84,26 @@ class SubscriptionManagementService:
         subscription, telegram_user_id = owned
         if subscription.status == "cancel_at_period_end":
             return SubscriptionManagementOutcome.ALREADY_SET
-        if not self._settings.permits_renewal():
+        if not self._settings.billing_enabled or self._settings.billing_kill_switch:
             return SubscriptionManagementOutcome.UNAVAILABLE
         if subscription.provider == "yookassa":
             return await self._apply_local_yookassa(subscription, cancel_at_period_end=True)
         if subscription.provider == TELEGRAM_STARS_PROVIDER:
             if telegram_user_id is None:
                 return SubscriptionManagementOutcome.UNAVAILABLE
-            return await self._apply_telegram_stars(
-                subscription,
-                telegram_user_id,
-                cancel_at_period_end=True,
-            )
+            try:
+                return await self._apply_telegram_stars(
+                    subscription,
+                    telegram_user_id,
+                    cancel_at_period_end=True,
+                )
+            except (
+                TimeoutError,
+                RetryableProviderError,
+                PermanentProviderError,
+                SubscriptionStateMismatchError,
+            ):
+                return SubscriptionManagementOutcome.UNAVAILABLE
         gateway = self._gateways.get(subscription.provider)
         if gateway is None:
             return SubscriptionManagementOutcome.UNAVAILABLE
@@ -212,7 +224,7 @@ class SubscriptionManagementService:
     async def _apply_local_yookassa(
         self, subscription: Subscription, *, cancel_at_period_end: bool
     ) -> SubscriptionManagementOutcome:
-        if not self._settings.yookassa_recurring_enabled:
+        if not cancel_at_period_end and not self._settings.yookassa_recurring_enabled:
             return SubscriptionManagementOutcome.UNAVAILABLE
         if subscription.current_period_end is None:
             return SubscriptionManagementOutcome.UNAVAILABLE

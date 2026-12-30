@@ -299,3 +299,69 @@ async def test_manual_stop_requires_provider_confirmation(
     else:
         assert result == Outcome.UNAVAILABLE
         assert (await _current(payment_db)).status == "active"
+
+
+@pytest.mark.parametrize("provider", ["telegram_stars", "stripe", "yookassa"])
+@pytest.mark.parametrize("kill", [True, False])
+async def test_pausing_sales_leaves_only_stops_and_respects_emergency_switch(
+    payment_db: async_sessionmaker[AsyncSession], settings: Settings, provider: str, kill: bool
+) -> None:
+    sub = await _scheduled(payment_db, provider)
+    await SubscriptionLifecycleService(payment_db).record_resumed(sub.user_id, sub.id)
+    stars = AsyncMock(spec=TelegramStarsSubscriptionControl)
+    stripe = AsyncMock(spec=SubscriptionGateway)
+    stripe.cancel_subscription.return_value = SubscriptionStateFact(
+        user_id=sub.user_id,
+        provider="stripe",
+        provider_subscription_id=sub.provider_subscription_id,
+        status="active",
+        current_period_start=sub.current_period_start,
+        current_period_end=sub.current_period_end,
+        cancel_at_period_end=True,
+    )
+    control = SubscriptionManagementService(
+        payment_db,
+        settings.model_copy(
+            update={
+                "billing_enabled": True,
+                "subscriptions_enabled": False,
+                "billing_kill_switch": kill,
+                "yookassa_recurring_enabled": False,
+            }
+        ),
+        {"stripe": stripe},
+        SubscriptionEventProcessor(payment_db, SubscriptionLifecycleService(payment_db), 3),
+        stars,
+    )
+    assert not control.can_resume
+    result = await control.cancel(sub.user_id, sub.id)
+    assert result == (Outcome.UNAVAILABLE if kill else Outcome.UPDATED)
+    if not kill:
+        assert await control.resume(sub.user_id, sub.id) == Outcome.UNAVAILABLE
+    stripe.resume_subscription.assert_not_awaited()
+    if not kill and provider == "telegram_stars":
+        stars.set_subscription_canceled.assert_awaited_once()
+        assert stars.set_subscription_canceled.await_args.kwargs == {"is_canceled": True}
+    else:
+        stars.set_subscription_canceled.assert_not_awaited()
+    assert stripe.cancel_subscription.await_count == int(not kill and provider == "stripe")
+    stored = await _current(payment_db)
+    assert stored.status == ("active" if kill else "cancel_at_period_end")
+
+
+@pytest.mark.parametrize(
+    "error", [TimeoutError, UnknownProviderOutcomeError, PermanentProviderError]
+)
+async def test_stars_manual_stop_failure_never_claims_success_and_retry_is_possible(
+    payment_db: async_sessionmaker[AsyncSession], settings: Settings, error: type[Exception]
+) -> None:
+    sub = await _scheduled(payment_db, "telegram_stars")
+    await SubscriptionLifecycleService(payment_db).record_resumed(sub.user_id, sub.id)
+    control, remote = _service(payment_db, settings, sub, enabled=False)
+    remote.side_effect = [error(), None]
+    assert await control.cancel(sub.user_id, sub.id) == Outcome.UNAVAILABLE
+    assert (await _current(payment_db)).status == "active"
+    assert await control.cancel(sub.user_id, sub.id) == Outcome.UPDATED
+    assert (await _current(payment_db)).status == "cancel_at_period_end"
+    assert remote.await_count == 2
+    assert all(call.kwargs == {"is_canceled": True} for call in remote.await_args_list)
