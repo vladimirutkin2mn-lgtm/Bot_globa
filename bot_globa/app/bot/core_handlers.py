@@ -41,6 +41,15 @@ from app.bot.keyboards import (
     readings_menu_keyboard,
     receipt_contact_keyboard,
 )
+from app.bot.privacy_confirmation import (
+    CONFIRM,
+    STALE,
+    DeletionStates,
+    consume_confirmation,
+    discard_confirmation,
+    prepare_confirmation,
+    private_owner,
+)
 from app.bot.scene_media import Scene
 from app.bot.screen import send_artifact, show_screen
 from app.bot.states import DailyHoroscopeStates, OnboardingStates, PaymentStates
@@ -58,7 +67,7 @@ from app.domain.reading_checkout_resume import parse_reading_resume_callback
 from app.services.checkout_service import CheckoutRejectedError, CheckoutService
 from app.services.credits_service import CreditsService
 from app.services.daily_horoscope import DailyHoroscopePreferenceService
-from app.services.data_deletion import DataDeletionService
+from app.services.data_deletion import DataDeletionOutcome, DataDeletionService
 from app.services.onboarding import OnboardingService, OnboardingStep, TelegramIdentity
 from app.services.payment_service import CheckoutOutcome, PaymentService
 from app.services.receipt_contact import InvalidReceiptContactError, validate_receipt_contact
@@ -561,22 +570,45 @@ async def privacy_back_to_consent(
 
 
 @router.callback_query(F.data == "privacy:delete_all")
-async def delete_all_prompt(callback: CallbackQuery, state: FSMContext) -> None:
+async def delete_all_prompt(
+    callback: CallbackQuery, state: FSMContext, onboarding: OnboardingService
+) -> None:
+    if not private_owner(callback):
+        await callback.answer(STALE, show_alert=True)
+        return
+    user = await onboarding.current_user(callback.from_user.id)
+    if user is None or user.privacy_status != "active":
+        await callback.answer(STALE, show_alert=True)
+        return
+    action = await prepare_confirmation(state, user.id)
     await callback.answer()
     if isinstance(callback.message, Message):
         await show_screen(
             callback.message,
             Scene.DELETE_ACCOUNT,
             texts.DELETE_ALL_PROMPT,
-            reply_markup=privacy_confirmation_keyboard(),
+            reply_markup=privacy_confirmation_keyboard(action),
             state=state,
         )
+
+
+@router.message(DeletionStates.confirming, F.text | F.caption)
+async def delete_all_text(message: Message, state: FSMContext) -> None:
+    if (
+        not message.from_user
+        or message.chat.type != "private"
+        or message.chat.id != message.from_user.id
+    ):
+        return
+    await state.clear()
+    await show_home(message, state, text="Удаление отменено. Текст сообщения не использован.")
 
 
 @router.callback_query(F.data.in_({"privacy:cancel", "privacy:menu"}))
 async def delete_all_cancel(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
     if isinstance(callback.message, Message):
+        await discard_confirmation(state)
         cancelled = callback.data == "privacy:cancel"
         if not cancelled and await state.get_state() is None:
             await show_home(callback.message, state)
@@ -590,16 +622,28 @@ async def delete_all_cancel(callback: CallbackQuery, state: FSMContext) -> None:
         )
 
 
-@router.callback_query(F.data == "privacy:confirm_all")
+@router.callback_query(F.data.startswith(CONFIRM))
 async def delete_all_confirm(
     callback: CallbackQuery,
     state: FSMContext,
     onboarding: OnboardingService,
     data_deletion: DataDeletionService,
 ) -> None:
+    if not private_owner(callback):
+        await callback.answer(STALE, show_alert=True)
+        return
     user = await onboarding.current_user(callback.from_user.id)
-    if user is not None:
-        await data_deletion.delete_account(user.id)
+    if (
+        user is None
+        or user.privacy_status != "active"
+        or not await consume_confirmation(state, callback.data, user.id)
+    ):
+        await callback.answer(STALE, show_alert=True)
+        return
+    outcome = await data_deletion.delete_account(user.id)
+    if outcome is not DataDeletionOutcome.DELETED:
+        await callback.answer(STALE, show_alert=True)
+        return
     await state.clear()
     await callback.answer()
     if isinstance(callback.message, Message):

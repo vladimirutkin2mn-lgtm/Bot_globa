@@ -72,9 +72,8 @@ def test_payment_success_returns_to_the_reading_that_started_checkout() -> None:
 
 
 def test_payment_success_rejects_untrusted_resume_callbacks() -> None:
-    keyboard = payment_success_keyboard("privacy:confirm_all")
-
-    assert _callbacks(keyboard) == ["menu:home"]
+    for action in ("privacy:confirm_all", "privacy:confirm_all:" + "a" * 32):
+        assert _callbacks(payment_success_keyboard(action)) == ["menu:home"]
 
 
 def test_stars_invoice_and_support_never_expose_the_credit_ledger() -> None:

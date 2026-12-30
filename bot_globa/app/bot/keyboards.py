@@ -203,24 +203,16 @@ def privacy_keyboard(destination: str | None = None) -> InlineKeyboardMarkup:
     return_label = "← Назад в меню" if destination is None else "← Назад к согласию"
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="Удалить все мои данные", callback_data="privacy:delete_all"
-                )
-            ],
+            [InlineKeyboardButton(text="Удалить аккаунт", callback_data="privacy:delete_all")],
             [InlineKeyboardButton(text=return_label, callback_data=return_callback)],
         ]
     )
 
 
-def privacy_confirmation_keyboard() -> InlineKeyboardMarkup:
+def privacy_confirmation_keyboard(action: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="Да, удалить безвозвратно", callback_data="privacy:confirm_all"
-                )
-            ],
+            [InlineKeyboardButton(text="Да, удалить безвозвратно", callback_data=action)],
             [InlineKeyboardButton(text="← Назад", callback_data="privacy:cancel")],
         ]
     )
