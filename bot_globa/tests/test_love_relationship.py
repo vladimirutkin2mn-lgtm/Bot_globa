@@ -78,9 +78,10 @@ def test_same_result_has_a_clear_reading_of_the_signals_without_unlocking_extra_
     assert all(text in full for text in (SIGNAL, CONDITION, SCENARIO, STEP, "24 часов"))
     assert "На что обратить внимание" in full
     assert "что-то изменилось" in full
-    # Neither the aspect nor the new continuation affordance applies to self-reflection.
+    # Both practices show the saved limit, but only Love suggests a relationship update.
     other = "\n".join(render_full(outcome, MYSTICAL_PSYCHOLOGIST_FLOW.copy))
-    assert UNKNOWN not in other and "что-то изменилось" not in other
+    assert other.count(UNKNOWN) == 1 and MYSTICAL_PSYCHOLOGIST_FLOW.copy.uncertainty_title in other
+    assert copy.uncertainty_title not in other and "что-то изменилось" not in other
     button = LOVE_ORACLE_FLOW.full_result_keyboard(outcome.reading_id).inline_keyboard[0][0]
     assert "изменилось" in button.text and button.callback_data == f"rfu:ask:{outcome.reading_id}"
 

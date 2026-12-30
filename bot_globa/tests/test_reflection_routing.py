@@ -139,3 +139,47 @@ def test_refusing_a_practice_is_not_a_request(question: str) -> None:
 )
 def test_mixed_or_substantive_questions_are_not_cancellations(question: str) -> None:
     assert accepts_question(_message(question), home=False)
+
+
+@pytest.mark.parametrize(
+    ("question", "practice", "topic"),
+    [
+        ("Как перестать себя грызть за то, что ушла с работы ради учёбы?", "psy", "work"),
+        ("Я уволился. Как мне перестать винить себя?", "psy", "work"),
+        ("До собеса час, а в голове пусто. Как взять себя в руки?", "psy", "work"),
+        ("Скоро собеседование. Как мне успокоиться?", "psy", "work"),
+        ("До собеса час, а в голове пусто. Как он пройдёт?", "tarot", "work"),
+        ("Он пропал на неделю. Почему я всё время проверяю телефон?", "psy", "repeating_pattern"),
+        ("Бывший зовёт. Откуда у меня эти качели?", "psy", "decision"),
+        ("Бывший зовёт. Почему я то хочу идти, то нет?", "psy", "decision"),
+        ("Бывший зовёт. Почему он то хочет встретиться, то нет?", "love", "boundaries"),
+        ("Как ему взять себя в руки после расставания?", "love", "boundaries"),
+        ("Хочу Таро. Как перестать корить себя из-за работы?", "tarot", "work"),
+        ("Не нужен Внутренний разбор. Как успокоиться перед собесом?", "tarot", "work"),
+    ],
+)
+def test_own_distress_or_an_external_outcome(question: str, practice: str, topic: str) -> None:
+    choice = choose_route(question)
+    assert (choice.flow.namespace, choice.topic, choice.clarify) == (practice, topic, False)
+
+
+@pytest.mark.parametrize(
+    ("question", "practice"),
+    [
+        ("Он пропал после свидания, я во всём себя обвиняю. Почему я так делаю?", "psy"),
+        ("После ссоры я корю себя. Отчего я так поступаю?", "psy"),
+        ("Меня трясёт перед собеседованием. Как мне справиться с тревогой?", "psy"),
+        ("Как справиться с волнением перед встречей с начальником?", "psy"),
+        ("Собеседование уже завтра. Как он справится с волнением?", "tarot"),
+        ("То хочу на встречу, то готова её отменить. Откуда во мне эти качели?", "psy"),
+        ("Он зовёт увидеться и исчезает. Почему я начинаю накручивать себя?", "psy"),
+        ("Она пишет, когда я отдаляюсь. Главное — почему я виню себя?", "psy"),
+        ("Я корю себя за ссору. Почему он не пишет?", "love"),
+        ("Я накручиваю себя, но главный вопрос — почему она пишет, когда я отдаляюсь?", "love"),
+        ("Я виню себя, но почему он каждый раз пропадает?", "love"),
+        ("Внутренний разбор. Я виню себя, но почему он пропадает?", "psy"),
+    ],
+)
+def test_last_question_distinguishes_distress_from_contact(question: str, practice: str) -> None:
+    choice = choose_route(question)
+    assert (choice.flow.namespace, choice.clarify) == (practice, False)

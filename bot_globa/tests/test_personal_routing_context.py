@@ -147,3 +147,60 @@ def test_affection_cannot_be_inferred_from_workplace_feedback_or_family() -> Non
 )
 def test_a_refused_spread_is_one_expression(refusal: str) -> None:
     assert other_practices(f"{refusal}, покажи гороскоп") == ()
+
+
+@pytest.mark.parametrize(
+    "comparison",
+    [
+        "Что будет, если соглашусь, а что — если откажусь?",
+        "Что изменится, если я откажусь, а если соглашусь?",
+        "Что будет, если пойду на встречу? А если не пойду?",
+    ],
+)
+def test_compare_my_options_without_overriding_a_chosen_practice(comparison: str) -> None:
+    question = f"Бывший зовёт встретиться, а я то хочу, то нет. {comparison}"
+    choice = choose_route(question)
+    assert (choice.flow.namespace, choice.topic, choice.clarify) == ("tarot", "decision", False)
+    assert route_within_practice(question, "tarot") == choice
+    for mode in ("love", "psy"):
+        direct = route_within_practice(question, mode)
+        assert direct is not None and direct.flow.namespace == mode
+    assert choose_route(f"Любовный оракул. {question}").flow.namespace == "love"
+    assert choose_route(f"Без Таро. {question}").flow.namespace == "love"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Бывший зовёт на встречу. Что будет, если он придёт, а если не придёт?",
+        "Бывший зовёт на встречу. Как он отреагирует, если соглашусь, а если откажусь?",
+        "Бывший зовёт на встречу. Что будет, если соглашусь? Он изменился?",
+        "Бывший угрожает. Что будет, если соглашусь, а что — если откажусь?",
+    ],
+)
+def test_another_person_or_a_boundary_is_not_a_choice_spread(question: str) -> None:
+    assert choose_route(question).flow.namespace == "love"
+
+
+@pytest.mark.parametrize(
+    ("question", "practice"),
+    [
+        ("Он сам зовёт увидеться, а в день встречи каждый раз исчезает. Почему?", "love"),
+        ("Она предлагает встретиться и каждый раз отменяет встречу. Как это понять?", "love"),
+        ("Не хочу прогноз на отношения. Что говорят его поступки, если он меня скрывает?", "love"),
+        ("Как понять её поведение в наших отношениях?", "love"),
+        ("Он прочитал и молчит второй день. Что это значит для наших отношений?", "love"),
+        ("Она не отвечает. Что это значит для этих отношений?", "love"),
+        ("Мой брат молчит. Что это значит для наших отношений?", "tarot"),
+        ("Брат сам зовёт увидеться, но каждый раз исчезает. Почему он так делает?", "tarot"),
+        ("Он предлагает встретиться на семейной встрече. Как это понять?", "tarot"),
+        ("Коллега сам зовёт увидеться. Почему он каждый раз отменяет встречу?", "tarot"),
+        ("Он предлагает встретиться и срывает деловую встречу. Как это понять?", "tarot"),
+        ("Отношения с начальником изменились. Что означают его поступки?", "tarot"),
+    ],
+)
+def test_meetings_respect_work_and_family_context(question: str, practice: str) -> None:
+    choice = choose_route(question)
+    assert choice.flow.namespace == practice
+    if practice == "love":
+        assert not choice.clarify

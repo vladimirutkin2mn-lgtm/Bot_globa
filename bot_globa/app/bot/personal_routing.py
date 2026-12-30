@@ -9,7 +9,7 @@ from app.bot.horoscope_flow import HOROSCOPE_FLOW
 from app.bot.horoscope_question import ASK_SCOPE, astrology_scope, other_practices
 from app.bot.persona_flow import ReadingFlow
 from app.bot.persona_flows import LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW, TAROT_FLOW
-from app.domain.love_oracle import asks_about_invitation
+from app.domain.love_oracle import asks_about_invitation, has_contact_boundary
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,12 +29,20 @@ def _words(pattern: str) -> re.Pattern[str]:
 _WORK = _words(
     r"работ\w*|сотрудни\w*|начальни\w*|руководител\w*|коллег\w*|карьер\w*|деньг\w*|денег|"
     r"финанс\w*|бизнес\w*|проект\w*|увол\w*|оф{1,2}ер\w*|должност\w*|повышени\w*|"
-    r"зарплат\w*|преми[ияюей]|собеседовани\w*|найм\w*|заказчик\w*|клиент\w*|свое дело|"
+    r"зарплат\w*|преми[ияюей]|собеседовани\w*|собес(?:а|у|е|ом|ы|ах|ов)?|"
+    r"найм\w*|заказчик\w*|клиент\w*|свое дело|(?:рабоч|делов)\w* встреч\w*|"
     r"тимлид\w*|ваканси\w*|распределени\w* задач|по смене|трудоустройств\w*"
 )
 _DECISION = _words(
     r"выб(?:ор\w*|ир\w*|ра\w*)|вариант\w*|решени\w*|решиться ли|стоит ли|"
     r"что лучше|что предпочесть|соглашаться ли|либо|или"
+)
+# Compare two actions by the user, not two guesses about a partner's behaviour.
+_MY_OPTION = r"если (?:я )?(?:не )?(?:соглашусь|откажусь|приму|отклоню|пойду|встречусь|поеду)"
+_TWO_OUTCOMES = re.compile(
+    rf"\bчто (?:будет|изменится|произойдет),? {_MY_OPTION}\b"
+    r"(?: \w+){0,5}[,.?]? (?:(?:а|и|или) )?(?:что (?:будет )?(?:[—–-] )?)?"
+    rf"{_MY_OPTION}\b(?: \w+){{0,5}}[.!?…]*$"
 )
 _REPEAT = _words(
     r"(?<!не )повторя\w*|снова|опять|каждый раз|раз за разом|в (?:второй|третий|очередной) раз|"
@@ -55,10 +63,12 @@ _BEHAVIOUR = _words(
     r"загораюсь|сбегаю|избегаю|закрываюсь|отказываюсь|нахожу (?:повод|причину|предлог) "
     r"(?:отказаться|сбежать|отступить)|по одному сценарию|одно и то же|не получается"
 )
-_WORK_SETTING = _words(r"планерк\w*|рабоч\w* (?:встреч\w*|созвон\w*|совещани\w*)")
+_WORK_SETTING = _words(r"планерк\w*|рабоч\w* (?:созвон\w*|совещани\w*)")
 _INNER_CONFLICT = _words(
     r"внутренн\w* (?:конфликт|противоречи)\w*|(?:часть меня|часть во мне)\b"
-    r"[^.!?]{1,100}\bдругая|меня разрывает между"
+    r"[^.!?]{1,100}\bдругая|меня разрывает между|"
+    r"(?:откуда|почему) (?:у меня|во мне) (?:(?:эти|такие) )?(?:эмоциональные )?качели|"
+    r"почему я то хочу\b[^.!?]{1,64}\bто (?:нет|не хочу)"
 )
 _WISH_AND_FEAR = _words(r"хочу\b[^.!?]{1,80}\bно (?:я )?(?:боюсь|мне страшно)")
 _RETREAT = _words(
@@ -68,11 +78,17 @@ _OTHER_INQUIRY = _words(
     r"(?:он|она|ему|ей|партнер\w*|муж|жена) (?:\w+ ){0,2}"
     r"(?:(?:понять|разобрать) (?:лучше )?себя|разобраться в себе)"
 )
+_BLAME = r"(?:грызть|винить|обвинять|корить|ругать)"
+_SELF_BLAME = r"(?:грызу|виню|обвиняю|корю|ругаю)"
 _SELF_INQUIRY = _words(
     r"(?:понять|разобрать) (?:лучше )?себя|разобраться в себе|"
     r"внутренн\w* рол\w*|(?:мою|свою) реакцию|"
     r"(?:почему|отчего) я (?:\w+ ){0,3}(?:реагирую|закрываюсь|молчу|злюсь|обижаюсь|боюсь|замираю)|"
     r"почему мне (?:так )?(?:трудно|сложно|страшно)|(?:почему|зачем) меня тянет \w+ть|"
+    rf"как (?:мне )?перестать (?:себя {_BLAME}|{_BLAME} себя)|"
+    rf"себя {_SELF_BLAME}|{_SELF_BLAME} себя|"
+    r"как (?:мне )?(?:взять себя в руки|успокоиться|собраться с мыслями)|"
+    r"как (?:мне )?справиться с (?:тревогой|волнением|переживаниями|паникой|страхом)|"
     r"(?:перестать|начинаю|продолжаю) (?:себя накручивать|накручивать себя)|накручиваю себя|"
     r"(?:прокручиваю|перебираю|разбираю) (?:\w+ ){0,3}в голове|"
     r"прокручиваю (?:\w+ ){0,2}(?:разговор|сказанное|слова)"
@@ -80,6 +96,7 @@ _SELF_INQUIRY = _words(
 _RELATIONSHIP = _words(r"отношени\w*")
 _NON_ROMANTIC = _words(
     r"мам\w*|пап\w*|отец|отц\w*|родител\w*|сын\w*|доч\w*|брат\w*|сестр\w*|"
+    r"семейн\w* встреч\w*|родственни\w*|бабушк\w*|дедушк\w*|"
     r"учител\w*|преподавател\w*|тренер\w*|врач\w*"
 )
 _CHANGED = _words(r"отношени\w*.{0,40}\bизмен(?:ил|ила|ились|илось|яется|яются)")
@@ -96,10 +113,12 @@ _CONTACT = _words(
     r"(?:на)?писа\w*|(?:на)?пиш\w*|ответи\w*|отвеча\w*|отвечу|"
     r"(?:по)?звон\w*|проявит\w*|связаться|первый шаг|переписк\w*|обща\w*|"
     r"помири\w*|примирени\w*|ссориться|разговар\w*|переводит тему|"
+    r"(?:зовет|предлагает|приглашает) (?:меня )?(?:встретиться|увидеться)|"
     r"(?:позва|пригласи)\w* (?:\w+ )?на свидани\w*|"
     r"(?:вернуть|сохранить) (?:\w+ ){0,3}(?:близость|нежность)|"
     r"пропада\w*|игнориру\w*|после ссоры"
 )
+_PARTNER_ACTION = _words(r"(?:его|ее) (?:поступк\w*|поведени\w*|действи\w*)")
 _PERSON = _words(r"он|она|ему|ей|него|нее|с ним|с ней|ко мне|пишет мне|мне пишет")
 _DIRECTION = _words(
     r"(?:будем|останемся|можем быть)(?: ли)?(?: мы)?(?: еще)? вместе|"
@@ -171,7 +190,7 @@ def _within(value: str, mode: str) -> RouteChoice | None:
         topic = "general_forecast"
     elif _WORK.search(value):
         topic = "work"
-    elif _DECISION.search(value):
+    elif _DECISION.search(value) or _TWO_OUTCOMES.search(value):
         topic = "decision"
     elif _REPEAT.search(value):
         topic = "repeating_pattern"
@@ -213,8 +232,12 @@ def choose_route(question: str) -> RouteChoice:
         not re.search(r"\bвнутренн\w* разбор\w*\b", value) or "reflection" in requested
     )
     # Let a final concrete request override an earlier description of a reaction.
-    focus = re.split(r"[.!?…] ", value)[-1]
+    focus = re.split(
+        r"[.!?…] |\b(?:главный вопрос|главное)[:, —–-]+|, но (?=(?:почему|зачем|как|что) )",
+        value,
+    )[-1]
     own_reaction = allow_reflection and has_reflection_context(value)
+    reflection_text = value
     if (
         own_reaction
         and focus != value
@@ -233,8 +256,11 @@ def choose_route(question: str) -> RouteChoice:
         )
     ):
         own_reaction = False
+        reflection_text = focus
     reflective = allow_reflection and bool(
-        own_reaction or _REFLECTION.search(value) or (repeat and _BEHAVIOUR.search(value))
+        own_reaction
+        or _REFLECTION.search(reflection_text)
+        or (repeat and _BEHAVIOUR.search(reflection_text))
     )
     # Do not infer romance from the words «Любовный оракул» in a refusal.
     if "love" not in requested and re.search(r"\bлюбовн\w+ оракул\w*\b", value):
@@ -277,6 +303,14 @@ def choose_route(question: str) -> RouteChoice:
             return RouteChoice(MYSTICAL_PSYCHOLOGIST_FLOW, "repeating_pattern")
         return RouteChoice(TAROT_FLOW, "work")
 
+    # An explicitly requested practice was handled above. Don't reintroduce
+    # a declined spread or treat a contact boundary as a choice of two paths.
+    if (
+        _TWO_OUTCOMES.search(value)
+        and not re.search(r"\b(?:таро|расклад\w*|карт\w*)\b", value)
+        and not has_contact_boundary(value)
+    ):
+        return RouteChoice(TAROT_FLOW, "decision")
     if reflective and repeat:
         return RouteChoice(MYSTICAL_PSYCHOLOGIST_FLOW, "repeating_pattern")
     if _NON_ROMANTIC.search(value) and not couple:
@@ -284,6 +318,15 @@ def choose_route(question: str) -> RouteChoice:
             return RouteChoice(MYSTICAL_PSYCHOLOGIST_FLOW, _reflection_topic(value))
         if relationship:
             return RouteChoice(TAROT_FLOW, "general_forecast", clarify=True)
+    if relationship and (
+        _PARTNER_ACTION.search(value)
+        or (
+            _PERSON.search(value)
+            and re.search(r"\b(?:молчит|замолчал[аи]?|не отвечает)\b", value)
+            and re.search(r"\bдля (?:наших|этих) отношений\b", focus)
+        )
+    ):
+        return RouteChoice(LOVE_ORACLE_FLOW, _love_topic(value))
     if (
         couple
         or _DIRECTION.search(value)

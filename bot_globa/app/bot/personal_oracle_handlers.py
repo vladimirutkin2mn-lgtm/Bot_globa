@@ -459,8 +459,12 @@ async def receive_personal_question(
     horoscope_questions: HoroscopeQuestionServices,
     oracle_analytics: OracleProductAnalytics | None = None,
     needs_home_hint: bool = False,
+    needs_privacy_hint: bool = False,
 ) -> None:
     if message.from_user is None:
+        return
+    if needs_privacy_hint:
+        await message.answer(PRIVACY_HINT)
         return
     if needs_home_hint:
         await show_screen(

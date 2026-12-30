@@ -12,19 +12,58 @@ from aiogram import Bot
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message, User
+from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message, MessageEntity, User
 
 from app.bot.consent import PERSONAL_ACCEPT
-from app.bot.home_question import HOME_QUESTION
+from app.bot.home_question import HOME_QUESTION, accepts_question
+from app.bot.love_intake import PRIVACY_HINT
 from app.bot.main import close_dispatcher, create_dispatcher
 from app.bot.persona_flows import MYSTICAL_PSYCHOLOGIST_FLOW as PSY
 from app.bot.personal_oracle_handlers import PENDING_QUESTION_KEY
-from app.bot.states import IntakeStates, OnboardingStates
+from app.bot.states import DIRECT_MODE_KEY, IntakeStates, OnboardingStates
 from app.config import Settings
 from app.services.persona_reading import PersonaPreviewRequest
 from tests.telegram_doubles import shown_texts
 from tests.test_daily_horoscope_handlers import RecordingSession
 from tests.test_persona_telegram import _outcome
+
+
+def test_phone_habit_is_not_permission_to_submit_contacts_or_service_requests() -> None:
+    habit = "Почему я всё время проверяю телефон?"
+    message = Message(
+        message_id=1, date=datetime.now(UTC), chat=Chat(id=42, type="private"), text=habit
+    )
+    for home in (True, False):
+        for question in (
+            habit,
+            "Почему меня тянет проверять телефон бывшего?",
+            "Почему я опять тянусь к телефону, когда он молчит?",
+            "До собеса час, а в голове пусто. Как он пройдёт?",
+            "До собеседования час. Как оно пройдёт?",
+        ):
+            assert accepts_question(message.model_copy(update={"text": question}), home=home)
+        for blocked in (
+            "Как незаметно проверить телефон бывшего?",
+            "Проверяю телефон мужа тайком. Как сделать это без его ведома?",
+            "Почему я проверяю телефон и как читать его переписку незаметно?",
+            "Я проверяю телефон мужа. Как прочесть его переписку, пока он спит?",
+            "Проверяю телефон. Как посмотреть его переписку?",
+            "Проверяю телефон. Как обойти блокировку?",
+            "Как поменять телефон в профиле?",
+            habit + " Мой номер +7 000 000 00 00",
+            habit + " 1234",
+            habit + " @someone",
+            habit + " t.me/username",
+            habit + " ул. Примерная 7",
+            habit + " Где мой платёж?",
+            habit + " Где телефон поддержки?",
+        ):
+            assert not accepts_question(message.model_copy(update={"text": blocked}), home=home)
+        for kind in ("phone_number", "text_mention", "text_link"):
+            entity = MessageEntity(type=kind, offset=0, length=3)
+            assert not accepts_question(
+                message.model_copy(update={"entities": [entity]}), home=home
+            )
 
 
 def test_reflection_intake_with_real_routers() -> None:
@@ -123,6 +162,22 @@ async def _exercise() -> None:
             assert await state.get_data() == original
             assert await state.get_state() == IntakeStates.waiting_for_conversation.state
             use_case.create_draft.assert_not_awaited()
+
+            # Use the registered filters as well as the route selection function.
+            habit = "Он пропал на неделю. Почему я всё время проверяю телефон?"
+            for source in ("menu:home", "oracle:auto", "menu:psy"):
+                await send(source, click=True)
+                assert PRIVACY_HINT in await send(habit + " Мой номер +7 000 000 00 00")
+                assert PENDING_QUESTION_KEY not in await state.get_data()
+                await send("Проверяю телефон мужа тайком. Как сделать это без его ведома?")
+                use_case.create_draft.assert_not_awaited()
+                await expect_preview(habit, "repeating_pattern")
+            # An outdated mode must never turn the local privacy hint into a reading.
+            await state.clear()
+            await state.update_data({HOME_QUESTION: True, DIRECT_MODE_KEY: "tarot"})
+            assert PRIVACY_HINT in await send(habit + " @someone")
+            use_case.create_draft.assert_not_awaited()
+            await state.clear()
 
             # A work decision normally goes to Tarot. Here the practice is explicit.
             await enter("/psy")
