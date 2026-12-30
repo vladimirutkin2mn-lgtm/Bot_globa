@@ -61,6 +61,7 @@ class PaymentReconciliationSweeper:
                 await session.scalars(
                     select(PaymentOrder)
                     .where(
+                        PaymentOrder.mode.in_(("one_time", "subscription_initial")),
                         PaymentOrder.status.in_(("creating", "pending")),
                         PaymentOrder.provider.in_(self._supported),
                         PaymentOrder.updated_at <= cutoff,
@@ -87,14 +88,21 @@ class PaymentReconciliationSweeper:
         *,
         wake_existing: bool = False,
     ) -> bool:
-        key = f"reconcile:{order.id}"
+        if order.mode == "subscription_initial":
+            key = f"subscription:checkout:reconcile:{order.id}"
+            job_type = "subscription_checkout_reconcile"
+        elif order.mode == "one_time":
+            key = f"reconcile:{order.id}"
+            job_type = "payment_reconciliation"
+        else:
+            return False
         job = await session.scalar(
             select(BillingJob).where(BillingJob.idempotency_key == key).with_for_update()
         )
         if job is None:
             session.add(
                 BillingJob(
-                    job_type="payment_reconciliation",
+                    job_type=job_type,
                     provider=order.provider,
                     object_type="payment_order",
                     object_id=str(order.id),

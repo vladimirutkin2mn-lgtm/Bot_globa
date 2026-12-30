@@ -13,6 +13,7 @@ from app.db.session import create_engine, create_session_factory
 from app.deployment import DeploymentSettings, get_deployment_settings
 from app.logging import configure_logging
 from app.services.credits_service import CreditsService
+from app.services.deletion_renewals import expire_recipients
 from app.services.retention import RetentionResult, cleanup_expired_source
 from app.services.subscription_credit_expiry import ExpirySweepResult, expire_closed_periods
 
@@ -32,6 +33,7 @@ async def run_once(
     settings: Settings | None = None,
 ) -> MaintenanceResult:
     """Run one bounded retention iteration and settle any closed subscription period."""
+    await expire_recipients(sessions, deployment.maintenance_batch_size)
     async with sessions() as session:
         retention = await cleanup_expired_source(
             session,

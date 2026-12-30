@@ -150,7 +150,9 @@ class OracleDependencyMiddleware(BaseMiddleware):
             data["analysis_price"] = self._settings.reading_full_price_credits
             data["analytics"] = self._analytics
             data["numa_product_analytics"] = self._numa_product_analytics
-            data["data_deletion"] = DataDeletionService(session, self._analytics)
+            data["data_deletion"] = DataDeletionService(
+                session, self._analytics, renewal_cipher=cipher
+            )
             data["daily_horoscopes"] = daily_horoscopes
             data["daily_snapshots"] = daily_snapshots
             data["daily_share_themes"] = self._daily_share_themes

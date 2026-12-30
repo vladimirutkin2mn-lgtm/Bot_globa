@@ -16,16 +16,19 @@ from app.logging import configure_logging
 from app.providers.analytics import DiscardingAnalyticsClient
 from app.providers.payments.base import PaymentProviderName
 from app.providers.payments.composition import create_payment_components
+from app.providers.payments.stripe_gateway import StripeGateway
 from app.providers.payments.telegram_stars import TELEGRAM_STARS_PROVIDER
 from app.providers.payments.yookassa_gateway import YooKassaGateway
 from app.providers.payments.yookassa_subscription_gateway import YooKassaSubscriptionGateway
 from app.services.billing_job_worker import BillingJobWorker
 from app.services.billing_outbox_service import BillingOutboxWorker
 from app.services.checkout_service import ReceiptContactCipher
+from app.services.deletion_renewals import DeletionRenewalWorker
 from app.services.payment_completion_service import PaymentCompletionService
 from app.services.payment_reconciliation_service import PaymentReconciliationSweeper
 from app.services.purchase_notification_service import PurchaseNotificationWorker
 from app.services.refund_reconciliation_service import RefundReconciliationService
+from app.services.sensitive_content import AESGCMSensitiveContentCipher, decode_configured_key
 from app.services.subscription_event_processor import SubscriptionEventProcessor
 from app.services.subscription_lifecycle import SubscriptionLifecycleService
 
@@ -72,6 +75,18 @@ async def run(settings: Settings | None = None, stop: asyncio.Event | None = Non
         subscription_gateways[PaymentProviderName.YOOKASSA.value] = YooKassaSubscriptionGateway(
             sessions, resolved, yookassa
         )
+    # Disabling new subscriptions must not hide existing renewals. Respect the
+    # global stop for mutations and hand missing adapters to reconciliation.
+    allow_stops = resolved.billing_enabled and not resolved.billing_kill_switch
+    stripe = components.gateways.get(PaymentProviderName.STRIPE)
+    stops = DeletionRenewalWorker(
+        sessions,
+        AESGCMSensitiveContentCipher(
+            decode_configured_key(resolved.content_encryption_key.get_secret_value())
+        ),
+        stripe if allow_stops and isinstance(stripe, StripeGateway) else None,
+        components.telegram_stars if allow_stops else None,
+    )
     completion = PaymentCompletionService(sessions, resolved.app_env == "production")
     lifecycle = SubscriptionLifecycleService(sessions)
     subscription_processor = SubscriptionEventProcessor(
@@ -139,6 +154,7 @@ async def run(settings: Settings | None = None, stop: asyncio.Event | None = Non
                 worked = await jobs.run_once(worker_id)
                 worked = await outbox.run_once(worker_id) or worked
                 worked = await purchase_notifications.run_once() or worked
+                worked = await stops.run_once() or worked
                 _touch_billing_worker_heartbeat()
             except asyncio.CancelledError:
                 raise

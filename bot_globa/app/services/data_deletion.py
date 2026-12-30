@@ -39,6 +39,8 @@ from app.db.reading_story_models import (
 )
 from app.domain.reading import ReadingAccess, ReadingStatus
 from app.providers.analytics import AnalyticsClient
+from app.services.deletion_renewals import record_renewal_stops
+from app.services.sensitive_content import SensitiveContentCipher
 
 logger = logging.getLogger(__name__)
 
@@ -55,9 +57,11 @@ class DataDeletionService:
         session: AsyncSession,
         analytics: AnalyticsClient,
         *,
+        renewal_cipher: SensitiveContentCipher | None = None,
         _after_user_lock_for_test: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self.session, self.analytics = session, analytics
+        self._renewal_cipher = renewal_cipher
         self._after_user_lock_for_test = _after_user_lock_for_test
 
     async def delete_analysis(self, analysis_id: UUID, user_id: UUID) -> DataDeletionOutcome:
@@ -88,7 +92,12 @@ class DataDeletionService:
 
     async def delete_account(self, user_id: UUID) -> DataDeletionOutcome:
         now = datetime.now(UTC)
-        user = await self.session.scalar(select(User).where(User.id == user_id).with_for_update())
+        user = await self.session.scalar(
+            select(User)
+            .where(User.id == user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         if user is None:
             return DataDeletionOutcome.NOT_FOUND
         if self._after_user_lock_for_test is not None:
@@ -156,6 +165,8 @@ class DataDeletionService:
                 .order_by(ProviderWebhookEvent.id)
                 .with_for_update()
             )
+        # The user row serializes deletion with renewals and provider-resume intents.
+        await record_renewal_stops(self.session, user, now, self._renewal_cipher)
         analyses = list(
             (
                 await self.session.scalars(

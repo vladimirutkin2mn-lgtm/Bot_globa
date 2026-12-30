@@ -73,12 +73,12 @@ async def _exercise() -> None:
             patch.object(CallbackQuery, "answer", AsyncMock()) as answer,
         ):
             await click("privacy:delete_all")
-            old = (await state.get_data())["privacy_delete_action"]
+            old = (await state.get_data())["privacy_delete_action_v2"]
             await click("privacy:menu")
             await click(old)
             deletion.delete_account.assert_not_awaited()
             await click("privacy:delete_all")
-            fresh = (await state.get_data())["privacy_delete_action"]
+            fresh = (await state.get_data())["privacy_delete_action_v2"]
             await click(old)
             deletion.delete_account.assert_not_awaited()
             await click(fresh)
@@ -99,11 +99,11 @@ async def _exercise() -> None:
             state = FSMContext(MemoryStorage(), StorageKey(bot.id, actor.id, actor.id))
             for _ in range(5):
                 await click("privacy:delete_all")
-            assert (await state.get_data()).get("privacy_delete_action")
+            assert (await state.get_data()).get("privacy_delete_action_v2")
             answer.reset_mock()
             await click("privacy:cancel")
             answer.assert_awaited_once_with(texts.RATE_LIMITED, show_alert=True)
-            assert "privacy_delete_action" not in await state.get_data()
+            assert "privacy_delete_action_v2" not in await state.get_data()
             deletion.delete_account.assert_awaited_once()
 
             actor = actor.model_copy(update={"id": 733})
@@ -114,7 +114,7 @@ async def _exercise() -> None:
                 await state.set_data({"topic": "decision"})
                 await click("menu:privacy")
                 await click("privacy:delete_all")
-                assert (await state.get_data()).get("privacy_delete_action")
+                assert (await state.get_data()).get("privacy_delete_action_v2")
                 message = Message(
                     message_id=3,
                     date=datetime.now(UTC),
@@ -157,7 +157,7 @@ async def _exercise() -> None:
                 await click("privacy:delete_all")
                 data = await state.get_data()
                 assert set(data) == {
-                    "privacy_delete_action",
+                    "privacy_delete_action_v2",
                     "privacy_delete_owner",
                     "privacy_delete_until",
                 }
@@ -188,10 +188,10 @@ async def _exercise() -> None:
                     await click("privacy:cancel")
                 else:
                     await state.update_data(privacy_delete_until=0)
-                    await click(data["privacy_delete_action"])
+                    await click(data["privacy_delete_action_v2"])
                 assert await state.get_state() is None
                 assert await state.get_data() == {}
-                await click(data["privacy_delete_action"])
+                await click(data["privacy_delete_action_v2"])
                 deletion.delete_account.assert_awaited_once()
     finally:
         await close_dispatcher(dp)

@@ -13,7 +13,8 @@ from aiogram.types import CallbackQuery, Message, TelegramObject
 
 CONFIRM = "privacy:confirm_all"
 STALE = "Подтверждение уже не действует. Откройте «Приватность и удаление» заново."
-_ACTION = "privacy_delete_action"
+# Invalidate prompts that predate the renewal and temporary Stars routing notice.
+_ACTION = "privacy_delete_action_v2"
 _OWNER = "privacy_delete_owner"
 _UNTIL = "privacy_delete_until"
 _LIFETIME_SECONDS = 5 * 60

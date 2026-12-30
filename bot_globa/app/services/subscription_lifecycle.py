@@ -502,14 +502,18 @@ class SubscriptionLifecycleService:
                 return CancellationOutcome.ALREADY_TERMINAL
             subscription.status = "cancel_at_period_end"
             subscription.cancel_at = cancel_at
-            session.add(
-                BillingOutboxEvent(
+            # A resume followed by another stop in this period has the same event
+            # key. Reapply the stop without duplicating the outbox event.
+            await session.execute(
+                pg_insert(BillingOutboxEvent)
+                .values(
                     aggregate_type="subscription",
                     aggregate_id=str(subscription.id),
                     event_type="subscription_cancel_scheduled",
                     payload={"effective_at": cancel_at.isoformat()},
                     idempotency_key=f"subscription_cancel_scheduled:{subscription.id}:{cancel_at.isoformat()}",
                 )
+                .on_conflict_do_nothing(index_elements=["idempotency_key"])
             )
             return CancellationOutcome.UPDATED
 

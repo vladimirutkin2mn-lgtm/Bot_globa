@@ -22,9 +22,14 @@ from app.providers.payments.subscription_gateway import (
     CreateSubscriptionCheckout,
     SubscriptionGateway,
 )
-from app.services.checkout_service import CheckoutRejectedError, ReceiptContactCipher
+from app.services.checkout_service import (
+    CheckoutRejectedError,
+    ReceiptContactCipher,
+    lock_one_time_checkout,
+)
 from app.services.payment_completion_service import PaymentCompletionService
 from app.services.refund_reconciliation_service import RefundReconciliationService
+from app.services.subscription_checkout_service import lock_subscription_checkout
 from app.services.subscription_event_processor import SubscriptionEventProcessor
 
 logger = logging.getLogger(__name__)
@@ -139,10 +144,19 @@ class BillingJobWorker:
             provider = order.provider
             checkout = order.provider_checkout_id
             order_id = order.id
+            mode = order.mode
+        # Older sweepers also enqueued generic jobs for subscription checkouts.
+        if mode == "subscription_initial":
+            await self._process_subscription_checkout(job_id, claim_id, order_id)
+            return
+        if mode != "one_time":
+            raise PermanentProviderError("unsupported_checkout_mode")
         if provider not in self._gateways:
             raise PermanentProviderError("unsupported_provider")
         if not checkout:
-            checkout = await self._retry_checkout_creation(order_id)
+            checkout = await self._retry_checkout_creation(order_id, job_id, claim_id)
+        if not checkout:
+            return
         payment = await self._gateways[provider].fetch_payment(checkout)
         await self._completion.complete_claimed(job_id, claim_id, order_id, payment)
 
@@ -179,7 +193,9 @@ class BillingJobWorker:
             raise PermanentProviderError("unsupported_provider")
         checkout = order.provider_checkout_id
         if not checkout:
-            checkout = await self._retry_checkout_creation(order.id)
+            checkout = await self._retry_checkout_creation(order.id, job_id, claim_id)
+        if not checkout:
+            return
         payment = await self._gateways[provider].fetch_payment(checkout)
         await self._completion.complete_claimed(job_id, claim_id, order.id, payment)
 
@@ -218,18 +234,80 @@ class BillingJobWorker:
     async def _process_subscription_checkout(
         self, job_id: UUID, claim_id: UUID, order_id: UUID
     ) -> None:
-        async with self._sessions() as session:
-            order = await session.get(PaymentOrder, order_id)
-            if order is None or order.mode != "subscription_initial":
-                raise PermanentProviderError()
+        async with self._sessions.begin() as session:
+            order = await self._claimed_checkout(session, order_id, job_id, claim_id)
+            if order is None:
+                return
             provider = order.provider
+            attempt = order.checkout_creation_attempt_id
             checkout_id = order.provider_checkout_id
+            request = None if checkout_id else self._subscription_checkout_request(order)
         gateway, processor = self._subscription_components(provider)
+        if request:
+            try:
+                hosted = await gateway.create_subscription_checkout(request)
+            except (UnknownProviderOutcomeError, PermanentProviderError):
+                # A failure from the previous attempt must not move a new order to review.
+                async with self._sessions.begin() as session:
+                    order = await self._claimed_checkout(session, order_id, job_id, claim_id)
+                    if order is None or order.checkout_creation_attempt_id != attempt:
+                        return
+                raise
+            async with self._sessions.begin() as session:
+                order = await self._claimed_checkout(session, order_id, job_id, claim_id)
+                if order is None or order.checkout_creation_attempt_id != attempt:
+                    return
+                if order.provider_checkout_id and order.provider_checkout_id != hosted.checkout_id:
+                    raise PermanentProviderError("checkout_identity_mismatch")
+                if order.status != "creating":
+                    return
+                order.provider_checkout_id = checkout_id = hosted.checkout_id
+                order.checkout_url = hosted.url
+                order.provider_status = hosted.status
+                order.checkout_expires_at = hosted.expires_at
+                order.provider_live_mode = hosted.live_mode
+                order.status = "pending"
         if not checkout_id:
-            checkout_id = await self._retry_subscription_checkout_creation(order_id, gateway)
+            raise PermanentProviderError("missing_checkout")
         fact = await gateway.fetch_subscription_event("checkout.session.completed", checkout_id)
+        async with self._sessions.begin() as session:
+            order = await self._claimed_checkout(session, order_id, job_id, claim_id)
+            if (
+                order is None
+                or order.provider_checkout_id != checkout_id
+                or order.checkout_creation_attempt_id != attempt
+            ):
+                return
         await processor.apply(fact)
         await self._complete_claim(job_id, claim_id)
+
+    @staticmethod
+    async def _claimed_checkout(
+        session: AsyncSession, order_id: UUID, job_id: UUID, claim_id: UUID
+    ) -> PaymentOrder | None:
+        order = await lock_subscription_checkout(session, order_id)
+        job = await session.get(BillingJob, job_id, with_for_update=True)
+        if (
+            job is None
+            or job.status != "claimed"
+            or job.claim_id != claim_id
+            or job.lease_until is None
+            or job.lease_until <= datetime.now(UTC)
+            or job.job_type not in {"subscription_checkout_reconcile", "payment_reconciliation"}
+            or job.object_id != str(order_id)
+        ):
+            return None
+        if order is None or order.provider != job.provider:
+            raise PermanentProviderError("subscription_checkout_unavailable")
+        if order.status not in {"creating", "pending"}:
+            # A webhook already settled the order during the provider request.
+            job.status = "completed"
+            job.claim_id = None
+            job.lease_until = None
+            return None
+        if order.status == "pending" and not order.provider_checkout_id:
+            raise PermanentProviderError("missing_checkout")
+        return order
 
     def _subscription_components(
         self, provider: str
@@ -281,11 +359,33 @@ class BillingJobWorker:
                 event.processed_at = datetime.now(UTC)
             return True
 
-    async def _retry_checkout_creation(self, order_id: UUID) -> str:
-        async with self._sessions() as session:
-            order = await session.get(PaymentOrder, order_id)
-            if not order:
-                raise PermanentProviderError()
+    @staticmethod
+    async def _one_time_retry(
+        session: AsyncSession, order_id: UUID, job_id: UUID, claim_id: UUID
+    ) -> PaymentOrder:
+        order = await lock_one_time_checkout(session, order_id)
+        job = await session.get(BillingJob, job_id, with_for_update=True)
+        if (
+            order is None
+            or order.status not in {"creating", "pending"}
+            or job is None
+            or job.status != "claimed"
+            or job.claim_id != claim_id
+            or job.lease_until is None
+            or job.lease_until <= datetime.now(UTC)
+            or order.provider != job.provider
+        ):
+            raise PermanentProviderError("checkout_unavailable")
+        return order
+
+    async def _retry_checkout_creation(
+        self, order_id: UUID, job_id: UUID, claim_id: UUID
+    ) -> str | None:
+        async with self._sessions.begin() as session:
+            order = await self._one_time_retry(session, order_id, job_id, claim_id)
+            if order.provider_checkout_id:
+                return order.provider_checkout_id
+            attempt = order.checkout_creation_attempt_id
             snapshot = order.commercial_snapshot
             contact = None
             if order.encrypted_receipt_contact:
@@ -308,11 +408,18 @@ class BillingJobWorker:
                 contact,
             )
             provider = order.provider
-        hosted = await self._gateways[provider].create_checkout(request)
+        try:
+            hosted = await self._gateways[provider].create_checkout(request)
+        except (UnknownProviderOutcomeError, PermanentProviderError):
+            async with self._sessions.begin() as session:
+                order = await self._one_time_retry(session, order_id, job_id, claim_id)
+                if order.checkout_creation_attempt_id != attempt:
+                    return None
+            raise
         async with self._sessions.begin() as session:
-            order = await session.get(PaymentOrder, order_id, with_for_update=True)
-            if not order:
-                raise PermanentProviderError()
+            order = await self._one_time_retry(session, order_id, job_id, claim_id)
+            if order.checkout_creation_attempt_id != attempt:
+                return None
             if order.provider_checkout_id and order.provider_checkout_id != hosted.checkout_id:
                 order.status, order.failure_code = "manual_review", "checkout_identity_mismatch"
                 order.encrypted_receipt_contact = None
@@ -326,57 +433,79 @@ class BillingJobWorker:
             order.encrypted_receipt_contact = None
         return hosted.checkout_id
 
-    async def _retry_subscription_checkout_creation(
-        self, order_id: UUID, gateway: SubscriptionGateway
-    ) -> str:
-        async with self._sessions() as session:
-            order = await session.get(PaymentOrder, order_id)
-            if order is None:
-                raise PermanentProviderError()
-            snapshot = order.commercial_snapshot
-            request = CreateSubscriptionCheckout(
-                user_id=order.user_id,
-                order_id=order.id,
-                product_code=order.product_code,
-                product_version=order.product_version,
-                amount_minor=order.amount_minor,
-                currency=order.currency,
-                credits=order.credits,
-                price_reference=str(snapshot.get("price_reference", "")),
-                market=order.market,
-                consent_version=str(snapshot.get("consent_version", "")),
-                idempotency_key=order.idempotency_key or "",
-                success_url=f"{self._public_base_url}/payments/return/{order.checkout_token}",
-                cancel_url=f"{self._public_base_url}/payments/return/{order.checkout_token}",
+    def _subscription_checkout_request(self, order: PaymentOrder) -> CreateSubscriptionCheckout:
+        snapshot = order.commercial_snapshot
+        return CreateSubscriptionCheckout(
+            user_id=order.user_id,
+            order_id=order.id,
+            product_code=order.product_code,
+            product_version=order.product_version,
+            amount_minor=order.amount_minor,
+            currency=order.currency,
+            credits=order.credits,
+            price_reference=str(snapshot.get("price_reference", "")),
+            market=order.market,
+            consent_version=str(snapshot.get("consent_version", "")),
+            idempotency_key=order.idempotency_key or "",
+            success_url=f"{self._public_base_url}/payments/return/{order.checkout_token}",
+            cancel_url=f"{self._public_base_url}/payments/return/{order.checkout_token}",
+        )
+
+    @staticmethod
+    async def _lock_failure_target(
+        session: AsyncSession, job_id: UUID, claim_id: UUID
+    ) -> tuple[BillingJob | None, PaymentOrder | None]:
+        # Match deletion and payment completion: order -> job -> webhook. Discover
+        # the target without locking or caching the job, then recheck the claim.
+        target = (
+            await session.execute(
+                select(BillingJob.job_type, BillingJob.object_id).where(
+                    BillingJob.id == job_id, BillingJob.claim_id == claim_id
+                )
             )
-        hosted = await gateway.create_subscription_checkout(request)
-        async with self._sessions.begin() as session:
-            order = await session.get(PaymentOrder, order_id, with_for_update=True)
-            if order is None:
-                raise PermanentProviderError()
-            if order.provider_checkout_id and order.provider_checkout_id != hosted.checkout_id:
-                order.status = "manual_review"
-                order.failure_code = "checkout_identity_mismatch"
-                raise PermanentProviderError("checkout_identity_mismatch")
-            order.provider_checkout_id = hosted.checkout_id
-            order.checkout_url = hosted.url
-            order.provider_status = hosted.status
-            order.checkout_expires_at = hosted.expires_at
-            order.provider_live_mode = hosted.live_mode
-            order.status = "pending"
-        return hosted.checkout_id
+        ).one_or_none()
+        if target is None:
+            return None, None
+        kind, object_id = target
+        order = None
+        if kind in {"payment_reconciliation", "subscription_checkout_reconcile"}:
+            order = await session.get(PaymentOrder, UUID(object_id), with_for_update=True)
+        elif kind == "webhook_processing":
+            order = await session.scalar(
+                select(PaymentOrder)
+                .where(
+                    ProviderWebhookEvent.id == UUID(object_id),
+                    PaymentOrder.provider == ProviderWebhookEvent.provider,
+                    (PaymentOrder.provider_checkout_id == ProviderWebhookEvent.provider_object_id)
+                    | (PaymentOrder.provider_payment_id == ProviderWebhookEvent.provider_object_id),
+                )
+                .order_by(PaymentOrder.id)
+                .with_for_update(of=PaymentOrder)
+            )
+        job = await session.get(BillingJob, job_id, with_for_update=True)
+        if (
+            job is None
+            or job.claim_id != claim_id
+            or job.status != "claimed"
+            or job.lease_until is None
+            or job.lease_until <= datetime.now(UTC)
+            or job.job_type != kind
+            or job.object_id != object_id
+        ):
+            return None, None
+        return job, order
 
     async def _retry(self, job_id: UUID, claim_id: UUID, code: str) -> None:
         async with self._sessions.begin() as session:
-            job = await session.get(BillingJob, job_id, with_for_update=True)
-            if not job or job.claim_id != claim_id:
+            job, order = await self._lock_failure_target(session, job_id, claim_id)
+            if job is None:
                 return
             job.last_error_code, job.claimed_by, job.lease_until = code, None, None
             job.claim_id = None
             if job.attempt_count >= self._max:
                 job.status = "manual_review"
                 job.last_error_code = "retry_exhausted"
-                await self._mark_related_manual(session, job, "retry_exhausted")
+                await self._mark_related_manual(session, job, order, "retry_exhausted")
             else:
                 job.status = "pending"
                 job.available_at = datetime.now(UTC) + timedelta(
@@ -385,18 +514,17 @@ class BillingJobWorker:
 
     async def _manual(self, job_id: UUID, claim_id: UUID, code: str) -> None:
         async with self._sessions.begin() as session:
-            job = await session.get(BillingJob, job_id, with_for_update=True)
-            if job and job.claim_id == claim_id:
+            job, order = await self._lock_failure_target(session, job_id, claim_id)
+            if job is not None:
                 job.status, job.last_error_code, job.lease_until = "manual_review", code, None
                 job.claim_id = None
-                await self._mark_related_manual(session, job, code)
+                await self._mark_related_manual(session, job, order, code)
 
     @staticmethod
-    async def _mark_related_manual(session: AsyncSession, job: BillingJob, code: str) -> None:
-        order: PaymentOrder | None = None
-        if job.job_type in {"payment_reconciliation", "subscription_checkout_reconcile"}:
-            order = await session.get(PaymentOrder, UUID(job.object_id), with_for_update=True)
-        elif job.job_type == "refund_reconciliation":
+    async def _mark_related_manual(
+        session: AsyncSession, job: BillingJob, order: PaymentOrder | None, code: str
+    ) -> None:
+        if job.job_type == "refund_reconciliation":
             refund = await session.get(RefundRequest, UUID(job.object_id), with_for_update=True)
             if refund is not None and refund.status not in {"succeeded", "failed"}:
                 refund.status = "manual_review"
@@ -405,18 +533,17 @@ class BillingJobWorker:
             event = await session.get(
                 ProviderWebhookEvent, UUID(job.object_id), with_for_update=True
             )
-            if event is not None:
-                event.status = "manual_review"
-                event.last_error_code = code
-                order = await session.scalar(
-                    select(PaymentOrder)
-                    .where(
-                        PaymentOrder.provider == event.provider,
-                        (PaymentOrder.provider_checkout_id == event.provider_object_id)
-                        | (PaymentOrder.provider_payment_id == event.provider_object_id),
-                    )
-                    .with_for_update()
-                )
+            if event is None:
+                return
+            event.status = "manual_review"
+            event.last_error_code = code
+            if (
+                order is None
+                or order.provider != event.provider
+                or event.provider_object_id
+                not in (order.provider_checkout_id, order.provider_payment_id)
+            ):
+                return
         if order is not None and order.status in {"creating", "pending"}:
             order.status = "manual_review"
             order.failure_code = code
