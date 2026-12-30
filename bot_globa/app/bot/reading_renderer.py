@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 from app.bot.conversion_hooks import (
     DEFAULT_READING_HOOK,
+    REPEATED_OFFER,
     ConversionHookCopy,
     render_grounded_hook,
 )
@@ -19,6 +20,7 @@ from app.bot.typography import quote
 from app.domain.conversion_experiment import ConversionHookVariant, FreePreviewVariant
 from app.domain.love_oracle import advises_no_contact
 from app.domain.reading import SymbolOrientation
+from app.domain.reading_depth import adds_text, reading_adds_detail
 from app.domain.reading_generation import ReadingSymbolContext
 from app.domain.reading_result import ReadingResult
 from app.services.persona_reading import PersonaPreviewOutcome
@@ -28,6 +30,15 @@ TELEGRAM_LIMIT = 4096
 TARGET_CHUNK = 3600
 
 NO_CONTACT_OFFER = "<i>В полном разборе — что можно сделать самостоятельно.</i>"
+
+# Only replace a standalone description of an image. A qualifier attached to
+# the same sentence may carry a separate warning and must survive verbatim.
+_IMAGE_DISCLAIMER = re.compile(
+    r"^(?:[^.!?…\n;:,]{1,80} [—–-] (?:образ|метафора)\b"
+    r"|(?:образ|метафора) [^.!?…\n;:,]{1,80} [—–-] )"
+    r"[^.!?…\n;:]{0,180}?\bне диагноз\b(?: (?:твоим|вашим) [а-яё-]+)?(?:[.!?…]+|$)",
+    re.IGNORECASE,
+)
 
 REVEAL_TITLE = "Открываю карты"
 REVEAL_CLOSING = "Читаю расклад…"
@@ -54,6 +65,7 @@ class ReadingCopy:
     preview_step_title: str = "Небольшой шаг"
     micro_opening_title: str = ""
     show_uncertainty: bool = False
+    plain_preview_limit: str = ""
     conditions_title: str = "Условия"
     session_tip: str = ""
     position_titles: Mapping[str, str] = field(default_factory=dict)
@@ -81,10 +93,16 @@ def _drawn_cards(copy: ReadingCopy, symbols: Sequence[ReadingSymbolContext]) -> 
     )
 
 
-def _append_uncertainty(sections: list[str], result: ReadingResult, copy: ReadingCopy) -> None:
-    """Keep the limit of an interpretation next to the claim in both preview arms."""
-    if copy.show_uncertainty and result.uncertainty_note != result.opening:
-        sections.append(f"<b>{copy.uncertainty_title}</b>\n{quote(result.uncertainty_note)}")
+def _append_uncertainty(
+    sections: list[str], result: ReadingResult, copy: ReadingCopy, *, preview: bool = True
+) -> None:
+    """A preview may not include the pattern that explains a named metaphor."""
+    note = result.uncertainty_note
+    if not copy.show_uncertainty or note == result.opening:
+        return
+    if preview and copy.plain_preview_limit:
+        note = _IMAGE_DISCLAIMER.sub(copy.plain_preview_limit, note, count=1)
+    sections.append(f"<b>{copy.uncertainty_title}</b>\n{quote(note)}")
 
 
 def render_preview(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> tuple[str, ...]:
@@ -135,7 +153,10 @@ def _render_complete_preview(
         invitation = (
             "В полном разборе — толкование остальных карт. " if len(result.symbols) > 1 else ""
         )
-    sections.append(f"<b>{copy.preview_step_title}:</b>\n{quote(result.practical_step)}")
+    if adds_text(result.practical_step, result.opening):
+        sections.append(f"<b>{copy.preview_step_title}:</b>\n{quote(result.practical_step)}")
+    if not reading_adds_detail(result, FreePreviewVariant.COMPLETE):
+        return preview_chunks((*sections, REPEATED_OFFER), outcome.action)
     sections.append(
         f"<i>{invitation}После открытия разбор сохранится. "
         "Его можно перечитать без повторного списания.</i>"
@@ -162,13 +183,8 @@ def _render_baseline_preview(
         f"<b>{quote(result.title)}</b>",
     ]
     theme = quote(result.opening)
-    if result.patterns and result.patterns[0] != result.opening:
-        pattern = quote(result.patterns[0])
-        theme = (
-            f"{theme}\n\n{pattern}"
-            if outcome.symbols or advises_no_contact(result.opening)
-            else f"{pattern}\n\n{theme}"
-        )
+    if result.patterns and adds_text(result.patterns[0], result.opening):
+        theme += f"\n\n{quote(result.patterns[0])}"
     sections.append(f"<b>{copy.main_theme_title}:</b> {theme}")
     _append_uncertainty(sections, result, copy)
     if outcome.symbols:
@@ -182,15 +198,10 @@ def render_micro_preview(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> t
     """Give later readings one compact signal without repeating the full free answer."""
 
     result = _completed_result(outcome)
-    # In a reflection the first pattern may only name the trigger. Preserve
-    # the explanation instead, without adding a second signal or a paid step.
-    insight = result.opening
     protect_lead = advises_no_contact(result.opening)
-    if not copy.micro_opening_title and result.patterns and not protect_lead:
-        insight = result.patterns[0]
     title = copy.micro_opening_title or copy.main_theme_title
     sections = [_heading(copy.preview_title, copy, outcome.symbols)]
-    sections.append(f"<b>{title}</b> — {quote(insight)}")
+    sections.append(f"<b>{title}</b> — {quote(result.opening)}")
     if outcome.symbols:
         drawn = " · ".join(
             f"{quote(item.display_name)} "
@@ -198,14 +209,18 @@ def render_micro_preview(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> t
             for item in outcome.symbols
         )
         sections.append(f"<b>Карты:</b> {drawn}\n<i>↑ прямая · ↓ перевёрнутая</i>")
-    if result.possible_scenarios and not protect_lead:
+    scenario = result.possible_scenarios[0].scenario
+    if not protect_lead and adds_text(scenario, result.opening):
         label = _micro_scenario_label(
             outcome.conversion_variant, multiple=len(result.possible_scenarios) > 1
         )
-        sections.append(f"<b>{label}</b>\n{quote(result.possible_scenarios[0].scenario)}")
-        sections.append("<i>В полном разборе — условия и практический шаг.</i>")
-    else:
+        sections.append(f"<b>{label}</b>\n{quote(scenario)}")
+    if not reading_adds_detail(result, None):
+        sections.append(REPEATED_OFFER)
+    elif protect_lead:
         sections.append(NO_CONTACT_OFFER)
+    else:
+        sections.append("<i>В полном разборе — условия и практический шаг.</i>")
     return preview_chunks(tuple(sections), outcome.action)
 
 
@@ -241,7 +256,7 @@ def render_full(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> tuple[str,
             f"<b>{label}:</b>\n" + "\n".join(f"• {quote(value)}" for value in result.patterns)
         )
 
-    _append_uncertainty(sections, result, copy)
+    _append_uncertainty(sections, result, copy, preview=False)
     scenarios = []
     for index, scenario in enumerate(result.possible_scenarios, start=1):
         number = f"<b>Сценарий {index}:</b> "
@@ -284,8 +299,9 @@ def _locked_hook(
     symbol_set_code: str | None,
     variant: ConversionHookVariant,
 ) -> str:
+    has_detail = reading_adds_detail(result, FreePreviewVariant.BASELINE)
     if advises_no_contact(result.opening):
-        return NO_CONTACT_OFFER
+        return NO_CONTACT_OFFER if has_detail else REPEATED_OFFER
     hook = copy.hook
     if symbol_set_code is not None:
         hook = next(
@@ -295,7 +311,16 @@ def _locked_hook(
     details: tuple[str, ...] = ()
     if result.symbols:
         details = ("толкование карты" if len(result.symbols) == 1 else "толкование каждой карты",)
-    return render_grounded_hook(result.possible_scenarios, hook, variant, details=details)
+    return render_grounded_hook(
+        result.possible_scenarios,
+        hook,
+        variant,
+        details=details,
+        has_detail=has_detail,
+        show_scenario=adds_text(
+            result.possible_scenarios[0].scenario, result.opening, *result.patterns[:1]
+        ),
+    )
 
 
 def reveal_progress(revealed: int, total: int) -> str:

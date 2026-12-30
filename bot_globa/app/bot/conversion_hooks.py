@@ -13,6 +13,10 @@ from typing import Protocol
 from app.bot.typography import quote
 from app.domain.conversion_experiment import ConversionHookVariant
 
+REPEATED_OFFER = (
+    "<i>В рекомендациях нет новых подробностей. После открытия можно задать уточняющие вопросы.</i>"
+)
+
 
 class HookScenario(Protocol):
     """The read-only scenario surface shared by Reading and Astrology results."""
@@ -50,6 +54,8 @@ def render_grounded_hook(
     variant: ConversionHookVariant = ConversionHookVariant.A,
     *,
     details: tuple[str, ...] = (),
+    show_scenario: bool = True,
+    has_detail: bool = True,
 ) -> str:
     """Create one of three truth-grounded hook layouts.
 
@@ -72,6 +78,10 @@ def render_grounded_hook(
     if variant is ConversionHookVariant.C:
         items = [*details, *copy.unlock_lines, *conditions, *alternative]
     unlock = [f"<b>{quote(copy.unlock_title)}</b>", *(f"• {quote(line)}" for line in items)]
+    if not has_detail:
+        unlock = [REPEATED_OFFER]
+    if not show_scenario:
+        return "\n".join(unlock)
     if variant is ConversionHookVariant.B:
         return "\n".join([*unlock, "", title, scenario])
     return "\n".join([title, scenario, "", *unlock])

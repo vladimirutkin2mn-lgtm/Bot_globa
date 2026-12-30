@@ -141,7 +141,8 @@ def test_micro_preview_gives_one_signal_without_the_paid_sections() -> None:
     text = "\n".join(chunks)
 
     assert "Быстрый взгляд" in text
-    assert "Separate urgency from importance." in text
+    assert "A bounded reflective explanation." in text
+    assert "Separate urgency from importance." not in text
     assert "развлекательная практика" not in text
     # One validated scenario creates the open loop; its conditions and action stay paid.
     assert SCENARIO in text

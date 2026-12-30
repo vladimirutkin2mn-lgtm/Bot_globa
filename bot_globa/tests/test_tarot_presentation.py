@@ -92,7 +92,8 @@ async def test_reveal_and_replay_keep_role_card_and_interpretation_together(
         assert generated.result.possible_scenarios[0].conditions[0] not in text
     assert first.count("Трактовка номер") == 1 and "Трактовка номер 1." in first
     assert baseline.index(generated.result.opening) < baseline.index(copy.drawn_symbols_title)
-    assert micro.index(generated.result.patterns[0]) < micro.index("Карты:")
+    assert micro.index(generated.result.opening) < micro.index("Карты:")
+    assert generated.result.patterns[0] not in micro
     assert "Сценарий 1" not in full
     assert POSITION_TITLES[layout.positions[0]] in first
     assert generated.result.practical_step in first

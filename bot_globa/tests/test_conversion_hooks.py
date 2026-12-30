@@ -100,7 +100,7 @@ def test_micro_preview_keeps_one_grounded_open_loop_compact() -> None:
 
     rendered = "\n".join(render_micro_preview(outcome, TAROT_FLOW.copy))
 
-    assert result.patterns[0] in rendered
+    assert result.opening in rendered and result.patterns[0] not in rendered
     assert result.possible_scenarios[0].scenario in rendered
     assert result.possible_scenarios[0].conditions[0] not in rendered
     assert result.practical_step not in rendered

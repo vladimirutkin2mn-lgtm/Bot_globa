@@ -13,6 +13,7 @@ from app.domain.horoscope import (
     validate_astrology_reading_semantics,
     visible_astrology_texts,
 )
+from app.domain.reading_depth import DEPTH_REPAIR, REPEATED_DETAIL
 from app.services.horoscope_storage import deserialize_horoscope
 from app.services.presentation_limits import clamp_presentation
 from app.services.reading_output_safety import (
@@ -118,9 +119,9 @@ class HoroscopeResultValidator:
 
         issue_lines = "\n".join(f"- {issue}" for issue in error.issues[:20])
         suffix = f"\nDetected issues:\n{issue_lines}" if issue_lines else ""
-        safety_instruction = ""
+        correction = DEPTH_REPAIR if REPEATED_DETAIL in error.issues else ""
         if error.code == "unsafe_output":
-            safety_instruction = (
+            correction = (
                 " Remove guaranteed outcomes, exact future dates, third-party mind reading, "
                 "diagnoses, professional directions, violence, stalking, fear-based upsells "
                 "and dependency-inducing language. Use conditional reflection instead."
@@ -131,5 +132,5 @@ class HoroscopeResultValidator:
             "supplied limitations. Do not write planet names, zodiac signs, houses, ascendant "
             "labels or degree values in narrative text. Do not add Markdown, commentary or "
             "extra fields."
-            f"{safety_instruction}{suffix}"
+            f"{correction}{suffix}"
         )
