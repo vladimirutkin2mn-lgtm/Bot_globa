@@ -288,21 +288,29 @@ def payment_success_keyboard(resume_callback: str | None = None) -> InlineKeyboa
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def payment_methods_back_button(product_code: str) -> InlineKeyboardButton:
+def _checkout_callback(action: str, token: str | None) -> str:
+    return f"{action}:{token}" if token else action
+
+
+def payment_methods_back_button(
+    product_code: str, token: str | None = None
+) -> InlineKeyboardButton:
     """Return from a provider-specific step to the methods for the same purchase."""
 
     return InlineKeyboardButton(
         text="← Назад к способам оплаты",
-        callback_data=f"credits:buy:{product_code}",
+        callback_data=_checkout_callback(f"credits:buy:{product_code}", token),
     )
 
 
-def checkout_keyboard(url: str, product_code: str) -> InlineKeyboardMarkup:
+def checkout_keyboard(
+    url: str, product_code: str, token: str | None = None
+) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="Открыть оплату", url=url)],
             [InlineKeyboardButton(text="Обновить доступ", callback_data="credits:refresh")],
-            [payment_methods_back_button(product_code)],
+            [payment_methods_back_button(product_code, token)],
         ]
     )
 
@@ -313,6 +321,7 @@ def payment_market_keyboard(
     catalog: BillingCatalog,
     settings: Settings,
     recurring: bool = False,
+    token: str | None = None,
 ) -> InlineKeyboardMarkup:
     """Offer only the routes that can actually complete this purchase."""
 
@@ -330,17 +339,20 @@ def payment_market_keyboard(
                 [
                     InlineKeyboardButton(
                         text=f"Telegram Stars · {stars.amount_minor} ⭐",
-                        callback_data=f"credits:stars:{product_code}",
+                        callback_data=_checkout_callback(f"credits:stars:{product_code}", token),
                     )
                 ]
             )
+    card_token = None if recurring else token
     if settings.yookassa_enabled and (not recurring or settings.yookassa_recurring_enabled):
         ru = catalog.resolve_product_offer(product_code, BillingMarket.RU, "RUB")
         rows.append(
             [
                 InlineKeyboardButton(
                     text=f"Россия · {format_user_price(ru.amount_minor, ru.currency)}",
-                    callback_data=f"credits:offer:{product_code}:RU:RUB",
+                    callback_data=_checkout_callback(
+                        f"credits:offer:{product_code}:RU:RUB", card_token
+                    ),
                 )
             ]
         )
@@ -354,7 +366,9 @@ def payment_market_keyboard(
                 [
                     InlineKeyboardButton(
                         text=f"Stripe · {price}",
-                        callback_data=f"credits:offer:{product_code}:INTERNATIONAL:{currency}",
+                        callback_data=_checkout_callback(
+                            f"credits:offer:{product_code}:INTERNATIONAL:{currency}", card_token
+                        ),
                     )
                 ]
             )
@@ -373,25 +387,25 @@ def has_payment_routes(keyboard: InlineKeyboardMarkup) -> bool:
     )
 
 
-def receipt_contact_keyboard(product_code: str) -> InlineKeyboardMarkup:
+def receipt_contact_keyboard(product_code: str, token: str | None = None) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [payment_methods_back_button(product_code)],
+            [payment_methods_back_button(product_code, token)],
             [InlineKeyboardButton(text="Отменить покупку", callback_data="credits:receipt:cancel")],
         ]
     )
 
 
-def checkout_creating_keyboard(product_code: str) -> InlineKeyboardMarkup:
+def checkout_creating_keyboard(product_code: str, token: str | None = None) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
                     text="Обновить статус",
-                    callback_data=f"credits:buy:{product_code}",
+                    callback_data=_checkout_callback(f"credits:buy:{product_code}", token),
                 )
             ],
-            [payment_methods_back_button(product_code)],
+            [payment_methods_back_button(product_code, token)],
         ]
     )
 
@@ -400,16 +414,19 @@ def checkout_unavailable_keyboard(
     product_code: str,
     market: str,
     currency: str,
+    token: str | None = None,
 ) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
                     text="Повторить",
-                    callback_data=f"credits:offer:{product_code}:{market}:{currency}",
+                    callback_data=_checkout_callback(
+                        f"credits:offer:{product_code}:{market}:{currency}", token
+                    ),
                 )
             ],
-            [payment_methods_back_button(product_code)],
+            [payment_methods_back_button(product_code, token)],
             [InlineKeyboardButton(text="← Назад к пакетам", callback_data="menu:balance")],
         ]
     )

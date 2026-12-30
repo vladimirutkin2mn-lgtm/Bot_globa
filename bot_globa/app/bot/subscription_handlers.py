@@ -40,12 +40,14 @@ router = Router(name="subscriptions")
 def subscription_market_keyboard(
     catalog: BillingCatalog,
     settings: Settings,
+    token: str | None = None,
 ) -> InlineKeyboardMarkup:
     return payment_market_keyboard(
         "subscription_monthly",
         catalog=catalog,
         settings=settings,
         recurring=True,
+        token=token,
     )
 
 
@@ -191,6 +193,7 @@ async def balance_and_subscription_screen(
     )
 
 
+@router.callback_query(F.data.startswith("credits:buy:subscription_monthly:"))
 @router.callback_query(F.data == "credits:buy:subscription_monthly")
 async def choose_subscription_market(
     callback: CallbackQuery,
@@ -226,8 +229,11 @@ async def choose_subscription_market(
             state=state,
         )
         return
-    await select_checkout_reading(callback.message, state, "subscription_monthly")
-    keyboard = subscription_market_keyboard(billing_catalog, billing_settings)
+    back_token = (callback.data or "").removeprefix("credits:buy:").partition(":")[2]
+    token = await select_checkout_reading(
+        callback.message, state, "subscription_monthly", back_token
+    )
+    keyboard = subscription_market_keyboard(billing_catalog, billing_settings, token)
     if not billing_settings.subscriptions_enabled or not has_payment_routes(keyboard):
         # Distinguish "only the recurring rail is off" from "the shop is off": offering the
         # other products is a way forward in the first case and a dead end in the second.

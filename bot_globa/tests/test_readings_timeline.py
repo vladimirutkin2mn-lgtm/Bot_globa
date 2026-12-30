@@ -8,6 +8,8 @@ import pytest
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup
 
 from app.bot import reading_story_handlers as stories
+from app.bot.reading_story_context import story_question_callback
+from app.bot.reading_story_continuation_handlers import continue_story
 from app.domain.reading_history import ReadingHistoryChoice, ReadingHistoryChoicePage
 from app.domain.reading_story import ReadingStoryView
 from app.services.reading_followup import ReadingFollowUpResultView, ReadingFollowUpStatus
@@ -164,4 +166,32 @@ async def test_failed_counter_keeps_paid_readings_openable_and_checks_next_item(
     buttons = ui.buttons()
     assert buttons[f"tarot:history:open:{first.reading_id}"].startswith("🔓")
     assert buttons[f"tarot:history:open:{second.reading_id}"].startswith("🟢")
+    ui.chat.service.ask.assert_not_awaited()
+
+
+async def test_folder_check_failure_drops_old_input_and_offers_folder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ui = Timeline(monkeypatch)
+    item = _choice(0)
+    story = ReadingStoryView(uuid4(), "Тема", (item.reading_id,), _NOW, _NOW)
+    ui.store.get.return_value = story
+    ui.history.ready_metadata.return_value = (item,)
+    await ui.chat.state.set_data({"reading_id": str(uuid4())})
+    ui.chat.service.inspect.side_effect = RuntimeError("failed")
+    callback = CallbackQuery(
+        id="cb",
+        chat_instance="chat",
+        from_user=_USER,
+        message=_message(),
+        data=story_question_callback(story.id, item.reading_id),
+    )
+    await continue_story(
+        callback, ui.chat.state, ui.chat.onboarding, ui.store, ui.history, ui.chat.service
+    )
+    assert not (await ui.chat.state.get_data()).get("reading_id")
+    last = ui.chat.text.await_args_list[-1]
+    assert "Не удалось проверить" in last.args[0]
+    rows = last.kwargs["reply_markup"].inline_keyboard
+    assert any(b.callback_data == f"stories:open:{story.id}:0" for row in rows for b in row)
     ui.chat.service.ask.assert_not_awaited()

@@ -150,11 +150,15 @@ async def test_refund_reservation_excludes_the_session_from_the_offer(payment_db
     offers = ReadingOffers(payment_db, PRICE)
     rid = uuid4()
     assert await offers.for_preview(user_id, rid, Visibility.PREVIEW) is ReadingAction.USE_SESSION
+    credits = CreditsService(payment_db)
+    assert await credits.balance(user_id, exclude_reserved=True) == PRICE
     refunds = RefundService(payment_db, settings(), {"stripe": CapabilityGateway()})  # type: ignore[dict-item]
     assert (
         await refunds.request_refund(user_id, order_id, PRICE)
     ).outcome is RefundRequestOutcome.CREATED
     assert await offers.for_preview(user_id, rid, Visibility.PREVIEW) is ReadingAction.BUY
+    assert await credits.balance(user_id) == PRICE
+    assert await credits.balance(user_id, exclude_reserved=True) == 0
 
 
 @pytest.mark.postgres

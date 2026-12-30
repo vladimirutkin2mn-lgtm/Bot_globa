@@ -51,6 +51,7 @@ from app.services.reading_followup import (
     ReadingFollowUpView,
 )
 from app.services.reading_service import ReadingService
+from app.services.reading_session import inspect_for_display
 
 logger = logging.getLogger(__name__)
 
@@ -164,10 +165,8 @@ class ReadingFollowUpHandlers:
             return
         # Even a failed check must not leave another reading waiting for a question.
         await state.clear()
-        try:
-            current = await reading_followups.inspect(reading_id, user.id)
-        except Exception:
-            logger.warning("reading_followup_check_failed")
+        current = await inspect_for_display(reading_followups, reading_id, user.id)
+        if current is None:
             await callback.message.answer(
                 "Не удалось проверить уточнения. Попробуйте ещё раз. Вопрос не потрачен.",
                 reply_markup=_retry_keyboard(reading_id, label="Проверить уточнения"),
@@ -277,10 +276,8 @@ class ReadingFollowUpHandlers:
             return
         reading_id, story_id = target
         # Retry only the original versioned button. Never substitute a newer answer.
-        try:
-            current = await reading_followups.inspect(reading_id, user.id)
-        except Exception:
-            logger.warning("reading_followup_replay_check_failed")
+        current = await inspect_for_display(reading_followups, reading_id, user.id)
+        if current is None:
             await message.answer(
                 "Не удалось проверить доступ к ответу. Нажмите ту же кнопку ещё раз."
             )

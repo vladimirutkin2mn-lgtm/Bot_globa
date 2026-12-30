@@ -18,7 +18,7 @@ from aiogram.types import (
 
 from app.bot import texts
 from app.bot.consent import ensure_consent
-from app.bot.core_handlers import bind_stars_order, confirmed_stars_resume
+from app.bot.core_handlers import bind_stars_order, checkout_token, confirmed_stars_resume
 from app.bot.keyboards import (
     payment_methods_back_button,
     payment_success_keyboard,
@@ -82,8 +82,10 @@ def _invoice_description(invoice: TelegramStarsInvoice) -> str:
     return f"{invoice.title}.{suffix}"[:255]
 
 
-def _payment_methods_keyboard(product_code: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[[payment_methods_back_button(product_code)]])
+def _payment_methods_keyboard(product_code: str, token: str | None) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[payment_methods_back_button(product_code, token)]]
+    )
 
 
 @router.callback_query(F.data.startswith("credits:stars:"))
@@ -109,23 +111,25 @@ async def create_stars_invoice(
     user = await onboarding.current_user(callback.from_user.id)
     if user is None:
         return
-    product_code = (callback.data or "").removeprefix("credits:stars:")
+    product_code, _, raw_token = (callback.data or "").removeprefix("credits:stars:").partition(":")
     try:
         invoice = await telegram_stars.create_invoice(user.id, product_code)
     except TelegramStarsRejectedError:
+        token = checkout_token(await state.get_data(), product_code, raw_token)
         await show_screen(
             callback.message,
             Scene.CHECKOUT_UNAVAILABLE,
             "Оплата звёздами сейчас недоступна. Попробуйте позже.",
-            reply_markup=_payment_methods_keyboard(product_code),
+            reply_markup=_payment_methods_keyboard(product_code, token),
             state=state,
         )
         return
 
     # A pending order can be shown again from a different reading of the same SKU.
     # Only its original issue can establish the target.
-    if not invoice.reused:
-        await bind_stars_order(state, product_code, invoice.order_id)
+    token = await bind_stars_order(
+        state, product_code, invoice.order_id, raw_token, reused=invoice.reused
+    )
     description = _invoice_description(invoice)
     if invoice.subscription_period is not None:
         link = await bot.create_invoice_link(
@@ -145,7 +149,7 @@ async def create_stars_invoice(
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[
                     [InlineKeyboardButton(text=f"Оплатить {invoice.amount} ⭐", url=link)],
-                    [payment_methods_back_button(product_code)],
+                    [payment_methods_back_button(product_code, token)],
                 ]
             ),
             state=state,
@@ -158,7 +162,7 @@ async def create_stars_invoice(
         f"Счёт на {invoice.amount} ⭐ откроется следующим сообщением. "
         "Доступ откроется только после подтверждения Telegram. "
         "До оплаты прочитайте /terms; подтверждая счёт, вы принимаете условия.",
-        reply_markup=_payment_methods_keyboard(product_code),
+        reply_markup=_payment_methods_keyboard(product_code, token),
         state=state,
     )
     await bot.send_invoice(
@@ -171,7 +175,7 @@ async def create_stars_invoice(
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
                 [InlineKeyboardButton(text=f"Оплатить {invoice.amount} ⭐", pay=True)],
-                [payment_methods_back_button(product_code)],
+                [payment_methods_back_button(product_code, token)],
             ]
         ),
     )

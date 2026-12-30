@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
@@ -120,19 +121,27 @@ def state(monkeypatch: pytest.MonkeyPatch) -> FSMContext:
     return FSMContext(MemoryStorage(), StorageKey(bot_id=5, chat_id=1, user_id=1))
 
 
-async def _invoice(
+def _button(markup: InlineKeyboardMarkup, prefix: str) -> str:
+    return next(
+        b.callback_data
+        for row in markup.inline_keyboard
+        for b in row
+        if b.callback_data and b.callback_data.startswith(prefix)
+    )
+
+
+async def _methods(
     state: FSMContext,
     settings: Settings,
     resume: str | None,
-    *,
     product: str = "reading_single",
-    order: UUID = _ORDER,
-    reused: bool = False,
-    back: bool = False,
-) -> None:
+    back: InlineKeyboardMarkup | None = None,
+) -> InlineKeyboardMarkup:
     settings = settings.model_copy(
         update={
             "billing_enabled": True,
+            "stripe_enabled": True,
+            "yookassa_enabled": True,
             "subscriptions_enabled": True,
             "telegram_stars_enabled": True,
             "telegram_stars_amount_reading_single": 40,
@@ -141,16 +150,14 @@ async def _invoice(
         }
     )
     catalog = BillingCatalog(settings)
-    callback, onboarding, bot, stars = AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
+    callback, onboarding = AsyncMock(), AsyncMock()
     callback.from_user = User(id=1, first_name="Test", is_bot=False)
-    callback.data = f"credits:buy:{product}"
+    callback.data = _button(back, "credits:buy:") if back else f"credits:buy:{product}"
     callback.message = Message(
         message_id=1,
         date=datetime.now(UTC),
         chat=Chat(id=1, type="private"),
-        reply_markup=keyboards.receipt_contact_keyboard(product)
-        if back
-        else keyboards.products_keyboard(catalog, settings, resume_callback=resume),
+        reply_markup=back or keyboards.products_keyboard(catalog, settings, resume_callback=resume),
     )
     onboarding.current_user.return_value = SimpleNamespace(id=uuid4())
     subscription = product == "subscription_monthly"
@@ -160,7 +167,38 @@ async def _invoice(
         )
     else:
         await core_handlers.buy_credits(callback, state, onboarding, None, catalog, settings, 30)
-    callback.data = f"credits:stars:{product}"
+    module = subscription_handlers if subscription else core_handlers
+    screen = cast("AsyncMock", vars(module)["show_screen"])
+    markup = screen.await_args_list[-1].kwargs["reply_markup"]
+    for row in markup.inline_keyboard:
+        for button in row:
+            assert len((button.callback_data or "").encode()) <= 64
+    return cast("InlineKeyboardMarkup", markup)
+
+
+async def _invoice(
+    state: FSMContext,
+    settings: Settings,
+    resume: str | None,
+    *,
+    product: str = "reading_single",
+    order: UUID = _ORDER,
+    reused: bool = False,
+    methods: InlineKeyboardMarkup | None = None,
+    legacy: bool = False,
+) -> InlineKeyboardMarkup:
+    methods = methods or await _methods(state, settings, resume, product)
+    subscription = product == "subscription_monthly"
+    callback, onboarding, bot, stars = AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
+    callback.message = Message(
+        message_id=1,
+        date=datetime.now(UTC),
+        chat=Chat(id=1, type="private"),
+        reply_markup=methods,
+    )
+    callback.from_user = User(id=1, first_name="Test", is_bot=False)
+    callback.data = f"credits:stars:{product}" if legacy else _button(methods, "credits:stars:")
+    onboarding.current_user.return_value = SimpleNamespace(id=uuid4())
     stars.create_invoice.return_value = SimpleNamespace(
         order_id=order,
         payload=stars_payload(order),
@@ -172,7 +210,9 @@ async def _invoice(
     )
     bot.create_invoice_link.return_value = "https://example.test/invoice"
     await telegram_stars_handlers.create_stars_invoice(callback, state, bot, onboarding, stars, 30)
-    stars.create_invoice.assert_awaited_once()
+    stars.create_invoice.assert_awaited_once_with(onboarding.current_user.return_value.id, product)
+    screen = cast("AsyncMock", vars(telegram_stars_handlers)["show_screen"])
+    return cast("InlineKeyboardMarkup", screen.await_args_list[-1].kwargs["reply_markup"])
 
 
 async def _receipt(
@@ -223,14 +263,84 @@ async def _receipt(
 async def test_stars_preserves_target_on_back_reuse_and_replay(
     monkeypatch: pytest.MonkeyPatch, state: FSMContext, settings: Settings
 ) -> None:
-    await _invoice(state, settings, _RESUME)
-    await _invoice(state, settings, None, reused=True, back=True)
+    first = await _invoice(state, settings, _RESUME)
+    methods = await _methods(state, settings, None, back=first)
+    await _invoice(state, settings, None, reused=True, methods=methods)
     await _receipt(monkeypatch, state, _RESUME)
     await _receipt(monkeypatch, state, _RESUME, replay=True)
     await state.update_data(payment_resume_callback=_OTHER)
     await _receipt(monkeypatch, state, None, replay=True)
     await state.clear()
     await _receipt(monkeypatch, state, None, replay=True)
+
+
+@pytest.mark.parametrize("product", ["reading_single", "subscription_monthly"])
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_old_stars_method_does_not_bind_a_new_invoice_to_the_latest_story(
+    monkeypatch: pytest.MonkeyPatch,
+    state: FSMContext,
+    settings: Settings,
+    product: str,
+    legacy: bool,
+) -> None:
+    first = await _methods(state, settings, _RESUME, product)
+    await _methods(state, settings, _OTHER, product)
+    await _invoice(state, settings, None, product=product, methods=first, legacy=legacy)
+    await _receipt(monkeypatch, state, None, subscription=product == "subscription_monthly")
+
+
+async def test_old_stars_method_cannot_inherit_a_reused_invoice(
+    monkeypatch: pytest.MonkeyPatch, state: FSMContext, settings: Settings
+) -> None:
+    first = await _methods(state, settings, _RESUME)
+    await _invoice(state, settings, _OTHER)
+    await _invoice(state, settings, None, methods=first, reused=True)
+    await _receipt(monkeypatch, state, None)
+
+
+@pytest.mark.parametrize("receipt", [False, True])
+@pytest.mark.parametrize("source", ["current", "old", "legacy"])
+async def test_card_target_belongs_to_selected_method_screen(
+    state: FSMContext, settings: Settings, receipt: bool, source: str
+) -> None:
+    first = await _methods(state, settings, _RESUME)
+    current = await _methods(state, settings, _OTHER)
+    prefix = (
+        "credits:offer:reading_single:RU:RUB"
+        if receipt
+        else "credits:offer:reading_single:INTERNATIONAL:EUR"
+    )
+    markup = first if source == "old" else current
+    callback, onboarding, checkout = AsyncMock(), AsyncMock(), AsyncMock()
+    callback.from_user = User(id=1, first_name="Test", is_bot=False)
+    callback.message = Message(
+        message_id=1,
+        date=datetime.now(UTC),
+        chat=Chat(id=1, type="private"),
+        reply_markup=markup,
+    )
+    callback.data = prefix if source == "legacy" else _button(markup, prefix)
+    onboarding.current_user.return_value = SimpleNamespace(id=uuid4())
+    checkout.create_one_time_checkout.return_value = SimpleNamespace(url="https://example.test/pay")
+    await core_handlers.create_production_checkout(
+        callback,
+        state,
+        onboarding,
+        checkout,
+        settings.model_copy(update={"yookassa_receipts_required": receipt}),
+        30,
+    )
+    if receipt:
+        contact = callback.message.model_copy(
+            update={"from_user": callback.from_user, "text": "buyer@example.com"}
+        )
+        await core_handlers.receive_receipt_contact(contact, state, onboarding, checkout, 30)
+    (call,) = checkout.create_one_time_checkout.await_args_list
+    target = call.kwargs["reading_target"]
+    if source == "current":
+        assert target.callback_data == _OTHER
+    else:
+        assert target is None
 
 
 @pytest.mark.parametrize("same_product", [True, False])

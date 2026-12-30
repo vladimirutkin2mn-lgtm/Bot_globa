@@ -4,11 +4,12 @@ import logging
 from enum import StrEnum
 from uuid import UUID
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.db.models import CreditReservation, CreditTransaction
+from app.db.models import CreditTransaction
+from app.services.credits_service import spendable_credits
 from app.services.preview_entitlement import ReadingPreviewVisibility
 
 logger = logging.getLogger(__name__)
@@ -33,19 +34,6 @@ class ReadingOffers:
             return ReadingAction.REOPEN
         if visibility not in (ReadingPreviewVisibility.PREVIEW, ReadingPreviewVisibility.LOCKED):
             return ReadingAction.CHECK
-        balance = (
-            select(func.coalesce(func.sum(CreditTransaction.amount), 0))
-            .where(CreditTransaction.user_id == user_id)
-            .scalar_subquery()
-        )
-        reserved = (
-            select(func.coalesce(func.sum(CreditReservation.credit_units), 0))
-            .where(
-                CreditReservation.user_id == user_id,
-                CreditReservation.status == "active",
-            )
-            .scalar_subquery()
-        )
         # A prior debit might still be in flight or already reversed. In both cases
         # let the existing recovery path inspect its chain before offering a new spend.
         attempted = exists().where(
@@ -56,7 +44,7 @@ class ReadingOffers:
         try:
             async with self._sessions() as session:
                 prior, available = (
-                    await session.execute(select(attempted, balance - reserved))
+                    await session.execute(select(attempted, spendable_credits(user_id)))
                 ).one()
         except SQLAlchemyError:
             logger.warning("reading_offer_unavailable")

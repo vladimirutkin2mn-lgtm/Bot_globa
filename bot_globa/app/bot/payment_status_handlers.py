@@ -69,7 +69,7 @@ async def balance_with_payment_status(
         if callback.data == "credits:refresh"
         else await payment_status.latest(user.id)
     )
-    balance = await credits.balance(user.id)
+    balance = await credits.balance(user.id, exclude_reserved=True)
     current = await subscriptions.current(user.id) if subscriptions is not None else None
     resume = None
     if (
