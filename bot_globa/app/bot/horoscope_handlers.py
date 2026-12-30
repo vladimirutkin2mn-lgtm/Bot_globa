@@ -1157,9 +1157,11 @@ class HoroscopeHandlers:
             or topic not in SCOPES
             or not isinstance(question, str)
             or not question.strip()
-            or contains_contact(question)
         ):
             await self._answer_unavailable(message, state)
+            return
+        if contains_contact(question):
+            await show_home(message, state, text=PRIVACY_HINT)
             return
         await state.update_data(question=question, topic=topic)
         await services.analytics.track(

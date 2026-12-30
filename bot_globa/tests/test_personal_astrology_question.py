@@ -452,7 +452,10 @@ async def test_direct_period_correction_does_not_save_contact_details(
 async def test_old_scope_draft_with_contact_is_discarded(monkeypatch: pytest.MonkeyPatch) -> None:
     chat, services = _chat(monkeypatch)
     await chat.state.update_data(
-        {oracle.SCOPE_CHOICE_KEY: "old", oracle.PENDING_QUESTION_KEY: "Дай гороскоп @someone"}
+        {
+            horoscope_question.SCOPE_CHOICE_KEY: "old",
+            oracle.PENDING_QUESTION_KEY: "Дай гороскоп @someone",
+        }
     )
     await _submit(chat, services, "На месяц")
     assert oracle.PENDING_QUESTION_KEY not in await chat.state.get_data()
@@ -515,7 +518,7 @@ async def test_short_scope_reply_rechecks_consent_and_safety(
 
     await chat.state.set_state(IntakeStates.waiting_for_conversation)
     await chat.state.update_data(
-        {oracle.PENDING_QUESTION_KEY: "Я не хочу жить", oracle.SCOPE_CHOICE_KEY: "old"}
+        {oracle.PENDING_QUESTION_KEY: "Я не хочу жить", horoscope_question.SCOPE_CHOICE_KEY: "old"}
     )
     handler = AsyncMock()
     await ReadingSafetyHandoffMiddleware()(
