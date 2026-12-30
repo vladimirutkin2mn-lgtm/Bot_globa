@@ -486,7 +486,8 @@ async def receive_personal_question(
         )
         return
     data = await state.get_data()
-    raw_mode = data.get(DIRECT_MODE_KEY)
+    # Home always uses the automatic safety checks, even with a stale practice key.
+    raw_mode = None if data.get(HOME_QUESTION) else data.get(DIRECT_MODE_KEY)
     mode = raw_mode if isinstance(raw_mode, str) and raw_mode in _DIRECT_PRACTICES else "auto"
     if mode in ("love", "psy", "auto"):
         hint = love_input_hint(question, message)

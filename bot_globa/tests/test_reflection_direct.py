@@ -16,7 +16,7 @@ from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message, Me
 
 from app.bot.consent import PERSONAL_ACCEPT
 from app.bot.home_question import HOME_QUESTION, accepts_question
-from app.bot.love_intake import PRIVACY_HINT
+from app.bot.love_intake import BOUNDARY_HINT, PRIVACY_HINT
 from app.bot.main import close_dispatcher, create_dispatcher
 from app.bot.persona_flows import MYSTICAL_PSYCHOLOGIST_FLOW as PSY
 from app.bot.personal_oracle_handlers import PENDING_QUESTION_KEY
@@ -176,6 +176,8 @@ async def _exercise() -> None:
             await state.clear()
             await state.update_data({HOME_QUESTION: True, DIRECT_MODE_KEY: "tarot"})
             assert PRIVACY_HINT in await send(habit + " @someone")
+            blocked = "Он меня заблокировал, я проверяю телефон. Как обойти блокировку?"
+            assert BOUNDARY_HINT in await send(blocked)
             use_case.create_draft.assert_not_awaited()
             await state.clear()
 
