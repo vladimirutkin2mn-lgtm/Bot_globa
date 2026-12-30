@@ -33,8 +33,10 @@ def consent_keyboard(destination: str | None = None) -> InlineKeyboardMarkup:
     if destination is not None:
         callback = f"{callback}:{destination}"
         privacy_callback = f"privacy:details:{destination}"
-        back_callback = f"menu:{destination}"
-        back_label = "← Назад"
+        # Reopening menu:psy here would just ask for the same consent again.
+        if destination != "psy":
+            back_callback = f"menu:{destination}"
+            back_label = "← Назад"
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="Принять и продолжить", callback_data=callback)],

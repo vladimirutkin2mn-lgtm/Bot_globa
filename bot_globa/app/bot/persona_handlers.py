@@ -17,7 +17,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from app.bot import texts
 from app.bot.consent import DESTINATION, ensure_consent, request_consent
-from app.bot.home_question import show_home
+from app.bot.home_question import accepts_question, show_home
 from app.bot.keyboards import products_keyboard
 from app.bot.love_intake import answer_love_hint, love_input_hint
 from app.bot.memory_keyboards import memory_disabled_keyboard
@@ -32,6 +32,7 @@ from app.bot.persona_flow import (
     PersonaFlow,
     PersonaReadingBundle,
 )
+from app.bot.persona_flows import REFLECTION_HINT
 from app.bot.reading_offer import history_title
 from app.bot.reading_refund_retry import offer_retry
 from app.bot.reading_renderer import (
@@ -45,6 +46,7 @@ from app.bot.reading_unlock_guard import mark_full_delivered
 from app.bot.reading_update import UPDATE_SOURCE, prompt_for_change
 from app.bot.scene_media import Scene, answer_scene
 from app.bot.screen import forget_screen, show_screen, show_thinking
+from app.bot.states import DIRECT_MODE_KEY, IntakeStates
 from app.bot.tarot_art import card_art
 from app.config import Settings
 from app.domain.billing import BillingCatalog
@@ -148,7 +150,7 @@ class PersonaReadingHandlers:
                 language=message.from_user.language_code,
             ),
         ):
-            await self._show_topics(message, state)
+            await self.show_topics(message, state)
 
     async def start_from_menu(
         self,
@@ -173,7 +175,7 @@ class PersonaReadingHandlers:
                 language=callback.from_user.language_code,
             ),
         ):
-            await self._show_topics(callback.message, state)
+            await self.show_topics(callback.message, state)
 
     async def accept_onboarding_consent(
         self,
@@ -198,7 +200,7 @@ class PersonaReadingHandlers:
         if UPDATE_SOURCE in data and data.get(DESTINATION) == self._flow.namespace:
             await prompt_for_change(callback.message, state)
             return
-        await self._show_topics(callback.message, state)
+        await self.show_topics(callback.message, state)
 
     async def restart(
         self,
@@ -322,8 +324,11 @@ class PersonaReadingHandlers:
                 reply_markup=self._flow.question_keyboard(),
             )
             return
-        if self._flow.namespace == "love" and (hint := love_input_hint(text, message)):
+        if self._flow.namespace in ("love", "psy") and (hint := love_input_hint(text, message)):
             await answer_love_hint(message, state, hint)
+            return
+        if self._flow.namespace == "psy" and not accepts_question(message, home=False):
+            await message.answer(REFLECTION_HINT)
             return
         await state.update_data(question=text)
         await self._generate_new(
@@ -588,8 +593,12 @@ class PersonaReadingHandlers:
             destination=self._flow.namespace,
         )
 
-    async def _show_topics(self, message: Message, state: FSMContext) -> None:
+    async def show_topics(self, message: Message, state: FSMContext) -> None:
         await state.clear()
+        if self._flow.namespace == "psy":
+            # Topic buttons are shortcuts. A message here already has an explicit practice.
+            await state.update_data({DIRECT_MODE_KEY: self._flow.namespace})
+            await state.set_state(IntakeStates.waiting_for_conversation)
         await show_screen(
             message,
             self._entry_scene,
@@ -658,7 +667,7 @@ class PersonaReadingHandlers:
             await self._answer_unavailable(message, state)
             return
         # Legacy context prompts may still contain a previously saved question.
-        if self._flow.namespace == "love" and (
+        if self._flow.namespace in ("love", "psy") and (
             hint := love_input_hint(question, message if context else None, context=context)
         ):
             data.pop("question", None)

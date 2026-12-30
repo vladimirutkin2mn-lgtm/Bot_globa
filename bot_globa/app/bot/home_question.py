@@ -8,6 +8,7 @@ from aiogram.types import Message
 
 from app.bot import texts
 from app.bot.keyboards import main_menu_keyboard
+from app.bot.personal_routing import has_reflection_context
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.domain.love_contact import contains_contact, requests_unwanted_contact
@@ -83,7 +84,7 @@ _OPERATION = re.compile(
     r"в ч[её]м разница|чем отлича\w*|(?:по)?подробн\w* про ваш|"
     r"какие .{0,14}виды|вы (?:правда )?делаете)\b"
 )
-_METHOD = r"(?:таро|расклад\w*|прогноз\w*|гадать|гороскоп\w*|разбор\w*)"
+_METHOD = r"(?:таро|расклад\w*|прогноз\w*|гадать|гороскоп\w*|(?:внутренн\w* )?разбор\w*)"
 _REFUSAL = (
     r"(?:(?:мне|меня|я) )?(?:больше |уже )?не "
     r"(?:нужен|нужн[оыа]|хочу|надо|просил[аи]?|интересу(?:ет|ют)|интерес(?:ен|ны|но|на))"
@@ -95,6 +96,41 @@ _DECLINE = re.compile(
     rf"(?:{_REFUSAL}(?: (?:никак\w* )?{_METHOD})?|"
     rf"{_METHOD} (?:(?:от вас|по утрам|по вечерам|каждый день) )*{_REFUSAL})[,.! ]*"
 )
+_CANCEL_OBJECT = (
+    r"(?:(?:эт\w* |внутренн\w* |личн\w* )?(?:разбор\w*|анализ\w*|сеанс\w*)|"
+    r"обработк[ауи](?: (?:моих )?(?:персональных )?данных)?)"
+)
+# Declining an unrelated product is not permission to discard a saved question.
+_CANCEL_READING = re.compile(rf"(?:{_REFUSAL}(?: {_CANCEL_OBJECT})?|{_CANCEL_OBJECT} {_REFUSAL})")
+_CANCEL_ACTION = re.compile(
+    rf"(?:я )?(?:(?:не соглас(?:ен|на)|не даю согласи[ея]|отзываю согласие)"
+    rf"(?: на {_CANCEL_OBJECT})?|(?:отказываюсь|отказ)(?: от {_CANCEL_OBJECT})?|"
+    rf"не (?:принимаю (?:эти |ваши )?условия|соглас(?:ен|на) с (?:этими |вашими )?условиями)|"
+    rf"без (?:внутреннего )?разбора|(?:отмени(?:те|ть)?|отмена|остановись|остановите)"
+    rf"(?: {_CANCEL_OBJECT}| все| всё| это)?|передумал[аи]?|хватит|назад|"
+    rf"не (?:надо|хочу|нужно) (?:ничего )?(?:продолжать|разбирать|обсуждать|анализировать)"
+    rf"(?: (?:это|дальше|больше|этот вопрос|эту ситуацию|"
+    rf"(?:(?:мои|свои) )?(?:чувства|эмоции|реакцию)))?)"
+)
+_CANCEL_SEPARATOR = re.compile(r"\s*[,!.?]+\s*")
+
+
+def cancels_personal_input(value: str) -> bool:
+    """Match a refusal, optionally with courtesy words or another cancel action.
+
+    An additional substantive clause still belongs to routing, e.g. «Не хочу
+    Таро, хочу гороскоп». Do not treat «Я передумала менять работу» as a command.
+    """
+    clauses = _CANCEL_SEPARATOR.split(value.strip(",.!? "))
+    actions = [part for part in clauses if part not in {"пожалуйста", "спасибо"}]
+    if actions == ["нет"]:
+        return len(clauses) > 1
+    return bool(actions) and all(
+        part == "нет" or _CANCEL_ACTION.fullmatch(part) or _CANCEL_READING.fullmatch(part)
+        for part in actions
+    )
+
+
 _REQUEST = re.compile(
     r"\b(?:стоит ли|ли мне|что (?:я|мне|меня|сейчас|сегодня|будет)|чего ждать|для меня|"
     r"ситуаци\w*|перестать|постоянно|каждый раз|себ[ея]|сомнева\w*|волнуюсь|"
@@ -153,6 +189,7 @@ def _eligible_text(message: Message, *, boundary_reply: bool = False) -> str:
         or (_PRIVATE_DATA.search(value) and _DATA_ACTION.search(value))
         or (_PRODUCT.search(value) and _OPERATION.search(value))
         or _DECLINE.fullmatch(value)
+        or cancels_personal_input(value)
     ):
         return ""
     if any(
@@ -173,7 +210,12 @@ def _has_context(value: str) -> bool:
     words = len(value.split())
     if words < 2:
         return False
-    if _REQUEST.search(value) or _SITUATION.search(value) or asks_about_invitation(value):
+    if (
+        _REQUEST.search(value)
+        or _SITUATION.search(value)
+        or asks_about_invitation(value)
+        or has_reflection_context(value)
+    ):
         return True
     return words >= 4 and (
         " или " in value

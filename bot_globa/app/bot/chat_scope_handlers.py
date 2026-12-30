@@ -5,10 +5,19 @@ callbacks and remain untouched; old personal buttons in a group are redirected t
 private chat without collecting personal data there.
 """
 
-from aiogram import Bot, F, Router
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from aiogram import BaseMiddleware, Bot, F, Router
 from aiogram.enums import ChatType
 from aiogram.filters import BaseFilter, Command, CommandStart
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    TelegramObject,
+)
 
 from app.bot import group_handlers
 from app.bot.daily_entry_handlers import router as daily_entry_router
@@ -79,6 +88,29 @@ _PERSONAL_CALLBACK_PREFIXES = (
     "horoscope:",
 )
 _PRACTICE_PAYLOADS = {"tarot", "love", "psy", "astro"}
+
+
+class PrivateChatOwner(BaseMiddleware):
+    """Reject an inconsistent private destination before drafts or replies are touched."""
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        if isinstance(event, (Message, CallbackQuery)):
+            message = event.message if isinstance(event, CallbackQuery) else event
+            # Service receipts still need settlement, even when no reply may be sent.
+            receipt = isinstance(event, Message) and event.successful_payment is not None
+            if (
+                message is not None
+                and message.chat.type == ChatType.PRIVATE
+                and not receipt
+                and (event.from_user is None or message.chat.id != event.from_user.id)
+            ):
+                return None
+        return await handler(event, data)
 
 
 def restrict_personal_routes(dispatcher: Router, stars: Router) -> None:

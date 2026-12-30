@@ -10,8 +10,8 @@ from aiogram.types import CallbackQuery, Message, TelegramObject
 from app.bot.consent import DESTINATION
 from app.bot.home_question import HOME_QUESTION
 from app.bot.horoscope_question import ROUTED_QUESTION
+from app.bot.persona_flows import MYSTICAL_PSYCHOLOGIST_FLOW
 from app.bot.personal_oracle_handlers import (
-    _DIRECT_MODE_KEY,
     CONSENT_BACK,
     CONSENT_DETAILS,
     PENDING_QUESTION_KEY,
@@ -22,6 +22,7 @@ from app.bot.reading_share_handlers import SHARE_INTAKE_KEY
 from app.bot.reading_story_context import continuation_story_id
 from app.bot.reading_update import UPDATE_PREFIX, UPDATE_SOURCE
 from app.bot.states import (
+    DIRECT_MODE_KEY,
     HoroscopeStates,
     IntakeStates,
     LoveOracleStates,
@@ -95,7 +96,7 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
             if (
                 state is None
                 or await state.get_state() != OnboardingStates.waiting_for_consent.state
-                or _DIRECT_MODE_KEY in current
+                or DIRECT_MODE_KEY in current
                 or PENDING_QUESTION_KEY in current
                 or (destination and event.data != f"onboarding:consent:{destination}")
             ):
@@ -111,6 +112,21 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
                 IntakeStates.waiting_for_conversation.state,
             ):
                 draft = await data["state"].get_data()
+            if (
+                isinstance(event, CallbackQuery)
+                and (draft.get(DIRECT_MODE_KEY) or draft.get(DESTINATION)) == "psy"
+                and (
+                    action in {"psy:example", "psy:context:skip"}
+                    or (
+                        action.startswith("psy:topic:")
+                        and action.removeprefix("psy:topic:")
+                        not in MYSTICAL_PSYCHOLOGIST_FLOW.topic_labels
+                    )
+                )
+            ):
+                # These actions require an older topic or context screen.
+                await event.answer("Эта кнопка уже неактуальна.")
+                return None
             home = draft.get(HOME_QUESTION)
             if isinstance(event, CallbackQuery) and (
                 (
@@ -122,7 +138,7 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
                         or action in (CONSENT_DETAILS, CONSENT_BACK)
                     )
                 )
-                or (_DIRECT_MODE_KEY in draft and action.startswith("onboarding:consent"))
+                or (DIRECT_MODE_KEY in draft and action.startswith("onboarding:consent"))
             ):
                 await event.answer("Эта кнопка уже неактуальна.")
                 return None
@@ -167,7 +183,7 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
                     if PENDING_QUESTION_KEY not in draft or not expected:
                         await event.answer("Эта кнопка устарела. Продолжите с текущего экрана.")
                         return None
-            elif PENDING_QUESTION_KEY in draft or _DIRECT_MODE_KEY in draft:
+            elif PENDING_QUESTION_KEY in draft or DIRECT_MODE_KEY in draft:
                 # Clarification rebuilds the draft without the original entry marker.
                 leaving = not action.startswith(PERSONAL_QUESTION_RESUME_PREFIXES)
             elif raw_state == ReadingFollowUpStates.waiting_for_question.state:
