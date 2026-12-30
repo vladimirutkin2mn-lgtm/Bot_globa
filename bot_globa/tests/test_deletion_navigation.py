@@ -18,9 +18,10 @@ from app.bot import core_handlers, texts
 from app.bot.main import close_dispatcher, create_dispatcher
 from app.bot.persona_handlers import PersonaReadingHandlers
 from app.bot.privacy_confirmation import CONFIRM
-from app.bot.states import ReadingFollowUpStates, TarotStates
+from app.bot.states import MemoryStates, ReadingFollowUpStates, TarotStates
 from app.config import Settings
 from app.services.data_deletion import DataDeletionOutcome
+from app.services.onboarding import OnboardingStep
 
 
 def test_confirmation_navigation_with_the_registered_middleware() -> None:
@@ -145,6 +146,53 @@ async def _exercise() -> None:
                     else:
                         home.assert_not_awaited()
                         help_reply.assert_awaited_once()
+            # Neither a command nor the next text after leaving deletion should
+            # silently rewrite the memory item that was previously being edited.
+            for user_id, exit_method in enumerate(("restart", "back", "expire"), start=734):
+                actor = actor.model_copy(update={"id": user_id})
+                state = FSMContext(MemoryStorage(), StorageKey(bot.id, actor.id, actor.id))
+                await state.set_state(MemoryStates.waiting_for_correction)
+                await state.set_data({"memory_item_id": str(uuid4())})
+                await click("menu:privacy")
+                await click("privacy:delete_all")
+                data = await state.get_data()
+                assert set(data) == {
+                    "privacy_delete_action",
+                    "privacy_delete_owner",
+                    "privacy_delete_until",
+                }
+                memory = AsyncMock()
+                if exit_method == "restart":
+                    onboarding.start.return_value = (user, OnboardingStep.COMPLETE)
+                    command = Message(
+                        message_id=5,
+                        date=datetime.now(UTC),
+                        chat=Chat(id=actor.id, type="private"),
+                        from_user=actor,
+                        text="/start",
+                    ).as_(bot)
+                    with patch.object(core_handlers, "show_home", AsyncMock()):
+                        await dp.propagate_event(
+                            "message",
+                            command,
+                            bot=bot,
+                            state=state,
+                            raw_state=await state.get_state(),
+                            onboarding=onboarding,
+                            oracle_memory=memory,
+                            privacy_retention_days=30,
+                        )
+                    onboarding.start.assert_awaited_once()
+                    memory.correct_item.assert_not_awaited()
+                elif exit_method == "back":
+                    await click("privacy:cancel")
+                else:
+                    await state.update_data(privacy_delete_until=0)
+                    await click(data["privacy_delete_action"])
+                assert await state.get_state() is None
+                assert await state.get_data() == {}
+                await click(data["privacy_delete_action"])
+                deletion.delete_account.assert_awaited_once()
     finally:
         await close_dispatcher(dp)
         await bot.session.close()

@@ -16,7 +16,6 @@ STALE = "Подтверждение уже не действует. Открой
 _ACTION = "privacy_delete_action"
 _OWNER = "privacy_delete_owner"
 _UNTIL = "privacy_delete_until"
-_PREVIOUS = "privacy_delete_previous"
 _LIFETIME_SECONDS = 5 * 60
 
 
@@ -34,26 +33,20 @@ def private_owner(callback: CallbackQuery) -> bool:
 
 
 async def discard_confirmation(state: FSMContext) -> None:
-    """Return to the previous state without extending a pending question's lifetime."""
-    if await state.get_state() != DeletionStates.confirming.state:
-        return
-    data = await state.get_data()
-    previous = data.pop(_PREVIOUS, None)
-    for key in (_ACTION, _OWNER, _UNTIL):
-        data.pop(key, None)
-    await state.set_data(data)
-    await state.set_state(previous if isinstance(previous, str) else None)
+    """A closed prompt must not reactivate an interrupted question or memory edit."""
+    if await state.get_state() == DeletionStates.confirming.state:
+        await state.clear()
 
 
 async def prepare_confirmation(state: FSMContext, owner: UUID) -> str:
-    await discard_confirmation(state)
+    # This is a new screen, never an overlay on a paid question or an edit.
+    await state.clear()
     action = f"{CONFIRM}:{uuid4().hex}"
-    await state.update_data(
+    await state.set_data(
         {
             _ACTION: action,
             _OWNER: str(owner),
             _UNTIL: int(time()) + _LIFETIME_SECONDS,
-            _PREVIOUS: await state.get_state(),
         }
     )
     await state.set_state(DeletionStates.confirming)
@@ -69,7 +62,7 @@ async def consume_confirmation(state: FSMContext, action: str | None, owner: UUI
         # An old button must not invalidate a newer prompt.
         return False
     until = data.get(_UNTIL)
-    await discard_confirmation(state)
+    await state.clear()
     return isinstance(until, int) and time() < until and data.get(_OWNER) == str(owner)
 
 
@@ -97,6 +90,6 @@ class DeletionNavigation(BaseMiddleware):
                 # belongs to the interrupted practice, even if the button expired.
                 return await handler(event, data)
             state: FSMContext = data["state"]
-            await discard_confirmation(state)
-            data["raw_state"] = await state.get_state()
+            await state.clear()
+            data["raw_state"] = None
         return await handler(event, data)

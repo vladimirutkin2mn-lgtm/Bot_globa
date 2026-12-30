@@ -13,6 +13,8 @@ identity-free internal UUID.
 
 The private confirmation button is valid for five minutes for one account UUID. It contains
 a random token. The account binding and deadline stay in the encrypted Telegram state.
+Opening the confirmation ends any unfinished input. After cancellation the next text cannot
+be saved as an edit to a previously selected memory item or used as a paid question.
 The next prompt replaces the token. Leaving the screen, cancelling or restarting invalidates
 it, even when the navigation request is rate limited. Legacy buttons cannot confirm deletion.
 The existing per-user event lock serializes two simultaneous taps.
