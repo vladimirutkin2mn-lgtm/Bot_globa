@@ -5,7 +5,7 @@ import re
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 
-from app.bot.love_intake import ACCOUNT_HINT, answer_love_hint, love_input_hint
+from app.bot.love_intake import ACCOUNT_HINT, CANCEL_HINT, answer_love_hint, love_input_hint
 
 SMALL_TALK = "Напишите, что изменилось или что вы хотите уточнить."
 WITHOUT_CONTEXT = "Продолжим без предыдущих вопросов."
@@ -14,23 +14,26 @@ _DELETE_HINT = (
     "«Приватность и удаление»."
 )
 _WITHOUT_CONTEXT = re.compile(
-    r"(?:(?:я )?передумал[аи]? )?(?:пожалуйста )?(?:только по разбору|"
-    r"(?:(?:начать |продолжить )?без |"
-    r"не (?:учитывай(?:те)?|учитывать|используй(?:те)?|бери в расчет) )"
-    r"(?:(?:наш\w*|предыдущ\w*|прошл\w*|эт\w*|мо[ийею]) ){0,2}"
-    r"(?:диалог\w*|переписк\w*|вопрос\w*|сообщени\w*|контекст\w*|уточнени\w*|истори[юи]))\b"
+    r"\b(?:только по разбору|"
+    r"(?:(?:^|ответь |ответьте |начать |продолжить |давай |пожалуйста )без |"
+    r"не (?:надо |нужно )?(?:учитывай(?:те)?|учитывать|используй(?:те)?|"
+    r"использовать|бери в расчет|нужен) )"
+    r"(?:(?:наш\w*|предыдущ\w*|прошл\w*|эт\w*|мо[ийею]|пожалуйста) ){0,3}"
+    r"(?:диалог\w*|переписк\w*|вопрос\w*|сообщени\w*|ответ\w*|контекст\w*|уточнени\w*|"
+    r"истори[юи]))\b"
 )
 _DELETE = re.compile(
-    r"(?:пожалуйста )?(?:удали(?:те|ть)?|забудь(?:те)?|очисти(?:те|ть)?) "
-    r"(?:(?:наш\w*|мо\w*|все|эт\w*|всю|весь) ){0,3}(?:диалог|переписку|историю|данные|"
-    r"контекст|сообщения|память|чат|аккаунт|профиль|все)\b"
+    r"\b(?:удали(?:те|ть)?|забудь(?:те)?|очисти(?:те|ть)?) "
+    r"(?:(?:наш\w*|мо\w*|все|эт\w*|всю|весь|пожалуйста) ){0,3}"
+    r"(?:диалог|переписку|историю|данные|контекст|сообщения|память|чат|аккаунт|профиль|все)\b"
 )
 # Keep these checks narrower than the home screen. A follow-up may be a short
 # answer or a personal question about prices, dates, work or paying for something.
 _ACK = re.compile(
     r"(?:привет(?:ствую)?|здравствуйте|доброе утро|добрый (?:день|вечер)|"
     r"да|нет|ок(?:ей)?|ok(?:ay)?|ясно|понятно|понял[аи]?|хорошо|"
-    r"(?:(?:да|нет|ок) )?(?:большое )?спасибо(?: большое| вам| за ответ)?|благодарю(?: вас)?)"
+    r"(?:(?:да|нет|ок) )?(?:большое )?спасибо(?: большое| вам| за ответ| за разбор)?|"
+    r"благодарю(?: вас)?)"
 )
 # A standalone support request is not the same as e.g. «Как оплатить учёбу?».
 _SUPPORT = re.compile(
@@ -42,6 +45,7 @@ _SUPPORT = re.compile(
 _ACCOUNT = re.compile(
     r"\b(?:(?:оплата не (?:прошла|пришла)|не (?:прошла|пришла) оплата)|"
     r"оплатил[аи]?(?: \w+){0,4} (?:нет доступа|доступа нет|доступ не появился)|"
+    r"(?:отмен\w*|отключ\w*|включ\w*|провер\w*) автопродлени\w*|"
     r"баланс не (?:изменился|обновился)|"
     r"(?:сняли|списали) (?:у меня )?деньги|деньги (?:списали|списались|сняли)|"
     r"(?:вернуть|верните) деньги за (?:сеанс|разбор)|"
@@ -72,17 +76,20 @@ def asks_remaining(text: str) -> bool:
 
 def continuation_hint(text: str, message: Message) -> str | None:
     """Contact, cancellation and safety checks take precedence over service replies."""
-    if hint := love_input_hint(text, message):
+    hint = love_input_hint(text, message)
+    if hint and hint != ACCOUNT_HINT:
         return hint
     value = _words(text)
     # A request may continue with a question. Do not pass either part to the model.
-    if _DELETE.match(value):
+    if _DELETE.search(value):
         return _DELETE_HINT
-    if _WITHOUT_CONTEXT.match(value):
+    if value in {"отмени уточнение", "отменить уточнение", "спасибо дальше не нужно"}:
+        return CANCEL_HINT
+    if _WITHOUT_CONTEXT.search(value):
         return WITHOUT_CONTEXT
     if value in {"учесть диалог", "учесть прошлый вопрос"}:
-        return "Чтобы изменить выбор, используйте кнопку под вопросом."
-    if _SUPPORT.fullmatch(value) or _ACCOUNT.search(value):
+        return "Выбор не изменился. Для нового выбора откройте «Мои разборы»."
+    if hint or _SUPPORT.fullmatch(value) or _ACCOUNT.search(value):
         return ACCOUNT_HINT
     if not value or _ACK.fullmatch(value):
         return SMALL_TALK

@@ -79,6 +79,8 @@ async def _send(chat: ChatSession, text: str) -> str:
         ("Привет!", "не потрачено"),
         ("ОК.", "не потрачено"),
         ("Спасибо", "не потрачено"),
+        ("Спасибо за разбор", "не потрачено"),
+        ("Как отключить автопродление?", ACCOUNT_HINT),
         ("Да", "не потрачено"),
         ("Нет", "не потрачено"),
         ("🙏", "не потрачено"),
@@ -174,6 +176,7 @@ async def test_unavailable_or_changed_session_cannot_report_the_old_count(
     "text",
     [
         "А дальше?",
+        "Он оставил меня без ответа, как поступить?",
         "Нет, он ответил. Что изменилось?",
         "Стоит ли купить квартиру?",
         "Как поднять цену за работу?",
@@ -213,6 +216,10 @@ async def test_real_question_after_a_hint_uses_the_original_consent_once(
         "Не используй историю",
         "Не учитывай наш прошлый диалог",
         "Я передумала, не учитывай диалог",
+        "Ответь без контекста",
+        "Не надо учитывать прошлый вопрос",
+        "Не используй прошлые ответы",
+        "Не учитывай мой прошлый вопрос. Где мой баланс?",
     ],
 )
 async def test_text_revokes_consent_and_invalidates_the_old_button(
@@ -242,7 +249,18 @@ async def test_text_revokes_consent_and_invalidates_the_old_button(
     )
 
 
-@pytest.mark.parametrize("text", ["Отмена", "Удали переписку", "Удали аккаунт", "Забудь всё"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Отмена",
+        "Удали переписку",
+        "Удали аккаунт",
+        "Забудь всё",
+        "Как удалить мои данные?",
+        "Удали, пожалуйста, мою историю",
+        "Отмени уточнение",
+    ],
+)
 async def test_cancel_or_delete_request_abandons_the_turn_and_its_consent(
     monkeypatch: pytest.MonkeyPatch, text: str
 ) -> None:
