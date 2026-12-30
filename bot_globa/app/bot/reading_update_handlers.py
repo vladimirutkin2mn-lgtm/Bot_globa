@@ -11,9 +11,16 @@ from app.bot import horoscope_intent
 from app.bot.consent import ensure_consent
 from app.bot.horoscope_flow import HOROSCOPE_FLOW, history_scope
 from app.bot.horoscope_handlers import HoroscopeHandlers, HoroscopeQuestionServices
-from app.bot.love_intake import CANCEL_HINT, PRIVACY_HINT, answer_love_hint, love_input_hint
+from app.bot.love_intake import CANCEL_HINT, answer_love_hint, love_input_hint
 from app.bot.persona_flows import MVP_READING_FLOWS
 from app.bot.persona_handlers import PersonaReadingHandlers, PersonaReadings
+from app.bot.reading_continuation_input import (
+    SMALL_TALK,
+    WITHOUT_CONTEXT,
+    answer_continuation_hint,
+    asks_remaining,
+    continuation_hint,
+)
 from app.bot.reading_story_context import STORY_CONTINUATION_ID_KEY, continuation_story_id
 from app.bot.reading_update import (
     STALE_UPDATE,
@@ -213,9 +220,18 @@ async def receive_change(
         await message.answer(STALE_UPDATE, reply_markup=back_to_readings())
         return
     # Reject forwarding/contact metadata before normalizing the Telegram message.
-    hint = love_input_hint(message.text or "", message)
-    if hint in (CANCEL_HINT, PRIVACY_HINT):
-        await answer_love_hint(message, state, hint)
+    hint = continuation_hint(message.text or "", message)
+    if hint:
+        if hint == WITHOUT_CONTEXT:
+            await state.update_data({UPDATE_MODE: "fresh"})
+            await prompt_for_change(message, state)
+        elif hint == SMALL_TALK:
+            await message.answer("Новый разбор не начат. Опишите, что изменилось.")
+        else:
+            await answer_continuation_hint(message, state, hint)
+        return
+    if asks_remaining(message.text or ""):
+        await message.answer("В прошлом сеансе уточнения уже недоступны. Новый разбор не начат.")
         return
     source = rid if mode == "with" else None
     if source is not None and not await reading_service.can_continue_from(source, user.id):

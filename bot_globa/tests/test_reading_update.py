@@ -196,6 +196,41 @@ async def test_crisis_while_choosing_or_typing_clears_the_selected_question(
     assert not await chat.state.get_data()
 
 
+@pytest.mark.parametrize(
+    "text", ["Привет", "🙏", "Как купить ещё один разбор?", "Сколько вопросов осталось?"]
+)
+async def test_service_message_cannot_start_a_separate_reading(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    chat = UpdateChat(monkeypatch)
+    await chat.choose((await chat.open_result())["Учесть прошлый вопрос"])
+    before = await chat.state.get_data()
+    chat.text.reset_mock()
+    await chat.submit(text=text)
+    chat.text.assert_awaited_once()
+    assert await chat.state.get_state() == ReadingUpdateStates.waiting_for_change.state
+    assert await chat.state.get_data() == before
+    chat.generate.assert_not_awaited()
+    chat.service.ask.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "text", ["Начать без прошлого вопроса", "Без прошлого вопроса", "Не учитывай диалог"]
+)
+async def test_text_can_withdraw_the_prior_question_before_a_new_reading(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    chat = UpdateChat(monkeypatch)
+    await chat.choose((await chat.open_result())["Учесть прошлый вопрос"])
+    before = await chat.state.get_data()
+    await chat.submit(text=text)
+    chat.generate.assert_not_awaited()
+    assert await chat.state.get_data() == {**before, ui.UPDATE_MODE: "fresh"}
+    await chat.submit()
+    chat.generate.assert_awaited_once()
+    assert chat.generate.await_args_list[-1].kwargs["continuation_reading_id"] is None
+
+
 @pytest.mark.parametrize("case", ["cancel", "forward", "contact"])
 async def test_new_reading_blocks_forwarded_and_private_text_before_dispatch(
     monkeypatch: pytest.MonkeyPatch, case: str
