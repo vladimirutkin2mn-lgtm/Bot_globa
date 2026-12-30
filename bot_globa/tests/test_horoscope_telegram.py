@@ -240,3 +240,13 @@ def test_the_repeated_hour_screen_offers_both_offsets_and_an_escape() -> None:
 )
 def test_offsets_are_rendered_the_way_a_user_reads_them(minutes: int, expected: str) -> None:
     assert flow.format_offset(minutes) == expected
+
+
+def test_current_calendar_labels_keep_existing_topic_callbacks() -> None:
+    buttons = {
+        button.callback_data: button.text
+        for row in flow.topics_keyboard().inline_keyboard
+        for button in row
+    }
+    assert buttons["astro:topic:week_forecast"] == "Эта неделя"
+    assert buttons["astro:topic:month_forecast"] == "Этот месяц"

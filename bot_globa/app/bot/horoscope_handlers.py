@@ -21,9 +21,10 @@ from app.bot import horoscope_intent, texts
 from app.bot.consent import ensure_consent
 from app.bot.home_question import show_home
 from app.bot.horoscope_flow import HOROSCOPE_FLOW
-from app.bot.horoscope_question import ROUTED_QUESTION, SCOPES
+from app.bot.horoscope_question import ROUTED_QUESTION, SCOPES, ask_scope, conflicts_with_scope
 from app.bot.horoscope_renderer import HoroscopeRenderer
 from app.bot.keyboards import main_menu_keyboard, products_keyboard
+from app.bot.love_intake import PRIVACY_HINT, love_input_hint
 from app.bot.memory_keyboards import memory_disabled_keyboard
 from app.bot.persona_flow import (
     CONTEXT_LIMIT,
@@ -45,6 +46,7 @@ from app.config import Settings
 from app.domain.billing import BillingCatalog
 from app.domain.birth_profile import BirthProfileConsentStatus
 from app.domain.horoscope import HoroscopeScope
+from app.domain.love_contact import contains_contact
 from app.domain.reading_checkout_resume import ReadingCheckoutTarget
 from app.providers.analytics import OracleProductEvent
 from app.providers.geocoding.base import GeocodedPlace, GeocodingError
@@ -800,6 +802,23 @@ class HoroscopeHandlers:
                 state=state,
             )
             return
+        # Check before a period correction can persist the original text.
+        if love_input_hint(text, message) == PRIVACY_HINT:
+            await message.answer(PRIVACY_HINT)
+            return
+        data = await state.get_data()
+        selected = data.get("topic")
+        # A continuation already has a bound scope and parent. Never detach it
+        # by replacing the FSM data with a new, independent forecast draft.
+        if (
+            isinstance(selected, str)
+            and selected in SCOPES
+            and continuation_reading_id is None
+            and continuation_story_id(data) is None
+            and conflicts_with_scope(text, selected)
+        ):
+            await ask_scope(message, state, text, chosen=True)
+            return
         await state.update_data(question=text)
         await self._generate(
             message,
@@ -1104,6 +1123,10 @@ class HoroscopeHandlers:
         question: str,
     ) -> None:
         """The encrypted FSM holds the question while the user completes their profile."""
+        if contains_contact(question):
+            await state.clear()
+            await show_home(message, state, text=PRIVACY_HINT)
+            return
         user = await onboarding.current_user(telegram_user_id)
         if user is None:
             await state.clear()
@@ -1134,6 +1157,7 @@ class HoroscopeHandlers:
             or topic not in SCOPES
             or not isinstance(question, str)
             or not question.strip()
+            or contains_contact(question)
         ):
             await self._answer_unavailable(message, state)
             return

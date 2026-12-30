@@ -6,7 +6,7 @@ from uuid import uuid4
 from aiogram.fsm.context import FSMContext
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from app.bot.horoscope_flow import HOROSCOPE_TOPIC_LABELS
+from app.bot.horoscope_flow import CURRENT_PERIOD_LABELS, HOROSCOPE_TOPIC_LABELS
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.bot.states import IntakeStates
@@ -22,6 +22,7 @@ ASK_SCOPE = "ask_scope"
 _NATAL = r"(?:натальн\w* карт\w*|наталк\w*|карт\w* рождения|асцендент\w*)"
 _ASTRO = (
     rf"(?:{_NATAL}|гороскоп\w*|астропрогноз\w*|"
+    r"зв[её]зды по (?:моей )?дате рождения|"
     r"астрологическ\w* (?:прогноз|разбор|карт)\w*|астрологи[яию]|"
     r"соляр(?:а|е|ом)?|(?:мои|личн\w*|планетарн\w*) транзит\w*|"
     r"(?:скажет|советует|подскажет) астролог|(?:хочу|спросить у|прогноз от) астролога|к астрологу)"
@@ -54,10 +55,37 @@ _NATAL_REQUEST = re.compile(rf"\b{_NATAL}\b")
 _DAY = re.compile(r"\b(?:сегодня\w*|на (?:этот )?день|дневн\w+|ежедневн\w+)\b")
 _WEEK = re.compile(r"\b(?:недел[яиюе]|еженедельн\w+|недельн\w+)\b")
 _MONTH = re.compile(r"\b(?:месяц[ае]?|ежемесячн\w+|месячн\w+)\b")
+_PERIODS = ((_DAY, "day_forecast"), (_WEEK, "week_forecast"), (_MONTH, "month_forecast"))
+_NEGATED_PERIOD = re.compile(r"\bне (?:на )?(?:(?:этот|эту) )?(?:сегодня|завтра|неделю|месяц),? а ")
+_PERIOD_REPLY = re.compile(
+    r"(?:тогда |давайте |давай )?(?:на )?(?:сегодня|(?:эта |эту )?недел[яю]|(?:этот )?месяц)"
+    r"(?:,? пожалуйста)?[.!?…]*"
+)
+
+# The engine anchors forecasts to today's calendar boundaries. A rolling interval
+# or a named month/season must never silently become this month or a natal profile.
+_NAMED_PERIOD = (
+    r"(?:весну|лето|осень|зиму|январь|февраль|март|апрель|май|июнь|июль|август|"
+    r"сентябрь|октябрь|ноябрь|декабрь|год)"
+)
 _UNAVAILABLE = re.compile(
-    r"\b(?:завтра|послезавтра|вчера|(?:следующ|прошл|будущ)\w* (?:недел|месяц)\w*|"
-    r"через (?:неделю|месяц)|(?:7|семь) дней|"
-    r"на (?:(?:этот|следующий|будущий) )?год|этой (?:осенью|зимой|весной)|этим летом)\b"
+    r"\b(?:завтра|послезавтра|вчера|"
+    r"(?:следующ|прошл|будущ|ближайш|предстоящ)\w* (?:недел|месяц)\w*|"
+    r"через (?:неделю|месяц)|"
+    r"(?:на |ближайшие |следующие |через )(?:\d{1,3}|две|два|три|четыре|семь|тридцать) "
+    r"(?:дня|дней|недели|недель|месяца|месяцев)|(?:7|семь) дней|"
+    r"в течение (?:ближайших )?(?:\d{1,3}|двух|тр[её]х|четыр[её]х|семи|тридцати) "
+    r"(?:дней|недель|месяцев)|"
+    rf"на (?:(?:эт|следующ|будущ|ближайш|предстоящ)\w* )?{_NAMED_PERIOD}|"
+    r"этой (?:осенью|зимой|весной)|этим летом)\b"
+)
+_FORECAST_REQUEST = re.compile(
+    r"\b(?:прогноз\w*|гороскоп\w*|астропрогноз\w*|жд[её]т|ждут|что будет|как пройд[её]т|"
+    r"на (?:(?:этот|эту) )?(?:день|сегодня|неделю|месяц))\b"
+)
+_SEASON_OR_MONTH = re.compile(
+    r"\b(?:зимой|весной|летом|осенью|в (?:январе|феврале|марте|апреле|мае|июне|июле|"
+    r"августе|сентябре|октябре|ноябре|декабре))\b"
 )
 _ALTERNATIVES = {
     "tarot": (
@@ -98,6 +126,34 @@ def _sign_forecast(value: str) -> bool:
     return bool(_ZODIAC.search(value) and _STAR_FORECAST.search(value))
 
 
+def period_reply(text: str) -> str | None:
+    """Only a whole, unambiguous reply can resume a pending calendar choice."""
+    value = " ".join(text.casefold().split())
+    if not _PERIOD_REPLY.fullmatch(value):
+        return None
+    return next((topic for pattern, topic in _PERIODS if pattern.search(value)), None)
+
+
+def _period_request(value: str) -> str:
+    """Separate a requested period from context such as yesterday's meeting."""
+    value = _NEGATED_PERIOD.sub("", value)
+    focus = re.split(r"[.!?…] +", value.rstrip(".!?… "))[-1]
+    if _FORECAST_REQUEST.search(focus) and (
+        any(pattern.search(focus) for pattern, _ in _PERIODS)
+        or _UNAVAILABLE.search(focus)
+        or _SEASON_OR_MONTH.search(focus)
+    ):
+        return focus
+    return value
+
+
+def _unsupported(value: str) -> bool:
+    return bool(
+        _UNAVAILABLE.search(value)
+        or (_SEASON_OR_MONTH.search(value) and _FORECAST_REQUEST.search(value))
+    )
+
+
 def astrology_scope(value: str, *, chosen: bool = False) -> str | None:
     """Return a supported current period or ask when the words do not identify one."""
     # Remove only the refused method. Another method in the same sentence can be wanted.
@@ -106,19 +162,10 @@ def astrology_scope(value: str, *, chosen: bool = False) -> str | None:
         return ASK_SCOPE
     if not chosen and (not _EXPLICIT.search(value) or _MENTION.search(value)):
         return None
-    if _UNAVAILABLE.search(value) or (
-        not chosen and (_GENERAL.search(value) or other_practices(value))
-    ):
+    request = _period_request(value)
+    if _unsupported(request) or (not chosen and (_GENERAL.search(value) or other_practices(value))):
         return ASK_SCOPE
-    periods = [
-        topic
-        for pattern, topic in (
-            (_DAY, "day_forecast"),
-            (_WEEK, "week_forecast"),
-            (_MONTH, "month_forecast"),
-        )
-        if pattern.search(value)
-    ]
+    periods = [topic for pattern, topic in _PERIODS if pattern.search(request)]
     if periods:
         if _NATAL_REQUEST.search(value) and re.search(r"\b(?:или|либо)\b", value):
             return ASK_SCOPE
@@ -126,6 +173,17 @@ def astrology_scope(value: str, *, chosen: bool = False) -> str | None:
     if _NATAL_REQUEST.search(value):
         return "natal_profile"
     return ASK_SCOPE
+
+
+def conflicts_with_scope(question: str, selected: str) -> bool:
+    """Keep the selected topic unless the question itself requests another period."""
+    value = _period_request(" ".join(question.casefold().split()))
+    if _unsupported(value):
+        # A past event can be context for a current forecast.
+        return "вчера" not in value or bool(_FORECAST_REQUEST.search(value))
+    if not _FORECAST_REQUEST.search(value):
+        return False
+    return any(pattern.search(value) and topic != selected for pattern, topic in _PERIODS)
 
 
 async def ask_scope(message: Message, state: FSMContext, question: str, *, chosen: bool) -> None:
@@ -143,17 +201,23 @@ async def ask_scope(message: Message, state: FSMContext, question: str, *, chose
         for topic, label in (
             ("natal_profile", HOROSCOPE_TOPIC_LABELS["natal_profile"]),
             ("day_forecast", "Личный на сегодня" if public_daily else "Сегодня"),
-            ("week_forecast", "Эта неделя"),
-            ("month_forecast", "Этот месяц"),
+            *CURRENT_PERIOD_LABELS.items(),
             *((key, _ALTERNATIVES[key][0]) for key in others),
         )
     ]
-    prompt = "Выберите, как разобрать вопрос." if others else "Что посмотреть по вашей карте?"
     if public_daily:
         rows.insert(
             0, [InlineKeyboardButton(text="Сегодня для всех знаков", callback_data="daily:all")]
         )
         prompt = "Открыть общий гороскоп на сегодня или разобрать вопрос по личной карте?"
+    elif others:
+        prompt = "Выберите, как разобрать вопрос."
+    else:
+        prompt = (
+            ("На такой срок прогноза пока нет. " if _unsupported(_period_request(value)) else "")
+            + "Можно разобрать натальную карту или выбрать прогноз на сегодня, "
+            "текущую календарную неделю или месяц."
+        )
     rows.append([InlineKeyboardButton(text="← В главное меню", callback_data="menu:home")])
     await show_screen(
         message,

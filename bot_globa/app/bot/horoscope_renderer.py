@@ -112,7 +112,7 @@ class HoroscopeRenderer:
         facts: HoroscopeFactBundle,
     ) -> RenderedHoroscope:
         labels = self._verified_labels(result, facts)
-        lines = [f"<b>{quote(result.title)}</b>", "", quote(result.overview)]
+        lines = [f"<b>{quote(result.title)}</b>", *self._period(facts), "", quote(result.overview)]
         lines.extend(("", "<b>Расчётные опоры:</b>"))
         lines.extend(self._interpretation_lines(result, labels))
         lines.extend(("", "<b>Темы:</b>"))
@@ -125,6 +125,8 @@ class HoroscopeRenderer:
             lines.extend(("", "<b>Вопросы для размышления:</b>"))
             lines.extend(f"• {quote(question)}" for question in result.reflection_questions)
         lines.extend(("", f"<b>Практический шаг:</b> {quote(result.practical_step)}"))
+        if result.uncertainty_note != result.overview:
+            lines.extend(("", quote(result.uncertainty_note)))
         lines.extend(self._closing_lines(result))
         lines.extend(
             (
@@ -145,7 +147,7 @@ class HoroscopeRenderer:
     ) -> RenderedHoroscope:
         """Show selected interpretations and one scenario, reserving conditions and action."""
         labels = self._verified_labels(result, facts)
-        lines = [f"<b>{quote(result.title)}</b>", "", quote(result.overview)]
+        lines = [f"<b>{quote(result.title)}</b>", *self._period(facts), "", quote(result.overview)]
         lines.extend(("", "<b>Расчётные опоры:</b>"))
         lines.extend(self._interpretation_lines(result, labels, limit=PREVIEW_INTERPRETATIONS))
         if result.themes:
@@ -166,7 +168,12 @@ class HoroscopeRenderer:
         """Show one calculated personal signal plus a grounded reason to unlock."""
 
         labels = self._verified_labels(result, facts)
-        lines = ["<b>Разбор готов.</b>", "", f"<b>Главная тема</b> — {quote(result.overview)}"]
+        lines = [
+            "<b>Разбор готов.</b>",
+            *self._period(facts),
+            "",
+            f"<b>Главная тема</b> — {quote(result.overview)}",
+        ]
         interpretations = self._interpretation_lines(result, labels, limit=1)
         if interpretations:
             lines.extend(("", "<b>Одна расчётная опора:</b>", *interpretations))
@@ -176,6 +183,15 @@ class HoroscopeRenderer:
             text="\n".join(lines),
             facts_digest=result.facts_digest,
         )
+
+    @staticmethod
+    def _period(facts: HoroscopeFactBundle) -> list[str]:
+        """Use only the verified, saved forecast dates, including when reopening."""
+        start, end = facts.period_start, facts.period_end
+        if start is None or end is None:
+            return []
+        dates = f"{start:%d.%m.%Y}" if start == end else f"{start:%d.%m.%Y} – {end:%d.%m.%Y}"
+        return [f"<i>Прогноз на {dates}</i>"]
 
     def _verified_labels(
         self,

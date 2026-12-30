@@ -23,6 +23,7 @@ from app.bot.horoscope_question import (
     SCOPE_PREFIX,
     SCOPES,
     ask_scope,
+    period_reply,
 )
 from app.bot.love_intake import (
     BOUNDARY_HINT,
@@ -193,6 +194,9 @@ async def capture_question_before_consent(
         return
     data = await state.get_data()
     raw_mode = data.get(DIRECT_MODE_KEY) or data.get(consent.DESTINATION)
+    if raw_mode == "astro" and love_input_hint(question, message) == PRIVACY_HINT:
+        await message.answer(PRIVACY_HINT)
+        return
     if raw_mode == "psy" and question.casefold().rstrip(".!? ") == "нет":
         await answer_love_hint(message, state, CANCEL_HINT)
         return
@@ -500,6 +504,21 @@ async def receive_personal_question(
     ):
         if mode == "psy":
             await message.answer(REFLECTION_HINT)
+        return
+    pending = data.get(PENDING_QUESTION_KEY)
+    if (
+        data.get(SCOPE_CHOICE_KEY)
+        and isinstance(pending, str)
+        and pending.strip()
+        and (topic := period_reply(question))
+    ):
+        if not await onboarding.analysis_allowed(message.from_user.id):
+            await state.clear()
+            await message.answer("Сначала примите условия в главном меню.")
+            return
+        await HoroscopeHandlers().start_routed_question(
+            message, message.from_user.id, state, onboarding, horoscope_questions, topic, pending
+        )
         return
     await _continue_pending_question(
         message,

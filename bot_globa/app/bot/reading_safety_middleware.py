@@ -15,6 +15,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
 from app.bot.horoscope_flow import horoscope_safety_intake
+from app.bot.horoscope_question import SCOPE_CHOICE_KEY, period_reply
 from app.bot.persona_flows import MVP_READING_FLOWS
 from app.bot.personal_oracle_handlers import (
     PENDING_QUESTION_KEY,
@@ -27,6 +28,7 @@ from app.bot.reading_story_link_handlers import ReadingStoryLinkStates
 from app.bot.safety_intake import SafetyIntake
 from app.bot.states import (
     HoroscopeStates,
+    IntakeStates,
     MemoryStates,
     OnboardingStates,
     ReadingStoryStates,
@@ -170,6 +172,14 @@ class ReadingSafetyHandoffMiddleware(BaseMiddleware):
 
         state_name = await state.get_state()
         if isinstance(event, Message) and event.text:
+            # Responding by text resumes the same saved question as a scope button.
+            if state_name == IntakeStates.waiting_for_conversation.state and period_reply(
+                event.text
+            ):
+                data = await state.get_data()
+                pending = data.get(PENDING_QUESTION_KEY)
+                if data.get(SCOPE_CHOICE_KEY) and isinstance(pending, str):
+                    return personal_oracle_safety_intake(), pending, None
             if state_name in _PRIVATE_TEXT_STATES:
                 return personal_oracle_safety_intake(), event.text, None
             if state_name in self._by_question_state:

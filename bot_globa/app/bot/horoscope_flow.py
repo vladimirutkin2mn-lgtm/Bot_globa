@@ -29,6 +29,10 @@ HOROSCOPE_TOPIC_LABELS = MappingProxyType(
         "love": "Отношения",
     }
 )
+# New forecasts use calendar periods. Keep historical labels independent of today's date.
+CURRENT_PERIOD_LABELS = MappingProxyType(
+    {"week_forecast": "Эта неделя", "month_forecast": "Этот месяц"}
+)
 HOROSCOPE_TOPIC_EXAMPLES = MappingProxyType(
     {
         "day_forecast": "что в моей карте и сегодняшних транзитах полезно учитывать сегодня",
@@ -137,7 +141,7 @@ HOROSCOPE_FLOW = ReadingFlow(
     texts=PersonaFlowTexts(
         welcome=(
             "🪐 Астрология\n\nВыберите, что именно посмотреть по карте: «Натальная карта», "
-            "«Прогноз на сегодня», прогноз на неделю или месяц. Вопросы об отношениях и "
+            "«Прогноз на сегодня», «Эта неделя» или «Этот месяц». Вопросы об отношениях и "
             "выборе можно просто рассказать Numa из главного меню."
         ),
         processing=(
@@ -298,7 +302,7 @@ def topics_keyboard() -> InlineKeyboardMarkup:
     rows = [
         [
             InlineKeyboardButton(
-                text=HOROSCOPE_TOPIC_LABELS[topic],
+                text=CURRENT_PERIOD_LABELS.get(topic, HOROSCOPE_TOPIC_LABELS[topic]),
                 callback_data=callback("topic", topic),
             )
         ]
