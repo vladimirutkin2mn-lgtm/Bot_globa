@@ -163,7 +163,12 @@ async def _reopen(chat: ChatSession, flow: ReadingFlow, reading_id: UUID) -> Non
             "Все 3 уточнения использованы",
             "Последний ответ или новый разбор",
         ),
-        (ReadingFollowUpStatus.EXPIRED, 2, "Перечитать разбор можно без списания", "Новый разбор"),
+        (
+            ReadingFollowUpStatus.EXPIRED,
+            2,
+            "Перечитать разбор можно без списания",
+            "Продолжить в новом разборе",
+        ),
         (ReadingFollowUpStatus.PROCESSING, 0, "Готовлю ответ", "Проверить статус"),
         (ReadingFollowUpStatus.NOT_ELIGIBLE, 0, "недоступны", None),
         (None, 0, "Не удалось проверить", "Проверить уточнения"),

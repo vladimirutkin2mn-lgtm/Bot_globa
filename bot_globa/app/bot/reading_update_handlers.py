@@ -29,6 +29,7 @@ from app.bot.reading_update import (
     UPDATE_NONCE,
     UPDATE_PREFIX,
     UPDATE_SOURCE,
+    UPDATE_TIME_NOTE,
     back_to_readings,
     prepare_choice,
     prompt_for_change,
@@ -159,11 +160,14 @@ async def _unavailable(
     message: Message, state: FSMContext, rid: UUID, story_id: UUID | None
 ) -> None:
     await state.clear()
-    keyboard = await prepare_choice(state, rid, story_id, can_include=False)
+    data, keyboard = prepare_choice(rid, story_id, can_include=False)
     await message.answer(
-        "Прошлый вопрос уже недоступен. Разбор не начат, ничего не списано. Можно начать без него.",
+        "Прошлый вопрос уже недоступен. Разбор не начат, ничего не списано. "
+        f"Можно начать без него. {UPDATE_TIME_NOTE}",
         reply_markup=keyboard,
     )
+    await state.set_data(data)
+    await state.set_state(ReadingUpdateStates.choosing)
 
 
 @router.message(ReadingUpdateStates.choosing, ~F.text.startswith("/"))

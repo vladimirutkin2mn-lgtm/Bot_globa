@@ -13,7 +13,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup
 from app.bot import reading_followup_handlers as handlers
 from app.bot import reading_story_continuation_handlers as stories
 from app.bot.reading_story_context import story_question_callback
-from app.bot.states import ReadingFollowUpStates
+from app.bot.states import ReadingFollowUpStates, ReadingUpdateStates
 from app.prompts.reading_followup import load_reading_followup_prompts
 from app.services.reading_followup import ReadingFollowUpResultView, ReadingFollowUpStatus
 from tests.test_reading_followup_delivery import (
@@ -153,7 +153,9 @@ async def test_stale_or_expired_consent_is_rejected_before_request(
     expired = _buttons(chat)["Учесть диалог"]
     chat.service.inspect.return_value = ReadingFollowUpResultView(ReadingFollowUpStatus.EXPIRED)
     await chat.click(expired)
-    assert await chat.state.get_state() is None
+    assert await chat.state.get_state() == ReadingUpdateStates.choosing.state
+    assert "include_session_context" not in await chat.state.get_data()
+    assert "context_action" not in await chat.state.get_data()
     chat.service.ask.assert_not_awaited()
 
 

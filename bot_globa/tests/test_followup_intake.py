@@ -17,7 +17,7 @@ from app.bot.reading_followup_handlers import (
     UNAVAILABLE,
 )
 from app.bot.reading_story_context import STORY_CONTINUATION_ID_KEY
-from app.bot.states import ReadingFollowUpStates
+from app.bot.states import ReadingFollowUpStates, ReadingUpdateStates
 from app.services.reading_followup import ReadingFollowUpResultView, ReadingFollowUpStatus
 from tests.test_followup_context_ui import _buttons, _saved
 from tests.test_reading_followup_delivery import _ANSWER, _OWNER, _START, ChatSession, _message
@@ -186,7 +186,11 @@ async def test_unavailable_or_changed_session_cannot_report_the_old_count(
     chat.service.inspect.assert_awaited_once_with(_ANSWER.reading_id, _OWNER)
     assert expected in reply and _ANSWER.answer not in reply
     assert "Осталось вопросов" not in reply
-    assert await chat.state.get_state() is None
+    if expected in (SESSION_EXHAUSTED, SESSION_EXPIRED):
+        assert await chat.state.get_state() == ReadingUpdateStates.choosing.state
+        assert (await chat.state.get_data())["update_source"] == str(_ANSWER.reading_id)
+    else:
+        assert await chat.state.get_state() is None
     assert "include_session_context" not in await chat.state.get_data()
 
 

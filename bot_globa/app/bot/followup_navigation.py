@@ -19,7 +19,7 @@ from app.bot.personal_oracle_handlers import (
     PENDING_QUESTION_KEY,
     PERSONAL_QUESTION_RESUME_PREFIXES,
 )
-from app.bot.reading_followup_handlers import CONTEXT_PREFIX, REPLAY_PREFIX
+from app.bot.reading_followup_handlers import CANCEL_PREFIX, CONTEXT_PREFIX, REPLAY_PREFIX
 from app.bot.reading_return import DISPLAYED_READING
 from app.bot.reading_share_handlers import SHARE_INTAKE_KEY
 from app.bot.reading_story_context import continuation_story_id
@@ -72,6 +72,13 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
         data: dict[str, Any],
     ) -> Any:
         raw_state = data.get("raw_state")
+        # These handlers check the live form and their one-use button before
+        # changing anything. An older button must not discard a newer draft.
+        if isinstance(event, CallbackQuery) and (
+            (event.data or "").startswith((CANCEL_PREFIX, CONTEXT_PREFIX, UPDATE_PREFIX))
+            or (raw_state is not None and (event.data or "").startswith(REPLAY_PREFIX))
+        ):
+            return await handler(event, data)
         # Group buttons must reach the existing private-chat handoff. They
         # cannot resume or cancel a personal question from this chat.
         if (
@@ -179,11 +186,11 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
                     await data["state"].set_data(draft)
                 return result
             if raw_state in (
+                ReadingFollowUpStates.waiting_for_question.state,
                 ReadingUpdateStates.choosing.state,
                 ReadingUpdateStates.waiting_for_change.state,
             ):
-                # A stale choice cannot replace a newer one. The handler checks its exact nonce.
-                leaving = not action.startswith((UPDATE_PREFIX, REPLAY_PREFIX))
+                leaving = True
             elif raw_state == OnboardingStates.waiting_for_consent.state and UPDATE_SOURCE in draft:
                 # Resume the chosen reading only through this practice's consent screens.
                 destination = draft.get(DESTINATION)
@@ -213,8 +220,6 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
             elif PENDING_QUESTION_KEY in draft or DIRECT_MODE_KEY in draft:
                 # Clarification rebuilds the draft without the original entry marker.
                 leaving = not action.startswith(PERSONAL_QUESTION_RESUME_PREFIXES)
-            elif raw_state == ReadingFollowUpStates.waiting_for_question.state:
-                leaving = not action.startswith((CONTEXT_PREFIX, REPLAY_PREFIX))
             elif raw_state in _STORY_ACTIONS and not action.startswith(_STORY_ACTIONS[raw_state]):
                 context = await data["state"].get_data()
                 leaving = (

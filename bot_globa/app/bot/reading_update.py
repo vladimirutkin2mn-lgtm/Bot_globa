@@ -1,16 +1,22 @@
 """Short-lived, explicit choice of source for a new reading. Never store its text here."""
 
+import logging
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from aiogram.fsm.context import FSMContext
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from app.bot.horoscope_flow import HOROSCOPE_FLOW
+from app.bot.persona_flows import MVP_READING_FLOWS
 from app.bot.reading_story_context import STORY_CONTINUATION_ID_KEY, continuation_story_id
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.bot.states import ReadingUpdateStates
 from app.services.reading_followup import ReadingFollowUpResultView, ReadingFollowUpStatus
+from app.services.reading_history import ReadingHistoryService
+
+logger = logging.getLogger(__name__)
 
 UPDATE_PREFIX = "rfu:new:"
 UPDATE_SOURCE = "update_source"
@@ -21,6 +27,9 @@ STALE_UPDATE = "Этот выбор уже не действует. Снова �
 NEW_SESSION_PROMPT = "Это новый отдельный разбор. Для полной версии нужен 1 сеанс."
 STORY_NOTE = "Готовый разбор можно добавить к этой истории."
 UPDATE_LIFETIME = timedelta(minutes=15)
+UPDATE_TIME_NOTE = (
+    f"На выбор и ввод нового вопроса есть {UPDATE_LIFETIME // timedelta(minutes=1)} минут."
+)
 
 
 def session_ended(current: ReadingFollowUpResultView) -> bool:
@@ -55,9 +64,36 @@ def back_to_readings(story_id: UUID | None = None) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def prepare_choice(
-    state: FSMContext, reading_id: UUID, story_id: UUID | None, *, can_include: bool
-) -> InlineKeyboardMarkup:
+async def reread_button(
+    history: ReadingHistoryService | None, user_id: UUID, reading_id: UUID
+) -> InlineKeyboardButton | None:
+    """Use the normal, owner-checked history route. No text or unlock action."""
+    if history is None:
+        return None
+    try:
+        rows = await history.ready_metadata(user_id, (reading_id,))
+    except Exception:
+        # Keep the ordinary history link if the optional shortcut is unavailable.
+        logger.warning("reading_reread_metadata_unavailable")
+        return None
+    if len(rows) != 1 or rows[0].reading_id != reading_id or rows[0].status != "full_ready":
+        return None
+    for flow in (*MVP_READING_FLOWS, HOROSCOPE_FLOW):
+        if flow.persona_code == rows[0].persona_code:
+            return InlineKeyboardButton(
+                text="Перечитать разбор",
+                callback_data=f"{flow.namespace}:history:open:{reading_id}",
+            )
+    return None
+
+
+def prepare_choice(
+    reading_id: UUID,
+    story_id: UUID | None,
+    *,
+    can_include: bool,
+    reread: InlineKeyboardButton | None = None,
+) -> tuple[dict[str, object], InlineKeyboardMarkup]:
     token = uuid4().hex
     data: dict[str, object] = {
         UPDATE_SOURCE: str(reading_id),
@@ -67,9 +103,7 @@ async def prepare_choice(
     }
     if story_id is not None:
         data[STORY_CONTINUATION_ID_KEY] = str(story_id)
-    await state.set_data(data)
-    await state.set_state(ReadingUpdateStates.choosing)
-    rows = []
+    rows = [[reread]] if reread is not None else []
     if can_include:
         rows.append(
             [
@@ -85,7 +119,9 @@ async def prepare_choice(
             )
         ]
     )
-    return InlineKeyboardMarkup(inline_keyboard=rows + back_to_readings(story_id).inline_keyboard)
+    return data, InlineKeyboardMarkup(
+        inline_keyboard=rows + back_to_readings(story_id).inline_keyboard
+    )
 
 
 async def prompt_for_change(message: Message, state: FSMContext) -> None:
@@ -101,10 +137,9 @@ async def prompt_for_change(message: Message, state: FSMContext) -> None:
     restored = {key: data[key] for key in (UPDATE_SOURCE, UPDATE_MODE, UPDATE_DEADLINE, "topic")}
     if story_id is not None:
         restored[STORY_CONTINUATION_ID_KEY] = str(story_id)
-    await state.set_data(restored)
-    await state.set_state(ReadingUpdateStates.waiting_for_change)
     question = (
-        "Что изменилось? Напишите одним сообщением. Для этого разбора я учту ваш прошлый вопрос."
+        "Что изменилось с тех пор и что вы хотите понять сейчас? Напишите одним сообщением. "
+        "Учту ваш прошлый вопрос только для этого разбора."
         if mode == "with"
         else "Опишите ситуацию и задайте вопрос одним сообщением. Прошлый вопрос не добавлю."
     )
@@ -116,3 +151,6 @@ async def prompt_for_change(message: Message, state: FSMContext) -> None:
         reply_markup=back_to_readings(story_id),
         state=state,
     )
+    # A failed Telegram prompt must never turn the next message into a new reading.
+    await state.set_data(restored)
+    await state.set_state(ReadingUpdateStates.waiting_for_change)

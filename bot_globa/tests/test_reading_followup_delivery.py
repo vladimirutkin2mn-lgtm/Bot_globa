@@ -104,7 +104,12 @@ async def test_reopen_saved_answer_from_full_reading_without_asking_again(
     assert await chat.state.get_state() is None
     assert _ANSWER.answer in chat.artifact.await_args_list[-1].args[2]
     rows = chat.artifact.await_args_list[-1].kwargs["reply_markup"].inline_keyboard
-    assert any(button.callback_data == _START for row in rows for button in row) == bool(remaining)
+    label = (
+        f"Ещё вопрос · осталось {remaining}" if remaining else "Последний ответ или новый разбор"
+    )
+    assert [
+        (b.text, b.callback_data) for row in rows for b in row if b.callback_data == _START
+    ] == [(label, _START)]
 
 
 async def test_third_answer_replays_after_telegram_failure(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -129,6 +129,7 @@ async def continue_story(
             followup,
             user.id,
             reading_service,
+            reading_history=reading_history,
             story_id=story.id,
         )
     else:
