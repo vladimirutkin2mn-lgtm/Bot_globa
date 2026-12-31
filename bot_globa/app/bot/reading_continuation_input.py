@@ -142,7 +142,7 @@ _OTHER_SESSION = re.compile(
     r"\bсеанс\w* (?:у |по |с |в |на )?(?:(?:мо\w*|наш\w*|семейн\w*) ){0,2}"
     r"(?:массаж\w*|психолог\w*|психотерап\w*|терап\w*|кино\w*|врач\w*|салон\w*)\b"
 )
-_UNITS = re.compile(r"\b(?:сеанс\w*|разбор(?:а|ы|ов)?|расклад(?:а|ы|ов)?)\b")
+_UNITS = re.compile(r"\b(?:сеанс\w*|разбор(?:а|ы|ов)?|расклад(?:а|ы|ов)?|вопрос\w*|уточнени\w*)\b")
 _UNIT_ACTION = re.compile(
     r"\b(?:остат\w*|остал\w*|оста[юе]\w*|количеств\w*|число|баланс\w*|сколько|"
     r"(?:до|при)?куп\w*|покуп\w*|оплатить|приобрести|заказа\w*|оформи\w*|пополни\w*|добав\w*)\b"
@@ -152,22 +152,22 @@ _UNIT_REQUEST = re.compile(
     r"нума|numa|еще|мож\w*|могу|хочу|бы|быть|пожалуйста|подскаж\w*|скаж\w*|"
     r"узна\w*|провери\w*|посмотр\w*|смотр\w*|покаж\w*|вид\w*|найти|увидеть|"
     r"доступн\w*|доп\w*|нов\w*|платн\w*|оплаченн\w*|купленн\w*|бесплатн\w*|"
-    r"пакет\w*|один|два|три|пять|пяти|несколько|пару|\d+|счет\w*|профил\w*|"
+    r"пакет\w*|один|одно|два|три|пять|пяти|несколько|пару|\d+|счет\w*|профил\w*|"
     r"кнопк\w*|запас\w*|нужн\w*|их|не|надо|остававш\w*|оставш\w*|"
     r"подписк\w*|бот\w*|всего|есть|сво\w*|неиспользованн\w*|личн\w*|"
     rf"{_UNITS.pattern}|{_UNIT_ACTION.pattern})(?: |$)){{1,18}}"
 )
 _LIMIT = re.compile(
     r"(?:а )?(?:сколько (?:еще )?осталось|"
-    r"сколько (?:еще |мне |у меня |тут |здесь |осталось |остается )*"
+    r"сколько (?:еще |мне |у меня |тут |здесь |осталось |остается |я |могу |можно |задать )*"
     r"(?:(?:(?:бесплатных|включенных) )?(?:(?:уточняющ\w* )?вопрос\w*|уточнени\w*)|"
     r"раз (?:еще )?(?:можно|я могу) (?:спросить|уточнить|задать вопрос))"
-    r"(?: (?:мне |у меня )?осталось)?|"
+    r"(?: (?:еще |мне |у меня ){0,3}(?:осталось|остается))?(?: без доплаты)?|"
     r"можно (?:спросить|уточнить) еще|"
     r"(?:могу ли я |можно )?еще (?:задать вопрос|спросить|уточнить)|"
     r"(?:есть ли |остались ли |у меня (?:еще )?остались )"
     r"(?:у меня )?(?:еще )?(?:вопросы|уточнения))"
-    r"(?: (?:в (?:этом )?сеансе|по этому разбору|"
+    r"(?: (?:в (?:этом )?(?:сеансе|разборе)|по этому разбору|"
     r"можно (?:еще )?задать|я (?:еще )?могу (?:еще )?задать|у меня))?"
 )
 
@@ -235,6 +235,10 @@ def continuation_hint(text: str, message: Message) -> str | None:
         return "Выбор не изменился. Для нового выбора откройте «Мои разборы»."
     if _DAILY.search(value) and _DAILY_ACTION.search(value):
         return "Откройте /start → «Гороскоп на сегодня» → «Настройки»."
+    # A standalone count belongs to the current reading, even if the user
+    # describes included questions as free. Let the handler inspect its quota.
+    if _LIMIT.fullmatch(value):
+        return None
     # A complete service question may precede another sentence. Never send
     # that combined message to the model or spend an included question on it.
     for clause in re.split(r"[.!?;\n]+", text):
@@ -250,8 +254,7 @@ def continuation_hint(text: str, message: Message) -> str | None:
         return ACCOUNT_HINT
     if _HISTORY.search(value):
         return "Откройте /start → «Мои разборы». Там можно перечитать готовый ответ."
-    # Only a complete question about the included quota outranks a price hint.
-    if _PRICE.search(value) and _PRICE_TARGET.search(value) and not _LIMIT.fullmatch(value):
+    if _PRICE.search(value) and _PRICE_TARGET.search(value):
         return ACCOUNT_HINT
     if not value or _ACK.fullmatch(value):
         return SMALL_TALK
