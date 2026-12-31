@@ -984,19 +984,23 @@ async def _send_chunks(
             await answer_scene(message, scene, chunk, reply_markup=reply_markup)
         else:
             await message.answer(chunk, reply_markup=reply_markup)
-    if chunks and free_preview is not None:
+    if not chunks:
+        await forget_screen(state)
+        return
+    if free_preview is not None:
         record_free_answer_delivered(reading_id, *free_preview)
-    if chunks and paid_user_id is not None:
+    if paid_user_id is not None:
         record_full_answer_delivered(reading_id, paid_user_id)
         await mark_full_delivered(state, reading_id)
-        try:
-            await forget_screen(state)
-        except Exception:
-            logger.warning("paid_reading_screen_cleanup_failed")
-    else:
+    # Telegram accepted every part. Retrying the inbox event would duplicate the reading.
+    try:
         await forget_screen(state)
-    if chunks:
-        await mark_reading_displayed(state, reading_id)
+    except Exception:
+        if paid_user_id is not None:
+            logger.warning("paid_reading_screen_cleanup_failed")
+        else:
+            logger.warning("preview_screen_cleanup_failed")
+    await mark_reading_displayed(state, reading_id)
 
 
 def _reading_id(data: str | None, prefix: str) -> UUID | None:

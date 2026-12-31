@@ -4,12 +4,13 @@ from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
+from aiogram.fsm.context import FSMContext
 
 from app.bot import horoscope_handlers, persona_handlers
 from app.bot.horoscope_renderer import HoroscopeRenderer
 from app.bot.persona_flow import PersonaReadingBundle
 from app.bot.persona_flows import TAROT_FLOW
-from app.bot.reading_return import DISPLAYED_READING
+from app.bot.reading_return import DISPLAYED_READING, ReadingReturnFilter
 from app.domain.conversion_experiment import FreePreviewVariant
 from app.services.numa_reading_funnel_signal import consume_free_answer_signal
 from app.services.persona_reading import PersonaPreviewOutcome
@@ -67,6 +68,7 @@ async def test_last_chunk_failure_then_successful_retry(chat: ChatSession) -> No
     chat.artifact.assert_awaited_once()
     assert chat.text.await_args_list[-1].kwargs["reply_markup"] is not None
     assert consume_free_answer_signal() is None
+    assert DISPLAYED_READING not in await chat.state.get_data()
 
     chat.text.side_effect = None
     await _send_tarot(chat, outcome)
@@ -74,19 +76,48 @@ async def test_last_chunk_failure_then_successful_retry(chat: ChatSession) -> No
     assert signal is not None
     assert (signal.user_id, signal.reading_id) == (_OWNER, outcome.reading_id)
     assert signal.variant is FreePreviewVariant.BASELINE
+    assert await ReadingReturnFilter()(_message(), chat.state) == {
+        DISPLAYED_READING: outcome.reading_id
+    }
     assert consume_free_answer_signal() is None
 
 
+@pytest.mark.parametrize(
+    "visibility", [ReadingPreviewVisibility.PREVIEW, ReadingPreviewVisibility.LOCKED]
+)
 async def test_screen_cleanup_failure_keeps_accepted_preview(
+    chat: ChatSession, monkeypatch: pytest.MonkeyPatch, visibility: ReadingPreviewVisibility
+) -> None:
+    outcome = replace(_outcome(with_symbols=True), visibility=visibility)
+    cleanup = AsyncMock(side_effect=TimeoutError)
+    monkeypatch.setattr(persona_handlers, "forget_screen", cleanup)
+    await _send_tarot(chat, outcome)
+    cleanup.assert_awaited_once_with(chat.state)
+    chat.artifact.assert_awaited_once()
+    assert await ReadingReturnFilter()(_message(), chat.state) == {
+        DISPLAYED_READING: outcome.reading_id
+    }
+    signal = consume_free_answer_signal()
+    if visibility is ReadingPreviewVisibility.PREVIEW:
+        assert signal is not None and signal.reading_id == outcome.reading_id
+    else:
+        assert signal is None
+    assert consume_free_answer_signal() is None
+
+
+async def test_late_cleanup_failure_does_not_overwrite_a_new_form(
     chat: ChatSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    outcome = _outcome(with_symbols=True)
-    monkeypatch.setattr(persona_handlers, "forget_screen", AsyncMock(side_effect=TimeoutError))
-    with pytest.raises(TimeoutError):
-        await _send_tarot(chat, outcome)
-    chat.artifact.assert_awaited_once()
-    signal = consume_free_answer_signal()
-    assert signal is not None and signal.reading_id == outcome.reading_id
+    async def cleanup(state: FSMContext) -> None:
+        await state.set_state("active")
+        await state.set_data({"field": "value"})
+        raise TimeoutError
+
+    monkeypatch.setattr(persona_handlers, "forget_screen", cleanup)
+    await _send_tarot(chat, _outcome(with_symbols=True))
+    assert await chat.state.get_state() == "active"
+    assert await chat.state.get_data() == {"field": "value"}
+    assert consume_free_answer_signal() is not None
 
 
 @pytest.mark.parametrize("visibility", list(ReadingPreviewVisibility))
