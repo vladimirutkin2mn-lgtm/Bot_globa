@@ -12,6 +12,7 @@ from app.bot.reading_offer import SESSION_TERMS
 from app.bot.reading_renderer import ReadingCopy, render_full, render_micro_preview, render_preview
 from app.domain.conversion_experiment import FreePreviewVariant
 from app.domain.horoscope import AstrologyReadingResult
+from app.domain.reading_depth import reading_adds_detail
 from app.domain.reading_generation import (
     ReadingGenerationClaim,
     ReadingGenerationClaimStatus,
@@ -34,6 +35,58 @@ CONDITION = "Если решение нужно уже на встрече, пр
 STEP = "Спроси, подходит ли ей такой формат."
 REPEATED = "Можно отложить встречу."
 REPHRASED = "  МОЖНО   отложить встречу! "
+REORDERED = "Встречу можно отложить."
+
+
+@pytest.mark.parametrize(
+    "shown,hidden",
+    [
+        (REPEATED, REORDERED),
+        ("Ответ стоит обсудить.", "Стоит обсудить ответ."),
+        ("Можно сделать паузу.", "Можно паузу сделать."),
+    ],
+)
+def test_reordered_advice_is_not_paid_detail_in_either_preview(shown: str, hidden: str) -> None:
+    result = _answer().model_copy(
+        update={
+            "opening": REPLY,
+            "practical_step": hidden,
+            "possible_scenarios": [ReadingScenario(scenario=shown, conditions=[shown])],
+        }
+    )
+    copy = LOVE_ORACLE_FLOW.copy
+    outcome = _outcome(result, FreePreviewVariant.BASELINE)
+    baseline = "\n".join(render_preview(outcome, copy))
+    micro = "\n".join(render_micro_preview(outcome, copy))
+    complete = "\n".join(render_preview(_outcome(result, FreePreviewVariant.COMPLETE), copy))
+    for preview in (baseline, micro):
+        assert "новых подробностей" in preview and shown in preview and hidden not in preview
+    assert "новых подробностей" in complete and hidden in complete and shown not in complete
+    full = "\n".join(render_full(outcome, copy))
+    assert shown in full and hidden in full
+
+
+@pytest.mark.parametrize(
+    "shown,hidden",
+    [
+        ("Не он попросил её позвонить.", "Он не попросил её позвонить."),
+        ("Ким ждёт Ли.", "Ли ждёт Ким."),
+        ("Перенести с 2 на 3.", "Перенести с 3 на 2."),
+        ("Если есть силы, можно работать.", "Если можно работать, есть силы."),
+        ("Начать писать, потом читать.", "Начать читать, потом писать."),
+        ("Лучше написать ответ.", "Написать ответ лучше."),
+        (REPEATED, f"{REORDERED} {STEP}"),
+    ],
+)
+def test_order_can_change_meaning_and_new_sentences_still_count(shown: str, hidden: str) -> None:
+    result = _answer().model_copy(
+        update={
+            "practical_step": shown,
+            "possible_scenarios": [ReadingScenario(scenario=shown, conditions=[hidden])],
+        }
+    )
+    for variant in (*FreePreviewVariant, None):
+        assert reading_adds_detail(result, variant)
 
 
 @pytest.mark.parametrize(
@@ -94,14 +147,14 @@ def test_hidden_image_does_not_leave_an_orphaned_disclaimer(note: str) -> None:
         assert explanation in full and f"{note} {limit}" in full
 
 
-def _duplicate() -> str:
+def _duplicate(scenario: str) -> str:
     raw = json.loads(_valid_payload())
     raw.update(
         symbols=[],
         opening=REPLY,
         patterns=[OBSERVATION],
         practical_step=REPEATED,
-        possible_scenarios=[{"scenario": REPHRASED, "conditions": [REPEATED]}],
+        possible_scenarios=[{"scenario": scenario, "conditions": [REPEATED]}],
     )
     return json.dumps(raw, ensure_ascii=False)
 
@@ -110,8 +163,9 @@ def _duplicate() -> str:
     "persona,version",
     [("love_oracle", "love-oracle-v4"), ("mystical_psychologist", "mystical-psychologist-v3")],
 )
+@pytest.mark.parametrize("scenario", [REPHRASED, REORDERED])
 async def test_repair_replaces_repeated_step_without_disclosing_draft(
-    persona: str, version: str
+    persona: str, version: str, scenario: str
 ) -> None:
     store = MemoryStore()
     assert store.claim.context
@@ -119,9 +173,10 @@ async def test_repair_replaces_repeated_step_without_disclosing_draft(
         store.claim,
         context=replace(store.claim.context, persona_code=persona, prompt_version=version),
     )
-    good = json.loads(_duplicate())
+    bad = _duplicate(scenario)
+    good = json.loads(bad)
     good["possible_scenarios"] = [{"scenario": OBSERVATION, "conditions": [CONDITION]}]
-    llm = ControlledLLM(_duplicate(), json.dumps(good))
+    llm = ControlledLLM(bad, json.dumps(good))
     service = ReadingGenerationService(store, llm)
     outcome = await service.generate_preview(store.reading_id, store.user_id, ())
     assert outcome.status is ReadingGenerationStatus.COMPLETED and outcome.repair_used
@@ -129,10 +184,11 @@ async def test_repair_replaces_repeated_step_without_disclosing_draft(
     assert (
         "observable" in llm.requests[-1].user_prompt
         and REPEATED not in llm.requests[-1].user_prompt
+        and scenario not in llm.requests[-1].user_prompt
     )
     assert store.complete_writes == 1 and store.result == good
     store.claim = ReadingGenerationClaim(
-        ReadingGenerationClaimStatus.READY, ready=StoredReadingResult(json.loads(_duplicate()), ())
+        ReadingGenerationClaimStatus.READY, ready=StoredReadingResult(json.loads(bad), ())
     )
     saved = await service.generate_preview(store.reading_id, store.user_id, ())
     assert saved.idempotent and saved.result and len(llm.requests) == 2
@@ -157,7 +213,8 @@ async def test_no_second_repair_even_for_a_single_previously_visible_card() -> N
     assert len(llm.requests) == 2 and store.complete_writes == 0 and store.failure_writes == 1
 
 
-async def test_astrology_repair_keeps_the_same_facts_and_legacy_access() -> None:
+@pytest.mark.parametrize("step", [REPEATED, REORDERED])
+async def test_astrology_repair_keeps_the_same_facts_and_legacy_access(step: str) -> None:
     rid, uid = uuid4(), uuid4()
     bundle = sample_fact_bundle()
     store = RecordingStore(_claimed(rid, uid))
@@ -165,7 +222,7 @@ async def test_astrology_repair_keeps_the_same_facts_and_legacy_access() -> None
     good = valid_horoscope_payload(bundle)
     bad = dict(
         good,
-        practical_step=REPEATED,
+        practical_step=step,
         possible_scenarios=[{"scenario": REPEATED, "conditions": [REPHRASED]}],
     )
     result = AstrologyReadingResult.model_validate_json(json.dumps(bad))
@@ -175,14 +232,16 @@ async def test_astrology_repair_keeps_the_same_facts_and_legacy_access() -> None
     assert outcome.status is HoroscopeGenerationStatus.COMPLETED and outcome.repair_used
     assert len(llm.requests) == 2 and len(facts.calls) == 1
     assert all(bundle.digest() in r.user_prompt for r in llm.requests)
-    assert REPEATED not in llm.requests[-1].user_prompt
+    assert REPEATED not in llm.requests[-1].user_prompt and step not in llm.requests[-1].user_prompt
     store.claim = ReadingGenerationClaim(
         ReadingGenerationClaimStatus.READY,
         ready=StoredReadingResult(serialize_horoscope(result, bundle), ()),
     )
     replay = await service.generate_preview(rid, uid)
     assert replay.idempotent and replay.result == result and len(llm.requests) == 2
+    assert len(facts.calls) == 1
     renderer = HoroscopeRenderer()
+    assert step in renderer.render(result, bundle).text
     for preview in (renderer.render_preview, renderer.render_micro_preview):
         text = preview(result, bundle).text
         assert "новых подробностей" in text

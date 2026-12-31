@@ -32,13 +32,60 @@ def adds_text(value: str, *shown: str) -> bool:
     return bool(_sentences([value]) - _sentences(shown))
 
 
+_MODALS = {"можно", "стоит", "нужно"}
+_ACTIONS = {
+    "взять",
+    "задать",
+    "записать",
+    "назначить",
+    "написать",
+    "начать",
+    "обсудить",
+    "отложить",
+    "отменить",
+    "отправить",
+    "перенести",
+    "предложить",
+    "сделать",
+    "уточнить",
+}
+_OBJECTS = {
+    "вопрос",
+    "время",
+    "встречу",
+    "дату",
+    "звонок",
+    "ответ",
+    "паузу",
+    "письмо",
+    "разговор",
+    "решение",
+    "сообщение",
+    "срок",
+}
+
+
+def _detail_key(sentence: str) -> str:
+    # Only a three-word suggestion with one unambiguous role per word.
+    # Keep literal comparisons for display (adds_text) and all other sentences.
+    words = sentence.split()
+    if len(words) == 3:
+        modal = next((w for w in words if w in _MODALS), None)
+        action = next((w for w in words if w in _ACTIONS), None)
+        obj = next((w for w in words if w in _OBJECTS), None)
+        if modal and action and obj:
+            return f"{modal} {action} {obj}"
+    return sentence
+
+
 def _new_detail(
     shown: list[str], scenarios: list[ReadingScenario], step: str, interpretations: list[str]
 ) -> bool:
     details = [step, *interpretations]
     for item in scenarios:
         details.extend([item.scenario, *item.conditions])
-    return bool(_sentences(details) - _sentences(shown))
+    visible = {_detail_key(sentence) for sentence in _sentences(shown)}
+    return any(_detail_key(sentence) not in visible for sentence in _sentences(details))
 
 
 def reading_adds_detail(result: ReadingResult, variant: FreePreviewVariant | None) -> bool:
