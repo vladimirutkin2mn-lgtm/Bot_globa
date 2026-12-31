@@ -4,8 +4,9 @@ The projection receives only already allow-listed analytics metadata. It never s
 question, answer, birth data or Telegram identity.
 """
 
-from collections.abc import Mapping
-from contextlib import suppress
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from uuid import UUID
 
 from app.domain.conversion_experiment import preview_assignment_for_scenario
@@ -15,6 +16,7 @@ from app.providers.numa_product_analytics import (
     ProductFlow,
     ProductFunnelEvent,
     ProductSource,
+    QuestionOrigin,
     validate_numa_product_event,
 )
 
@@ -32,6 +34,21 @@ _ATTRIBUTION_KEYS = (
     "test_traffic",
     "calculation_timezone",
 )
+
+
+_origin: ContextVar[QuestionOrigin] = ContextVar(
+    "numa_intake_origin", default=QuestionOrigin.UNKNOWN
+)
+
+
+@contextmanager
+def intake_origin(origin: QuestionOrigin) -> Iterator[None]:
+    """Bind evidence to this call, without modifying persisted intake or model input."""
+    token = _origin.set(origin)
+    try:
+        yield
+    finally:
+        _origin.reset(token)
 
 
 def project_personal_reading_event(
@@ -79,4 +96,7 @@ def project_personal_reading_event(
             if value:
                 projected[key] = value
 
+    if target == ProductFunnelEvent.QUESTION_ACCEPTED.value:
+        # The old source may describe a different visit. Keep both dimensions independent.
+        projected["intake_origin"] = _origin.get().value
     return target, validate_numa_product_event(target, projected)

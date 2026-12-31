@@ -26,6 +26,7 @@ from app.bot.horoscope_renderer import HoroscopeRenderer
 from app.bot.keyboards import main_menu_keyboard, products_keyboard
 from app.bot.love_intake import PRIVACY_HINT, love_input_hint
 from app.bot.memory_keyboards import memory_disabled_keyboard
+from app.bot.numa_runtime_analytics import typed_question
 from app.bot.persona_flow import (
     CONTEXT_LIMIT,
     INVALID_TEXT,
@@ -52,6 +53,7 @@ from app.domain.love_contact import contains_contact
 from app.domain.reading_checkout_resume import ReadingCheckoutTarget
 from app.providers.analytics import OracleProductEvent
 from app.providers.geocoding.base import GeocodedPlace, GeocodingError
+from app.providers.numa_product_analytics import QuestionOrigin
 from app.services.birth_place_lookup import (
     AmbiguousBirthTimeError,
     BirthPlaceLookupService,
@@ -825,18 +827,31 @@ class HoroscopeHandlers:
             await ask_scope(message, state, text, chosen=True)
             return
         await state.update_data(question=text)
-        await self._generate(
-            message,
-            message.from_user.id,
-            state,
-            onboarding,
-            horoscope_use_case,
-            horoscope_renderer,
-            context=None,
-            continuation_reading_id=continuation_reading_id,
-            price_label=reading_full_price_label,
-            oracle_memory=oracle_memory,
-        )
+        # Only the Daily bridge creates this menu. Selecting custom input sets it
+        # to False, whereas a regular day forecast has no marker at all.
+        origin = QuestionOrigin.DIRECT
+        if horoscope_intent.DAY_FOCUS_MENU in data:
+            origin = QuestionOrigin.UNKNOWN
+            if (
+                selected == horoscope_intent.DAY_FORECAST_INTENT
+                and isinstance(data[horoscope_intent.DAY_FOCUS_MENU], bool)
+                and continuation_story_id(data) is None
+                and continuation_reading_id is None
+            ):
+                origin = QuestionOrigin.DAILY
+        with typed_question(message, origin):
+            await self._generate(
+                message,
+                message.from_user.id,
+                state,
+                onboarding,
+                horoscope_use_case,
+                horoscope_renderer,
+                context=None,
+                continuation_reading_id=continuation_reading_id,
+                price_label=reading_full_price_label,
+                oracle_memory=oracle_memory,
+            )
 
     async def receive_context(
         self,

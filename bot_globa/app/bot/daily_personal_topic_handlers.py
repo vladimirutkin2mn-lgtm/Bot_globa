@@ -20,6 +20,8 @@ from app.bot.reading_story_keyboards import story_continuation_cancel_keyboard
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.bot.states import HoroscopeStates
+from app.providers.numa_product_analytics import QuestionOrigin
+from app.providers.numa_reading_projection import intake_origin
 from app.services.horoscope_reading import HoroscopeReadingUseCase
 from app.services.onboarding import OnboardingService
 from app.services.oracle_memory import OracleMemoryService
@@ -107,18 +109,19 @@ async def choose_personal_day_focus(
         )
         return
 
-    await HoroscopeHandlers()._generate(
-        callback.message,
-        callback.from_user.id,
-        state,
-        onboarding,
-        horoscope_use_case,
-        horoscope_renderer,
-        context=None,
-        personal_day_focus=focus,
-        price_label=reading_full_price_label,
-        oracle_memory=oracle_memory,
-    )
+    with intake_origin(QuestionOrigin.DAILY):
+        await HoroscopeHandlers()._generate(
+            callback.message,
+            callback.from_user.id,
+            state,
+            onboarding,
+            horoscope_use_case,
+            horoscope_renderer,
+            context=None,
+            personal_day_focus=focus,
+            price_label=reading_full_price_label,
+            oracle_memory=oracle_memory,
+        )
 
 
 @router.callback_query(HoroscopeStates.waiting_for_question, F.data == _CUSTOM_CALLBACK)

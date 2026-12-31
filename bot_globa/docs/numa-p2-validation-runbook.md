@@ -158,6 +158,49 @@ receive a later micro-preview after the free entitlement has already been consum
   populations. Do not infer an A/B effect from these rates or divide exposures by entries.
   An outcome comparison needs a separate cohort linked by user and reading.
 
+### First-week retention for personal readings
+
+Use a period of verified PostgreSQL event coverage. For example, from the bot container or `bot_globa/`
+on PostgreSQL 16 or newer, with the same analytics configuration as the bot, run
+
+```sh
+python -m app.cli.numa_retention_report --first-day 2026-12-01 --until 2026-12-31
+```
+
+The read-only report prints aggregate JSON. The start is inclusive and the end
+exclusive. Both refer to midnight in Moscow. The end defaults to today, excluding
+the partial day. Restrict the sample to accounts registered in this interval.
+Exclude the entire account for configured test users, marked test traffic, test
+campaigns and sandbox orders recorded before the cutoff. Count available events
+before deletion. Missing or deleted records can reduce measured coverage.
+
+* D0 is the first recorded Telegram acceptance of a substantive free or full
+  personal answer. Keep the same denominator (`mature_users`) for D1, D7 and
+  W1. Each account needs seven complete calendar days after D0, even for D1.
+  The rates are fractions or `null` when no account qualifies.
+* The primary measure is `w1.question_rate`. Count each person once if another
+  personal reading starts on D1 through D7. D1 and D7 each cover one specific
+  calendar day. `question_after_24h_users` additionally requires 24 elapsed hours.
+  `answer_rate` requires Telegram acceptance for the same person and new reading
+  from the time of the question through the end of D7, even for a D1 question.
+  Reading an old answer, unlocking it, a micro-preview, a failed delivery or a
+  Daily broadcast alone cannot establish a new answered reading.
+* Compare practice entries without questions and questions without entries within
+  each window. These are user counts, not matched steps in a funnel. The legacy
+  `repeat_user_rate` in the decision report still measures repeat entries.
+* Use `intake_origin` on the accepted question independently of the earlier
+  `source`. Direct personal input (including an explicit new reading from history)
+  and the Daily personal focus path are observed routes. Neither establishes
+  motivation or the effect of a notification. Old, ambiguous and conflicting
+  observations go to `unknown`. A person can use several routes in one window.
+  Inspect `multiple_origin_users` and avoid adding route counts together.
+* Check quiet days, unmatched starts and deliveries, reversed timestamps and the
+  size of the mature sample before comparing cohorts. A quiet day can reflect
+  either missing telemetry or low traffic. An ACK alone cannot establish usefulness.
+  Verify event recording after release and start route comparisons with the first
+  complete day of reliable coverage. Reverting the change stops new route tags
+  without a migration, data rewrite or change to preview assignment.
+
 ### Stop/default rule
 
 Do not launch another independent preview/content experiment until `free_preview_v1` has an

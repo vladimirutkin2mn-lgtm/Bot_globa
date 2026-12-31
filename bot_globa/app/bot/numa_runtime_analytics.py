@@ -4,6 +4,7 @@ Telegram identifiers are used only transiently to resolve an internal user and t
 an opaque idempotency UUID. They are never emitted as analytics properties.
 """
 
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from uuid import UUID, uuid5
 
@@ -13,7 +14,8 @@ from aiogram.types import CallbackQuery, Message, TelegramObject, Update
 
 from app.domain.conversion_experiment import preview_assignment_for_scenario
 from app.observability.context import current_correlation_id
-from app.providers.numa_product_analytics import ProductFlow, ProductSource
+from app.providers.numa_product_analytics import ProductFlow, ProductSource, QuestionOrigin
+from app.providers.numa_reading_projection import intake_origin
 from app.services.numa_product_analytics import ProductAttribution
 
 _RUNTIME_NAMESPACE = UUID("87e9d297-0ca6-4b8c-a8c3-83915c7ec559")
@@ -41,6 +43,22 @@ class RuntimeProductSignal:
     telegram_user_id: int | None
     event_key: str
     attribution: ProductAttribution
+
+
+def typed_question(message: Message, origin: QuestionOrigin) -> AbstractContextManager[None]:
+    """Do not infer how a forwarded, quoted or ambiguous message reached the intake."""
+    if (
+        message.chat.type != ChatType.PRIVATE
+        or message.from_user is None
+        or message.from_user.id != message.chat.id
+        or message.via_bot
+        or message.forward_origin
+        or message.reply_to_message
+        or message.external_reply
+        or message.quote
+    ):
+        origin = QuestionOrigin.UNKNOWN
+    return intake_origin(origin)
 
 
 def runtime_signal(
