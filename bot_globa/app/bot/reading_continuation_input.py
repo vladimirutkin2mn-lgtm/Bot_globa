@@ -239,8 +239,11 @@ def continuation_hint(text: str, message: Message) -> str | None:
         words = _words(clause)
         if _UNITS.search(words) and _UNIT_ACTION.search(words) and _UNIT_REQUEST.fullmatch(words):
             return ACCOUNT_HINT
-    if _OTHER_SESSION.search(value) and not re.search(r"\b(?:нума|numa|бот\w*)\b", value):
-        return None
+    if _OTHER_SESSION.search(value):
+        # Exclude just the outside service. A separate billing issue in the
+        # same message must still stop the turn before reservation.
+        value = _OTHER_SESSION.sub("встреча", value)
+        hint = love_input_hint(value, message)
     if hint or _SUPPORT.fullmatch(value) or _ACCOUNT.search(value):
         return ACCOUNT_HINT
     if _HISTORY.search(value):
