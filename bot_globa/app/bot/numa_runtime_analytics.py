@@ -8,23 +8,30 @@ from dataclasses import dataclass, replace
 from uuid import UUID, uuid5
 
 from aiogram.enums import ChatType
+from aiogram.filters import CommandObject
 from aiogram.types import CallbackQuery, Message, TelegramObject, Update
 
-from app.domain.conversion_experiment import free_preview_experiment_assignment
+from app.domain.conversion_experiment import preview_assignment_for_scenario
 from app.observability.context import current_correlation_id
 from app.providers.numa_product_analytics import ProductFlow, ProductSource
 from app.services.numa_product_analytics import ProductAttribution
 
 _RUNTIME_NAMESPACE = UUID("87e9d297-0ca6-4b8c-a8c3-83915c7ec559")
 _GROUP_TYPES = {ChatType.GROUP, ChatType.SUPERGROUP}
-_FREE_PREVIEW_SCENARIOS = frozenset(
-    {
-        "personal_oracle_v1",
-        "tarot_reader_v1",
-        "love_oracle_v1",
-        "mystical_psychologist_v1",
-    }
-)
+_PRACTICES = {
+    "tarot": "tarot_reader_v1",
+    "love": "love_oracle_v1",
+    "psy": "mystical_psychologist_v1",
+    "astro": "astrologer_v1",
+}
+_PERSONAL_CALLBACKS = {
+    "oracle:auto": "personal_oracle_v1",
+    "oracle:tarot": _PRACTICES["tarot"],
+    "oracle:love": _PRACTICES["love"],
+    "oracle:astro": _PRACTICES["astro"],
+    **{f"menu:{key}": scenario for key, scenario in _PRACTICES.items()},
+    **{f"{key}:new": scenario for key, scenario in _PRACTICES.items()},
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,7 +43,9 @@ class RuntimeProductSignal:
     attribution: ProductAttribution
 
 
-def runtime_signal(event: TelegramObject) -> RuntimeProductSignal | None:
+def runtime_signal(
+    event: TelegramObject, *, command: CommandObject | None = None
+) -> RuntimeProductSignal | None:
     """Classify only explicit product actions; ordinary chat text is ignored."""
 
     update = event if isinstance(event, Update) else None
@@ -54,6 +63,22 @@ def runtime_signal(event: TelegramObject) -> RuntimeProductSignal | None:
             ):
                 return None
             return signal
+    # Use the matched aiogram command, never infer a practice from ordinary text.
+    if (
+        message is not None
+        and message.chat.type == ChatType.PRIVATE
+        and message.from_user is not None
+        and command is not None
+    ):
+        mode = command.args if command.command == "start" else command.command
+        if mode is not None and mode in _PRACTICES:
+            return _signal(
+                message.from_user.id,
+                event_key,
+                ProductFlow.PERSONAL,
+                ProductSource.NORMAL_START,
+                _PRACTICES[mode],
+            )
     if message is not None and message.chat.type in _GROUP_TYPES:
         return _group_command_signal(message, event_key)
     return None
@@ -73,34 +98,26 @@ def runtime_attribution_for_user(
     """Attach the stable free-preview arm without changing acquisition source."""
 
     attribution = signal.attribution
-    if (
-        internal_user_id is None
-        or attribution.flow is not ProductFlow.PERSONAL
-        or attribution.scenario_version not in _FREE_PREVIEW_SCENARIOS
-    ):
+    if attribution.flow is not ProductFlow.PERSONAL:
         return attribution
     return replace(
         attribution,
-        experiment_assignment=free_preview_experiment_assignment(internal_user_id),
+        experiment_assignment=preview_assignment_for_scenario(
+            internal_user_id, attribution.scenario_version
+        ),
     )
 
 
 def _callback_signal(callback: CallbackQuery, event_key: str) -> RuntimeProductSignal | None:
     data = callback.data or ""
     actor_id = callback.from_user.id
-    personal_modes = {
-        "oracle:auto": "personal_oracle_v1",
-        "oracle:tarot": "tarot_reader_v1",
-        "oracle:love": "love_oracle_v1",
-        "oracle:astro": "astrologer_v1",
-    }
-    if data in personal_modes:
+    if data in _PERSONAL_CALLBACKS:
         return _signal(
             actor_id,
             event_key,
             ProductFlow.PERSONAL,
             ProductSource.NORMAL_START,
-            personal_modes[data],
+            _PERSONAL_CALLBACKS[data],
         )
     if data == "daily:personal" or data.startswith("daily:personal:"):
         return _signal(

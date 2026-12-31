@@ -62,7 +62,10 @@ from app.services.horoscope_generation import HoroscopeGenerationStatus
 from app.services.horoscope_reading import HoroscopePreviewOutcome, HoroscopePreviewRequest
 from app.services.horoscope_reading import HoroscopeReadingUseCase as UseCase
 from app.services.monetized_reading import MonetizedReadingService, MonetizedReadingStatus
-from app.services.numa_reading_funnel_signal import record_full_answer_delivered
+from app.services.numa_reading_funnel_signal import (
+    record_free_answer_delivered,
+    record_full_answer_delivered,
+)
 from app.services.onboarding import OnboardingService, TelegramIdentity
 from app.services.oracle_memory import OracleMemoryService
 from app.services.oracle_product_analytics import OracleProductAnalytics
@@ -1484,6 +1487,7 @@ class HoroscopeHandlers:
                     outcome,
                     renderer,
                     full=False,
+                    user_id=user_id,
                     markup=target_story_keyboard(
                         HOROSCOPE_FLOW.result_keyboard(
                             outcome.reading_id, price_label, action=outcome.action
@@ -1591,6 +1595,8 @@ class HoroscopeHandlers:
                 )
             else:
                 await message.answer(chunk, reply_markup=reply_markup)
+        if chunks and not full and not micro and user_id is not None:
+            record_free_answer_delivered(outcome.reading_id, user_id, None)
         if full and chunks:
             if user_id is not None:
                 record_full_answer_delivered(outcome.reading_id, user_id)

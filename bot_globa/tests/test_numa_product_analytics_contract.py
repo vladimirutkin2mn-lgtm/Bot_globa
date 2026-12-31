@@ -137,3 +137,28 @@ def test_test_campaign_is_explicitly_excludable() -> None:
 
     assert safe["source"] == "test_campaign"
     assert safe["test_traffic"] == "true"
+
+
+def test_preview_variant_is_a_closed_field_on_personal_deliveries_only() -> None:
+    payload = {
+        **_base_properties(str(uuid4())),
+        "scenario_version": "tarot_reader_v1",
+        "experiment_assignment": "free_preview_v1:complete",
+        "delivery_status": "telegram_accepted",
+        "preview_variant": "complete",
+    }
+    delivered = ProductFunnelEvent.FREE_ANSWER_DELIVERED.value
+    assert validate_numa_product_event(delivered, payload) == payload
+    for invalid in (
+        {"preview_variant": "private-text"},
+        {"delivery_status": "pending"},
+        {"scenario_version": "astrologer_v1"},
+        {"flow": "group"},
+    ):
+        with pytest.raises(ProductAnalyticsContractError):
+            validate_numa_product_event(delivered, {**payload, **invalid})
+    with pytest.raises(ProductAnalyticsContractError):
+        numa_product_event_identity(None, delivered, payload)
+    del payload["delivery_status"]
+    with pytest.raises(ProductAnalyticsContractError):
+        validate_numa_product_event(ProductFunnelEvent.FREE_ANSWER_READY.value, payload)

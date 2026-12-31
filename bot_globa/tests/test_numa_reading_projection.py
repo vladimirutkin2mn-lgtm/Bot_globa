@@ -2,6 +2,7 @@
 
 from uuid import uuid4
 
+from app.domain.conversion_experiment import free_preview_experiment_assignment
 from app.providers.analytics import OracleProductEvent
 from app.providers.numa_product_analytics import ProductFunnelEvent
 from app.providers.numa_reading_projection import project_personal_reading_event
@@ -54,8 +55,8 @@ def test_preview_ready_preserves_latest_safe_entry_attribution() -> None:
     event, payload = projected
     assert event == ProductFunnelEvent.FREE_ANSWER_READY.value
     assert payload["source"] == "daily_horoscope"
-    assert payload["scenario_version"] == "personal_day_forecast_v1"
-    assert payload["experiment_assignment"] == "variant_b"
+    assert payload["scenario_version"] == "love_oracle_v1"
+    assert payload["experiment_assignment"] == "control"
     assert payload["calculation_timezone"] == "Europe/Moscow"
 
 
@@ -118,7 +119,7 @@ def test_astrology_preview_preserves_safe_entry_attribution() -> None:
     assert event == ProductFunnelEvent.FREE_ANSWER_READY.value
     assert payload["source"] == "daily_horoscope"
     assert payload["scenario_version"] == "astrologer_v1"
-    assert payload["experiment_assignment"] == "variant_b"
+    assert payload["experiment_assignment"] == "control"
 
 
 def test_unrelated_oracle_event_is_not_projected() -> None:
@@ -131,3 +132,29 @@ def test_unrelated_oracle_event_is_not_projected() -> None:
         )
         is None
     )
+
+
+def test_only_the_reading_practice_determines_eligibility_despite_a_stale_entry() -> None:
+    user_id = uuid4()
+    for event in (OracleProductEvent.READING_STARTED, OracleProductEvent.READING_PREVIEW_READY):
+        for persona in ("mystical_psychologist", "love_oracle", "tarot_reader", "astrologer"):
+            entry = {
+                "flow": "personal",
+                "source": "daily_horoscope",
+                "scenario_version": "tarot_reader_v1",
+                "experiment_assignment": "free_preview_v1:stale",
+                "test_traffic": "true",
+            }
+            projected = project_personal_reading_event(
+                event.value, _reading_properties(persona), entry, subject_id=str(user_id)
+            )
+            assert projected is not None
+            _, payload = projected
+            assert payload["scenario_version"] == f"{persona}_v1"
+            assert payload["experiment_assignment"] == (
+                "control"
+                if persona == "astrologer"
+                else free_preview_experiment_assignment(user_id)
+            )
+            assert payload["source"] == "daily_horoscope"
+            assert payload["test_traffic"] == "true"

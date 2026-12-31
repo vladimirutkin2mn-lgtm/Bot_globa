@@ -242,6 +242,9 @@ def create_dispatcher(
     dispatcher.callback_query.outer_middleware(ReadingUnlockGuard())
     dispatcher.update.outer_middleware(TelegramObservabilityMiddleware(reporter))
     dispatcher.update.outer_middleware(dependency_middleware)
+    # Record entries only inside ownership, rate-limit and routing checks.
+    dispatcher.message.middleware(dependency_middleware.track_entry)
+    dispatcher.callback_query.middleware(dependency_middleware.track_entry)
 
     install_group_runtime()
     dispatcher.include_router(chat_scope_router)

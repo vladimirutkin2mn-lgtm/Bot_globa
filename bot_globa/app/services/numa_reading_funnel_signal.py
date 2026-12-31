@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from uuid import UUID
 
+from app.domain.conversion_experiment import FreePreviewVariant
+
 
 class ReadingFunnelOutcome(StrEnum):
     PAYWALL_REQUIRED = "paywall_required"
@@ -32,7 +34,33 @@ _current_signal: ContextVar[ReadingFunnelSignal | None] = ContextVar(
 )
 
 
+@dataclass(frozen=True, slots=True)
+class FreeAnswerSignal:
+    reading_id: UUID
+    user_id: UUID
+    variant: FreePreviewVariant | None
+
+
+_free_signal: ContextVar[FreeAnswerSignal | None] = ContextVar(
+    "numa_free_answer_signal", default=None
+)
+
+
+def record_free_answer_delivered(
+    reading_id: UUID, user_id: UUID, variant: FreePreviewVariant | None
+) -> None:
+    """Only the substantive preview renderer knows which variant Telegram accepted."""
+    _free_signal.set(FreeAnswerSignal(reading_id, user_id, variant))
+
+
+def consume_free_answer_signal() -> FreeAnswerSignal | None:
+    signal = _free_signal.get()
+    _free_signal.set(None)
+    return signal
+
+
 def clear_reading_funnel_signal() -> None:
+    _free_signal.set(None)
     _current_signal.set(None)
 
 

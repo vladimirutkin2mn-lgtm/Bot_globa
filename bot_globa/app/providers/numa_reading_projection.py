@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from contextlib import suppress
 from uuid import UUID
 
-from app.domain.conversion_experiment import free_preview_experiment_assignment
+from app.domain.conversion_experiment import preview_assignment_for_scenario
 from app.providers.analytics import OracleProductEvent
 from app.providers.numa_product_analytics import (
     NUMA_PRODUCT_EVENT_VERSION,
@@ -27,10 +27,7 @@ _PERSONAL_PERSONAS = frozenset(
     }
 )
 _ATTRIBUTION_KEYS = (
-    "flow",
     "source",
-    "scenario_version",
-    "experiment_assignment",
     "conversion_hook",
     "test_traffic",
     "calculation_timezone",
@@ -58,18 +55,20 @@ def project_personal_reading_event(
     if persona_code not in _PERSONAL_PERSONAS or reading_id is None:
         return None
 
-    experiment_assignment = "control"
+    user_id = None
     if subject_id is not None:
         with suppress(ValueError):
-            experiment_assignment = free_preview_experiment_assignment(UUID(subject_id))
+            user_id = UUID(subject_id)
 
+    # The entry describes intent. Only the reading knows the actual practice.
+    scenario = f"{persona_code}_v1"
     projected = {
         "event_version": NUMA_PRODUCT_EVENT_VERSION,
         "entity_id": reading_id,
         "flow": ProductFlow.PERSONAL.value,
         "source": ProductSource.NORMAL_START.value,
-        "scenario_version": f"{persona_code}_v1",
-        "experiment_assignment": experiment_assignment,
+        "scenario_version": scenario,
+        "experiment_assignment": preview_assignment_for_scenario(user_id, scenario),
         "conversion_hook": "conversion_hook_v1",
         "test_traffic": "false",
         "calculation_timezone": "UTC",
@@ -77,14 +76,7 @@ def project_personal_reading_event(
     if latest_personal_entry is not None and latest_personal_entry.get("flow") == "personal":
         for key in _ATTRIBUTION_KEYS:
             value = latest_personal_entry.get(key)
-            if not value:
-                continue
-            if (
-                key == "experiment_assignment"
-                and value == "control"
-                and experiment_assignment != "control"
-            ):
-                continue
-            projected[key] = value
+            if value:
+                projected[key] = value
 
     return target, validate_numa_product_event(target, projected)

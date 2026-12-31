@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import (
 
 from app.db.analytics import AnalyticsEvent
 from app.db.base import Base
+from app.domain.conversion_experiment import FreePreviewVariant
 from app.providers.analytics import PRODUCT_EVENT_TAXONOMY_VERSION, OracleProductEvent
 from app.providers.analytics_postgres import PostgresAnalyticsClient
 from app.providers.numa_product_analytics import (
@@ -23,6 +24,11 @@ from app.providers.numa_product_analytics import (
     ProductFunnelEvent,
     ProductSource,
 )
+from app.services.numa_delivery_analytics import NumaDeliveryAnalytics
+from app.services.numa_product_analytics import NumaProductAnalytics, ProductAttribution
+from app.services.numa_reading_funnel import SqlAlchemyNumaReadingFunnelStore
+from app.services.numa_reading_funnel_signal import record_free_answer_delivered
+from tests.test_reading_story_postgres import _persona, _reading, _user
 
 pytestmark = pytest.mark.postgres
 
@@ -123,3 +129,49 @@ async def test_later_personal_entry_does_not_rewrite_existing_reading_source(
         first_reading_id: ProductSource.GROUP_COMPATIBILITY.value,
         second_reading_id: ProductSource.NORMAL_START.value,
     }
+
+
+@pytest.mark.parametrize("persona", ["mystical_psychologist", "astrologer"])
+async def test_history_delivery_uses_owner_and_reading_not_current_update_or_stale_ready(
+    analytics_postgres: tuple[AsyncEngine, async_sessionmaker[AsyncSession]], persona: str
+) -> None:
+    _, sessions = analytics_postgres
+    user = await _user(sessions, 123)
+    practice = await _persona(sessions, persona)
+    reading = await _reading(sessions, user_id=user.id, persona_id=practice.id, ready=True)
+    client = PostgresAnalyticsClient(sessions)
+    analytics = NumaProductAnalytics(client)
+    delivery = NumaDeliveryAnalytics(SqlAlchemyNumaReadingFunnelStore(sessions), analytics)
+    await analytics.track(
+        user_id=user.id,
+        entity_id=reading.id,
+        event=ProductFunnelEvent.FREE_ANSWER_READY,
+        attribution=ProductAttribution(
+            ProductFlow.PERSONAL,
+            ProductSource.DAILY_HOROSCOPE,
+            "tarot_reader_v1",
+            experiment_assignment="free_preview_v1:complete",
+        ),
+    )
+    assert not await delivery.confirm_current_free_answer()
+    record_free_answer_delivered(reading.id, uuid4(), FreePreviewVariant.COMPLETE)
+    assert not await delivery.confirm_current_free_answer()
+    for _ in range(2):
+        record_free_answer_delivered(reading.id, user.id, FreePreviewVariant.COMPLETE)
+        assert await delivery.confirm_current_free_answer()
+    async with sessions() as session:
+        (row,) = (
+            await session.scalars(
+                select(AnalyticsEvent).where(
+                    AnalyticsEvent.event_name == ProductFunnelEvent.FREE_ANSWER_DELIVERED.value
+                )
+            )
+        ).all()
+    assert row.subject_id == str(user.id)
+    assert row.properties["source"] == "daily_horoscope"
+    assert row.properties["scenario_version"] == f"{persona}_v1"
+    if persona == "astrologer":
+        assert row.properties["experiment_assignment"] == "control"
+        assert "preview_variant" not in row.properties
+    else:
+        assert row.properties["preview_variant"] == "complete"
