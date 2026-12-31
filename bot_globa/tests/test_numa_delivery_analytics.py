@@ -1,106 +1,76 @@
-"""Confirmed-delivery analytics tests without Telegram, database or LLM I/O."""
+"""A READY reading or an assigned arm alone never proves a Telegram delivery."""
 
-from collections.abc import Mapping
 from uuid import UUID, uuid4
 
 import pytest
 
-from app.observability.context import reset_correlation_id, set_correlation_id
+from app.domain import conversion_experiment
+from app.domain.conversion_experiment import FreePreviewVariant
 from app.providers.numa_product_analytics import ProductFlow, ProductSource
-from app.services.numa_delivery_analytics import (
-    FreeAnswerDeliveryCandidate,
-    NumaDeliveryAnalytics,
-)
+from app.services.numa_delivery_analytics import NumaDeliveryAnalytics
 from app.services.numa_product_analytics import NumaProductAnalytics, ProductAttribution
+from app.services.numa_reading_funnel import ReadingFunnelCandidate
+from app.services.numa_reading_funnel_signal import (
+    clear_reading_funnel_signal,
+    record_free_answer_delivered,
+)
+from tests.test_numa_product_analytics_contract import RecordingAnalyticsClient
 
 
 class FakeDeliveryStore:
-    def __init__(self, candidate: FreeAnswerDeliveryCandidate | None) -> None:
-        self.candidate = candidate
-        self.correlation_ids: list[str] = []
+    def __init__(self, candidate: ReadingFunnelCandidate | None) -> None:
+        self.item = candidate
+        self.calls: list[tuple[UUID, UUID]] = []
 
-    async def free_answer_candidate(
-        self, correlation_id: str
-    ) -> FreeAnswerDeliveryCandidate | None:
-        self.correlation_ids.append(correlation_id)
-        return self.candidate
+    async def candidate(self, reading_id: UUID, user_id: UUID) -> ReadingFunnelCandidate | None:
+        self.calls.append((reading_id, user_id))
+        return self.item
 
 
-class CaptureAnalyticsClient:
-    def __init__(self) -> None:
-        self.events: list[tuple[str | None, str, dict[str, str]]] = []
-
-    async def track(
-        self,
-        user_id: str | None,
-        event: str,
-        properties: Mapping[str, str] | None = None,
-    ) -> None:
-        self.events.append((user_id, event, dict(properties or {})))
-
-
-@pytest.mark.asyncio
-async def test_confirmed_delivery_uses_current_update_and_safe_attribution() -> None:
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_exposure_uses_rendered_variant_and_only_the_matching_ack(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    monkeypatch.setattr(conversion_experiment, "FREE_PREVIEW_EXPERIMENT_ENABLED", enabled)
     user_id, reading_id = uuid4(), uuid4()
-    store = FakeDeliveryStore(
-        FreeAnswerDeliveryCandidate(
-            user_id=user_id,
-            reading_id=reading_id,
-            attribution=ProductAttribution(
-                flow=ProductFlow.PERSONAL,
-                source=ProductSource.DAILY_HOROSCOPE,
-                scenario_version="personal_day_forecast_v1",
-                experiment_assignment="variant_b",
-                calculation_timezone="Europe/Moscow",
-            ),
-        )
+    attribution = ProductAttribution(
+        flow=ProductFlow.PERSONAL,
+        source=ProductSource.DAILY_HOROSCOPE,
+        scenario_version="mystical_psychologist_v1",
+        experiment_assignment="free_preview_v1:baseline",
     )
-    capture = CaptureAnalyticsClient()
+    store = FakeDeliveryStore(ReadingFunnelCandidate(user_id, reading_id, attribution))
+    capture = RecordingAnalyticsClient()
     service = NumaDeliveryAnalytics(store, NumaProductAnalytics(capture))
-    _, token = set_correlation_id("tg-update-777")
-    try:
-        confirmed = await service.confirm_current_free_answer()
-    finally:
-        reset_correlation_id(token)
-
-    assert confirmed is True
-    assert store.correlation_ids == ["tg-update-777"]
-    assert len(capture.events) == 1
-    subject, event, payload = capture.events[0]
+    record_free_answer_delivered(uuid4(), user_id, FreePreviewVariant.BASELINE)
+    clear_reading_funnel_signal()
+    assert not await service.confirm_current_free_answer()
+    assert store.calls == []
+    record_free_answer_delivered(reading_id, user_id, FreePreviewVariant.COMPLETE)
+    assert await service.confirm_current_free_answer()
+    assert not await service.confirm_current_free_answer()
+    assert store.calls == [(reading_id, user_id)]
+    (delivery,) = capture.events
+    subject, event, payload = delivery
     assert subject == str(user_id)
     assert event == "numa_free_answer_delivered"
     assert payload["entity_id"] == str(reading_id)
     assert payload["source"] == "daily_horoscope"
-    assert payload["experiment_assignment"] == "variant_b"
     assert payload["delivery_status"] == "telegram_accepted"
+    assert payload["experiment_assignment"] == "free_preview_v1:baseline"
+    assert payload.get("preview_variant") == ("complete" if enabled else None)
 
 
-@pytest.mark.asyncio
-async def test_no_ready_preview_means_no_delivery_event() -> None:
-    store = FakeDeliveryStore(None)
-    capture = CaptureAnalyticsClient()
-    service = NumaDeliveryAnalytics(store, NumaProductAnalytics(capture))
-    _, token = set_correlation_id("tg-update-778")
-    try:
-        confirmed = await service.confirm_current_free_answer()
-    finally:
-        reset_correlation_id(token)
-
-    assert confirmed is False
+async def test_failed_lookup_paid_and_unattributed_results_have_no_free_delivery() -> None:
+    uid, rid = uuid4(), uuid4()
+    attr = ProductAttribution(ProductFlow.PERSONAL, ProductSource.NORMAL_START, "tarot_reader_v1")
+    capture = RecordingAnalyticsClient()
+    for item in (
+        None,
+        ReadingFunnelCandidate(uid, rid, None),
+        ReadingFunnelCandidate(uid, rid, attr, paid=True),
+    ):
+        service = NumaDeliveryAnalytics(FakeDeliveryStore(item), NumaProductAnalytics(capture))
+        record_free_answer_delivered(rid, uid, FreePreviewVariant.COMPLETE)
+        assert not await service.confirm_current_free_answer()
     assert capture.events == []
-
-
-def test_candidate_contains_only_internal_ids_and_typed_attribution() -> None:
-    candidate = FreeAnswerDeliveryCandidate(
-        user_id=UUID("11111111-1111-1111-1111-111111111111"),
-        reading_id=UUID("22222222-2222-2222-2222-222222222222"),
-        attribution=ProductAttribution(
-            flow=ProductFlow.PERSONAL,
-            source=ProductSource.NORMAL_START,
-            scenario_version="tarot_reader_v1",
-        ),
-    )
-
-    assert not hasattr(candidate, "telegram_user_id")
-    assert not hasattr(candidate, "question")
-    assert not hasattr(candidate, "answer")

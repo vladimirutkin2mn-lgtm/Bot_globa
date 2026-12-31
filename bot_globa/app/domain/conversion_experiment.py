@@ -6,6 +6,9 @@ from uuid import UUID
 
 CONVERSION_HOOK_EXPERIMENT = "conversion_hook_v1"
 FREE_PREVIEW_EXPERIMENT = "free_preview_v1"
+FREE_PREVIEW_SCENARIOS = frozenset(
+    {"tarot_reader_v1", "love_oracle_v1", "mystical_psychologist_v1"}
+)
 
 
 class ConversionHookVariant(StrEnum):
@@ -70,6 +73,17 @@ def free_preview_experiment_assignment(user_id: UUID) -> str:
     """Warehouse-safe assignment code used by the typed Numa funnel."""
 
     return f"{FREE_PREVIEW_EXPERIMENT}:{free_preview_variant(user_id).value}"
+
+
+def preview_assignment_for_scenario(user_id: UUID | None, scenario: str) -> str:
+    """Only a known structured practice can be assigned to the active test."""
+    if (
+        user_id is None
+        or not FREE_PREVIEW_EXPERIMENT_ENABLED
+        or scenario not in FREE_PREVIEW_SCENARIOS
+    ):
+        return "control"
+    return free_preview_experiment_assignment(user_id)
 
 
 def conversion_experiment_properties(user_id: UUID) -> dict[str, str]:

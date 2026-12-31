@@ -15,6 +15,15 @@ _REPORT_SQL = text(
             created_at,
             properties,
             properties ->> 'source' AS source,
+            CASE WHEN event_name = 'numa_free_answer_delivered'
+                      AND properties ->> 'flow' = 'personal'
+                      AND properties ->> 'delivery_status' = 'telegram_accepted'
+                      AND properties ->> 'scenario_version' IN (
+                        'tarot_reader_v1', 'love_oracle_v1', 'mystical_psychologist_v1'
+                      )
+                      AND properties ->> 'preview_variant' IN ('baseline', 'complete')
+                 THEN 'free_preview_v1:' || (properties ->> 'preview_variant')
+            END AS delivered_arm,
             properties ->> 'experiment_assignment' AS experiment_assignment,
             properties ->> 'flow' AS flow,
             properties ->> 'entity_id' AS entity_id
@@ -23,6 +32,7 @@ _REPORT_SQL = text(
           AND created_at < :end_at
           AND event_name LIKE 'numa_%'
           AND properties ->> 'test_traffic' = 'false'
+          AND properties ->> 'source' <> 'test_campaign'
     ),
     funnel AS (
         SELECT
@@ -35,6 +45,12 @@ _REPORT_SQL = text(
             count(*) FILTER (
                 WHERE event_name = 'numa_free_answer_delivered'
             ) AS free_answers_delivered,
+            count(DISTINCT subject_id) FILTER (
+                WHERE experiment_assignment = delivered_arm
+            ) AS preview_exposed_users,
+            count(*) FILTER (
+                WHERE experiment_assignment <> delivered_arm
+            ) AS preview_assignment_mismatches,
             count(*) FILTER (WHERE event_name = 'numa_paywall_shown') AS paywalls_shown,
             count(*) FILTER (WHERE event_name = 'numa_checkout_started') AS checkouts_started,
             count(*) FILTER (WHERE event_name = 'numa_purchase_confirmed') AS purchases,
@@ -87,6 +103,8 @@ _REPORT_SQL = text(
         funnel.entry_users,
         funnel.questions_accepted,
         funnel.free_answers_delivered,
+        funnel.preview_exposed_users,
+        funnel.preview_assignment_mismatches,
         funnel.paywalls_shown,
         funnel.checkouts_started,
         funnel.purchases,
@@ -146,6 +164,8 @@ class NumaDecisionReportRow:
     entry_users: int
     questions_accepted: int
     free_answers_delivered: int
+    preview_exposed_users: int
+    preview_assignment_mismatches: int
     paywalls_shown: int
     checkouts_started: int
     purchases: int

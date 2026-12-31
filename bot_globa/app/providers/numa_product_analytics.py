@@ -12,6 +12,8 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from uuid import UUID
 
+from app.domain.conversion_experiment import FREE_PREVIEW_SCENARIOS, FreePreviewVariant
+
 NUMA_PRODUCT_EVENT_VERSION = "numa-product-funnel-v1"
 
 _SAFE_CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/+-]{0,127}\Z")
@@ -93,7 +95,8 @@ _EVENT_PROPERTIES: dict[str, frozenset[str]] = {
     ProductFunnelEvent.ENTRY.value: _COMMON,
     ProductFunnelEvent.QUESTION_ACCEPTED.value: _COMMON,
     ProductFunnelEvent.FREE_ANSWER_READY.value: _COMMON | {"latency_ms"},
-    ProductFunnelEvent.FREE_ANSWER_DELIVERED.value: _COMMON | {"delivery_status"},
+    ProductFunnelEvent.FREE_ANSWER_DELIVERED.value: _COMMON
+    | {"delivery_status", "preview_variant"},
     ProductFunnelEvent.PAYWALL_SHOWN.value: _COMMON,
     ProductFunnelEvent.CHECKOUT_STARTED.value: _COMMON | {"product_code", "provider"},
     ProductFunnelEvent.PURCHASE_CONFIRMED.value: _COMMON
@@ -215,6 +218,13 @@ def validate_numa_product_event(event: str, properties: Mapping[str, str] | None
         raise ProductAnalyticsContractError
     if supplied.get("source") not in {value.value for value in ProductSource}:
         raise ProductAnalyticsContractError
+    if "preview_variant" in supplied and (
+        supplied["flow"] != ProductFlow.PERSONAL.value
+        or supplied["scenario_version"] not in FREE_PREVIEW_SCENARIOS
+        or supplied["delivery_status"] != "telegram_accepted"
+        or supplied["preview_variant"] not in {variant.value for variant in FreePreviewVariant}
+    ):
+        raise ProductAnalyticsContractError
     if event == ProductFunnelEvent.FULL_ANSWER_DELIVERED.value:
         if (
             supplied["flow"] != ProductFlow.PERSONAL.value
@@ -264,7 +274,9 @@ def numa_product_event_identity(
 
     safe = validate_numa_product_event(event, properties)
     subject = _validated_optional_uuid(user_id)
-    if event == ProductFunnelEvent.FULL_ANSWER_DELIVERED.value and subject is None:
+    if subject is None and (
+        event == ProductFunnelEvent.FULL_ANSWER_DELIVERED.value or "preview_variant" in safe
+    ):
         raise ProductAnalyticsContractError
     entity_id = safe["entity_id"]
     return subject, f"{event}:{entity_id}"

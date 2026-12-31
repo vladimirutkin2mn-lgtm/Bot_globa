@@ -213,3 +213,46 @@ async def test_report_rejects_an_inverted_window(
     async with sessions() as session:
         with pytest.raises(ValueError, match="report start must be before report end"):
             await numa_decision_report(session, start_at=now, end_at=now)
+
+
+async def test_preview_users_need_an_explicit_matching_delivery_in_the_same_segment(
+    report_postgres: tuple[AsyncEngine, async_sessionmaker[AsyncSession]],
+) -> None:
+    _, sessions = report_postgres
+    now = datetime.now(UTC)
+    uid = str(uuid4())
+    base = {
+        **_typed_properties(
+            str(uuid4()), source="normal_start", flow="personal", variant="free_preview_v1:complete"
+        ),
+        "scenario_version": "love_oracle_v1",
+        "delivery_status": "telegram_accepted",
+    }
+
+    def delivery(subject: str, **changes: str) -> AnalyticsEvent:
+        return _event(
+            "numa_free_answer_delivered",
+            subject,
+            {**base, "entity_id": str(uuid4()), "preview_variant": "complete", **changes},
+            now,
+        )
+
+    async with sessions.begin() as session:
+        session.add_all(
+            [
+                delivery(uid),
+                delivery(uid),
+                delivery(str(uuid4()), preview_variant="baseline"),
+                delivery(str(uuid4()), source="test_campaign"),
+                delivery(str(uuid4()), test_traffic="true"),
+                _event("numa_free_answer_delivered", str(uuid4()), base, now),
+                _event("numa_free_answer_ready", str(uuid4()), base, now),
+            ]
+        )
+    async with sessions() as session:
+        (report,) = await numa_decision_report(
+            session, start_at=now - timedelta(minutes=1), end_at=now + timedelta(minutes=1)
+        )
+    assert report.free_answers_delivered == 4
+    assert report.preview_exposed_users == 1
+    assert report.preview_assignment_mismatches == 1

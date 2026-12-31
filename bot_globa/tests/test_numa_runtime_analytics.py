@@ -3,10 +3,16 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
+import pytest
 from aiogram.enums import ChatType
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
-from app.bot.numa_runtime_analytics import runtime_entity_id, runtime_signal
+from app.bot.numa_runtime_analytics import (
+    runtime_attribution_for_user,
+    runtime_entity_id,
+    runtime_signal,
+)
+from app.domain import conversion_experiment
 from app.providers.numa_product_analytics import ProductFlow, ProductSource
 
 
@@ -87,3 +93,22 @@ def test_ordinary_private_message_is_not_analytics_entry() -> None:
     )
 
     assert runtime_signal(Update(update_id=1005, message=message)) is None
+
+
+@pytest.mark.parametrize("action", ["oracle:auto", "oracle:astro", "daily:personal", "menu:psy"])
+def test_explicit_practice_is_required_for_active_preview_assignment(
+    action: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal = runtime_signal(
+        CallbackQuery(id="entry", from_user=_user(), chat_instance="test", data=action)
+    )
+    assert signal is not None
+    uid = uuid4()
+    expected = (
+        conversion_experiment.free_preview_experiment_assignment(uid)
+        if action == "menu:psy"
+        else "control"
+    )
+    assert runtime_attribution_for_user(signal, uid).experiment_assignment == expected
+    monkeypatch.setattr(conversion_experiment, "FREE_PREVIEW_EXPERIMENT_ENABLED", False)
+    assert runtime_attribution_for_user(signal, uid).experiment_assignment == "control"

@@ -10,7 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.analytics import AnalyticsEvent
 from app.db.models import User
-from app.db.reading_models import Reading
+from app.db.reading_models import Persona, Reading
+from app.domain.conversion_experiment import FREE_PREVIEW_EXPERIMENT, FREE_PREVIEW_SCENARIOS
 from app.domain.products import ProductCode
 from app.domain.reading import ReadingStatus
 from app.providers.numa_product_analytics import (
@@ -57,15 +58,21 @@ class SqlAlchemyNumaReadingFunnelStore:
         user_id: UUID,
     ) -> ReadingFunnelCandidate | None:
         async with self._sessions() as session:
-            status = await session.scalar(
-                select(Reading.status)
-                .join(User, User.id == Reading.user_id)
-                .where(
-                    Reading.id == reading_id,
-                    Reading.user_id == user_id,
-                    User.privacy_status == "active",
+            reading = (
+                await session.execute(
+                    select(Reading.status, Persona.code)
+                    .join_from(Reading, Persona, Persona.id == Reading.persona_id)
+                    .join(User, User.id == Reading.user_id)
+                    .where(
+                        Reading.id == reading_id,
+                        Reading.user_id == user_id,
+                        User.privacy_status == "active",
+                    )
                 )
-            )
+            ).one_or_none()
+            if reading is None:
+                return None
+            status, persona = reading
             if status not in (ReadingStatus.PREVIEW_READY.value, ReadingStatus.FULL_READY.value):
                 return None
 
@@ -83,13 +90,23 @@ class SqlAlchemyNumaReadingFunnelStore:
                 return ReadingFunnelCandidate(user_id, reading_id, None, paid)
             try:
                 validate_numa_product_event(name, event.properties)
-                if event.properties["entity_id"] != str(reading_id):
+                if (
+                    event.properties["entity_id"] != str(reading_id)
+                    or event.properties["flow"] != ProductFlow.PERSONAL.value
+                ):
                     return None
+                # Older READY rows could carry the previous menu choice, even for Astro.
+                scenario = f"{persona}_v1"
+                assignment = event.properties["experiment_assignment"]
+                if scenario not in FREE_PREVIEW_SCENARIOS and assignment.startswith(
+                    f"{FREE_PREVIEW_EXPERIMENT}:"
+                ):
+                    assignment = "control"
                 attribution = ProductAttribution(
-                    flow=ProductFlow(event.properties["flow"]),
+                    flow=ProductFlow.PERSONAL,
                     source=ProductSource(event.properties["source"]),
-                    scenario_version=event.properties["scenario_version"],
-                    experiment_assignment=event.properties["experiment_assignment"],
+                    scenario_version=scenario,
+                    experiment_assignment=assignment,
                     conversion_hook=event.properties["conversion_hook"],
                     test_traffic=event.properties["test_traffic"] == "true"
                     or event.properties["source"] == ProductSource.TEST_CAMPAIGN.value,

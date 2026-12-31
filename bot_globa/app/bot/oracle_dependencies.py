@@ -5,7 +5,8 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiogram import BaseMiddleware
-from aiogram.types import TelegramObject
+from aiogram.filters import CommandObject
+from aiogram.types import CallbackQuery, Message, TelegramObject, Update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot.numa_runtime_analytics import (
@@ -30,7 +31,7 @@ from app.services.daily_horoscope_snapshot import (
     DailyShareThemeReader,
 )
 from app.services.data_deletion import DataDeletionService
-from app.services.numa_delivery_analytics import NumaDeliveryAnalytics, SqlAlchemyNumaDeliveryStore
+from app.services.numa_delivery_analytics import NumaDeliveryAnalytics
 from app.services.numa_product_analytics import NumaProductAnalytics
 from app.services.numa_reading_funnel import (
     NumaReadingFunnelAnalytics,
@@ -76,14 +77,9 @@ class OracleDependencyMiddleware(BaseMiddleware):
         self._daily_share_themes = DailyShareThemeReader(sessions)
         self._analytics = analytics
         self._numa_product_analytics = NumaProductAnalytics(analytics)
-        self._numa_delivery_analytics = NumaDeliveryAnalytics(
-            SqlAlchemyNumaDeliveryStore(sessions),
-            self._numa_product_analytics,
-        )
-        self._numa_reading_funnel = NumaReadingFunnelAnalytics(
-            SqlAlchemyNumaReadingFunnelStore(sessions),
-            self._numa_product_analytics,
-        )
+        store = SqlAlchemyNumaReadingFunnelStore(sessions)
+        self._numa_delivery_analytics = NumaDeliveryAnalytics(store, self._numa_product_analytics)
+        self._numa_reading_funnel = NumaReadingFunnelAnalytics(store, self._numa_product_analytics)
         self._settings = settings
         self._payment_provider = payment_provider
         self._product_catalog = product_catalog
@@ -162,26 +158,38 @@ class OracleDependencyMiddleware(BaseMiddleware):
             except Exception:
                 await self._track_reading_funnel(handler_succeeded=False)
                 raise
+            finally:
+                # A cleanup error after the final Telegram ACK cannot undo delivery.
+                await self._track_confirmed_delivery()
             await self._track_reading_funnel(handler_succeeded=True)
-            await self._track_runtime_signal(event, onboarding)
-            await self._track_confirmed_delivery()
             return result
 
-    async def _track_runtime_signal(
+    async def track_entry(
         self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
         event: TelegramObject,
-        onboarding: OnboardingService,
-    ) -> None:
-        signal = runtime_signal(event)
-        if signal is None:
-            return
-        internal_user_id = None
-        if signal.telegram_user_id is not None:
-            user = await onboarding.current_user(signal.telegram_user_id)
-            if user is not None:
-                internal_user_id = user.id
-        attribution = runtime_attribution_for_user(signal, internal_user_id)
+        data: dict[str, Any],
+    ) -> Any:
+        result = await handler(event, data)
+        if isinstance(event, CallbackQuery) and not isinstance(event.message, Message):
+            return result
+        update = data.get("event_update")
+        if not isinstance(update, Update):
+            return result
         try:
+            command = data.get("command")
+            signal = runtime_signal(
+                update, command=command if isinstance(command, CommandObject) else None
+            )
+            if signal is None:
+                return result
+            internal_user_id = None
+            if signal.telegram_user_id is not None:
+                onboarding: OnboardingService = data["onboarding"]
+                user = await onboarding.current_user(signal.telegram_user_id)
+                if user is not None:
+                    internal_user_id = user.id
+            attribution = runtime_attribution_for_user(signal, internal_user_id)
             await self._numa_product_analytics.track(
                 user_id=internal_user_id,
                 entity_id=runtime_entity_id(signal, internal_user_id),
@@ -189,10 +197,8 @@ class OracleDependencyMiddleware(BaseMiddleware):
                 attribution=attribution,
             )
         except Exception:
-            logger.warning(
-                "numa_runtime_analytics_failed source=%s",
-                attribution.source.value,
-            )
+            logger.warning("numa_runtime_analytics_failed")
+        return result
 
     async def _track_confirmed_delivery(self) -> None:
         try:

@@ -12,7 +12,15 @@ from aiogram import Bot
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message, MessageEntity, User
+from aiogram.types import (
+    CallbackQuery,
+    Chat,
+    InlineKeyboardMarkup,
+    Message,
+    MessageEntity,
+    Update,
+    User,
+)
 
 from app.bot.consent import PERSONAL_ACCEPT
 from app.bot.home_question import HOME_QUESTION, accepts_question
@@ -25,6 +33,7 @@ from app.config import Settings
 from app.services.persona_reading import PersonaPreviewRequest
 from tests.telegram_doubles import shown_texts
 from tests.test_daily_horoscope_handlers import RecordingSession
+from tests.test_numa_product_analytics_contract import RecordingAnalyticsClient
 from tests.test_persona_telegram import _outcome
 
 
@@ -75,7 +84,9 @@ async def _exercise() -> None:
     settings = Settings()
     session = RecordingSession()
     bot = Bot(settings.telegram_bot_token.get_secret_value(), session=session)
-    dp = create_dispatcher(settings, bot=bot)
+    capture = RecordingAnalyticsClient()
+    with patch("app.bot.main.create_analytics_client", return_value=capture):
+        dp = create_dispatcher(settings, bot=bot)
     actor = User(id=42, is_bot=False, first_name="Test")
     state = FSMContext(MemoryStorage(), StorageKey(bot.id, actor.id, actor.id))
     onboarding, use_case = AsyncMock(), AsyncMock()
@@ -109,6 +120,11 @@ async def _exercise() -> None:
             event,
             **dict(
                 dp.workflow_data,
+                event_update=Update(
+                    update_id=start + 1,
+                    message=event if isinstance(event, Message) else None,
+                    callback_query=event if isinstance(event, CallbackQuery) else None,
+                ),
                 bot=bot,
                 state=state,
                 raw_state=await state.get_state(),
@@ -120,6 +136,13 @@ async def _exercise() -> None:
             ),
         )
         return shown_texts(session.methods[start:])
+
+    def entries() -> list[str]:
+        return [
+            props["scenario_version"]
+            for uid, name, props in capture.events
+            if name == "numa_entry" and uid == str(user.id)
+        ]
 
     async def enter(action: str) -> None:
         assert PSY.texts.welcome in await send(action, click=not action.startswith("/"))
@@ -142,7 +165,14 @@ async def _exercise() -> None:
     question = "Почему я каждый раз выбираю недоступных людей?"
     try:
         with patch("app.bot.rate_limit.FixedWindowRateLimiter.allow", return_value=True):
+            with patch("app.bot.rate_limit.FixedWindowRateLimiter.allow", return_value=False):
+                await send("menu:psy", click=True)
+            await send("menu:psy", click=True, foreign=True)
+            assert not entries()
+            await send("oracle:tarot", click=True)
+            assert entries() == ["tarot_reader_v1"]
             for entry in ("menu:psy", "/psy", "/start psy", "psy:new"):
+                before = entries()
                 await enter(entry)
                 for stale in (
                     "oracle:route:love",
@@ -153,6 +183,7 @@ async def _exercise() -> None:
                     await send(stale, click=True)
                     assert await state.get_state() == IntakeStates.waiting_for_conversation.state
                 await expect_preview(question, "repeating_pattern")
+                assert entries() == [*before, "mystical_psychologist_v1"]
 
             # A foreign message or button must not even replace a private draft.
             await enter("menu:psy")

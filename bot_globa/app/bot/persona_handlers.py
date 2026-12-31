@@ -50,10 +50,14 @@ from app.bot.states import DIRECT_MODE_KEY, IntakeStates
 from app.bot.tarot_art import card_art
 from app.config import Settings
 from app.domain.billing import BillingCatalog
+from app.domain.conversion_experiment import FreePreviewVariant
 from app.domain.reading_checkout_resume import ReadingCheckoutTarget
 from app.providers.analytics import OracleProductEvent
 from app.services.monetized_reading import MonetizedReadingStatus
-from app.services.numa_reading_funnel_signal import record_full_answer_delivered
+from app.services.numa_reading_funnel_signal import (
+    record_free_answer_delivered,
+    record_full_answer_delivered,
+)
 from app.services.onboarding import OnboardingService, TelegramIdentity
 from app.services.oracle_product_analytics import OracleProductAnalytics
 from app.services.persona_reading import PersonaPreviewOutcome, PersonaPreviewRequest
@@ -843,6 +847,7 @@ class PersonaReadingHandlers:
                         outcome.reading_id,
                     ),
                     Scene.PREVIEW,
+                    free_reading=(outcome.reading_id, user_id, outcome.free_preview_variant),
                 )
                 return
             await _send_chunks(
@@ -960,6 +965,7 @@ async def _send_chunks(
     scene: Scene,
     *,
     paid_reading: tuple[UUID, UUID] | None = None,
+    free_reading: tuple[UUID, UUID, FreePreviewVariant] | None = None,
 ) -> None:
     """Deliver a reading as an artifact: never edited away, keyboard on the last chunk.
 
@@ -973,6 +979,8 @@ async def _send_chunks(
             await answer_scene(message, scene, chunk, reply_markup=reply_markup)
         else:
             await message.answer(chunk, reply_markup=reply_markup)
+    if chunks and free_reading is not None:
+        record_free_answer_delivered(*free_reading)
     if chunks and paid_reading is not None:
         reading_id, user_id = paid_reading
         record_full_answer_delivered(reading_id, user_id)

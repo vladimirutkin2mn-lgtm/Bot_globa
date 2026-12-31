@@ -134,6 +134,30 @@ refund and known variable cost.
 One-time free-preview entitlement is not the experiment. A user can be in `complete` and still
 receive a later micro-preview after the free entitlement has already been consumed.
 
+### Reading the preview counts
+
+* `numa_entry` records an explicit selection after routing and ownership checks.
+  An entry may lead to a consent screen. Auto and Daily have no assigned practice yet.
+* From `numa_question_accepted` onwards, `scenario_version` describes the actual practice.
+  The source comes from the last explicit personal entry and is pinned to that reading.
+  Returning home and typing without a new selection can therefore retain the Daily source.
+  An assigned arm on a question or a ready answer says nothing about delivery.
+* `numa_free_answer_delivered` now requires Telegram acceptance of every part of a
+  substantive free preview. A micro-preview, full reading or failed send does not count.
+  The first successful retry from history counts once per reading. Only the active test's
+  Tarot, Love and Psy renderers provide `preview_variant` (`baseline` or `complete`).
+  Astrology contributes to deliveries without a variant. An ACK cannot establish that
+  anyone read or understood a message. Missing telemetry can undercount deliveries.
+* In `scripts.numa_decision_report`, `preview_exposed_users` counts distinct recipients
+  of a matching variant within each source, assignment and flow in the reporting window.
+  Do not sum these counts across segments. `preview_assignment_mismatches` counts
+  deliveries with a conflicting variant. Investigate any mismatch before comparing arms.
+  Both configured test traffic and the test campaign are excluded.
+* Use a window beginning after deployment. Earlier deliveries without a variant are unknown
+  and are never backfilled. The overall delivery and feedback rates include different
+  populations. Do not infer an A/B effect from these rates or divide exposures by entries.
+  An outcome comparison needs a separate cohort linked by user and reading.
+
 ### Stop/default rule
 
 Do not launch another independent preview/content experiment until `free_preview_v1` has an
