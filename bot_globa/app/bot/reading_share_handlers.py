@@ -210,7 +210,7 @@ async def confirm_reading_share(
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
                 [InlineKeyboardButton(text="📤 Выбрать чат", url=share_url)],
-                [InlineKeyboardButton(text="← К моим историям", callback_data="menu:readings")],
+                [InlineKeyboardButton(text="← К моим разборам", callback_data="menu:readings")],
             ]
         ),
     )
@@ -225,7 +225,7 @@ def share_preview_keyboard(reading_id: UUID) -> InlineKeyboardMarkup:
                     callback_data=f"{SHARE_CONFIRM_PREFIX}{reading_id}",
                 )
             ],
-            [InlineKeyboardButton(text="← К моим историям", callback_data="menu:readings")],
+            [InlineKeyboardButton(text="← К моим разборам", callback_data="menu:readings")],
         ]
     )
 
