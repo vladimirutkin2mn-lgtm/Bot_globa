@@ -14,7 +14,7 @@ from html import escape
 from aiogram import Bot, F
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from app.bot import chat_scope_handlers, group_handlers, group_p1_08
+from app.bot import chat_scope_handlers, group_handlers, group_p1_08, work_phrase
 from app.bot import group_compatibility_handlers as compatibility
 from app.bot import group_viral_handlers as viral
 from app.bot import group_viral_upgrade as viral_upgrade
@@ -245,13 +245,16 @@ async def _render_quick_context_result(
         card_name=card.name_ru,
         card_theme=card.upright_theme,
     )
+    username = await viral._bot_username(bot)
+    if context is CompatibilityContext.WORK and username:
+        text += work_phrase.INVITATION
     await send_art(
         bot,
         message.chat.id,
         card_art(card.code),
         text,
         reply_markup=_precision_keyboard(
-            await viral._bot_username(bot),
+            username,
             context=context,
             first_id=first_id,
             second_id=second_id,

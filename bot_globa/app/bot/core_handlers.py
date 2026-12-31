@@ -10,7 +10,7 @@ from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
-from app.bot import texts
+from app.bot import texts, work_phrase
 from app.bot.consent import ensure_consent, request_consent
 from app.bot.daily_horoscope import (
     MODE_CONFIRMATIONS,
@@ -242,7 +242,7 @@ async def start(
     )
 
 
-@router.callback_query(F.data == "onboarding:intro")
+@router.callback_query(F.data.in_({"onboarding:intro", work_phrase.HOME}))
 async def continue_onboarding(
     callback: CallbackQuery, state: FSMContext, onboarding: OnboardingService
 ) -> None:

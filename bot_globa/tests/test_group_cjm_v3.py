@@ -87,7 +87,13 @@ def test_compatibility_private_cta_preserves_originating_scenario(
     love_callbacks = _callbacks(love)
     work_callbacks = _callbacks(work)
     assert love_callbacks[0] == "p108:private:compatibility:love"
-    assert work_callbacks[0] == "p108:private:compatibility:astro"
+    assert [(button.text, button.url) for row in work.inline_keyboard for button in row] == [
+        ("Подготовить свою фразу", "https://t.me/numa_bot?start=work_phrase"),
+        ("🪐 Создать карту", "https://t.me/numa_bot?start=astro"),
+        ("🔄 Посчитать точнее", None),
+        ("← К играм", None),
+    ]
+    assert work_callbacks == ["g3:r:w:2t.5m", "group:party:menu"]
     assert all(len(value.encode("utf-8")) <= 64 for value in love_callbacks + work_callbacks)
 
 

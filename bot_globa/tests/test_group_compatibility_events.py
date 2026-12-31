@@ -206,7 +206,13 @@ async def test_quick_game_from_lobby_to_ack_and_return(
     game.send.side_effect = None
     await game.click(202, second)
     assert "Рабочая совместимость" in str(game.send.await_args)
-    assert "p108:private:compatibility:astro" in str(game.send.await_args)
+    assert "Мне легче работать, когда…" in str(game.send.await_args)
+    assert game.send.await_args
+    keyboard = game.send.await_args.kwargs["reply_markup"]
+    assert [row[0].url for row in keyboard.inline_keyboard[:2]] == [
+        "https://t.me/numa_test?start=work_phrase",
+        "https://t.me/numa_test?start=astro",
+    ]
     assert await _counts(payment_db) == {START: 1, DONE: 1}
     await game.click(202, second)
     game.chart.reset_mock()
