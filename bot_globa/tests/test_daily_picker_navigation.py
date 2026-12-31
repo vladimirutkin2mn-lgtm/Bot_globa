@@ -11,6 +11,7 @@ from aiogram.types import InlineKeyboardMarkup, Message
 
 from app.bot import texts
 from app.bot.main import close_dispatcher, create_dispatcher
+from app.bot.states import PaymentStates, TarotStates
 from app.config import Settings
 from app.domain.daily_horoscope import DailyHoroscopeMode
 from app.domain.natal_chart import ZodiacSign
@@ -34,7 +35,7 @@ async def _run() -> None:
     screen = AsyncMock()
     markup: InlineKeyboardMarkup | None = None
 
-    async def click(data: str) -> str:
+    async def click(data: str, *, stale: bool = False) -> str:
         nonlocal markup
         event = _callback(bot, data)
         assert isinstance(event.message, Message)
@@ -52,6 +53,9 @@ async def _run() -> None:
             daily_horoscopes=prefs,
             daily_snapshots=snapshots,
         )
+        if stale:
+            screen.assert_not_awaited()
+            return ""
         screen.assert_awaited_once()
         assert screen.await_args
         markup = screen.await_args.kwargs["reply_markup"]
@@ -76,6 +80,17 @@ async def _run() -> None:
         ):
             assert "Какой у вас знак" in await click("menu:daily")
             picker = markup
+            for pending in (
+                TarotStates.waiting_for_context,
+                PaymentStates.waiting_for_receipt_contact,
+            ):
+                await state.set_state(pending)
+                await state.set_data({"draft": "synthetic"})
+                for back in ("menu:daily", "menu:home", "daily:all"):
+                    await click(back, stale=True)
+                    assert await state.get_state() == pending.state
+                    assert await state.get_data() == {"draft": "synthetic"}
+                await state.clear()
             for _ in range(2):
                 markup = picker
                 # The pre-fix button used the same callback as the home entry.

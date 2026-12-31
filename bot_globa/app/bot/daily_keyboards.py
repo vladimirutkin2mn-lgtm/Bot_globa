@@ -87,6 +87,15 @@ def daily_more_keyboard(
     )
 
 
+def is_daily_picker(markup: InlineKeyboardMarkup | None) -> bool:
+    """Recognize a sign picker, including one sent before the Back button changed."""
+    return markup is not None and any(
+        (button.callback_data or "").startswith("daily:sign:")
+        for row in markup.inline_keyboard
+        for button in row
+    )
+
+
 def daily_sign_keyboard(
     selected_sign: ZodiacSign | None, *, from_digest: bool = False
 ) -> InlineKeyboardMarkup:

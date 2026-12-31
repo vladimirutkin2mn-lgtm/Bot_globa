@@ -12,6 +12,7 @@ from aiogram.types import CallbackQuery, Message
 from app.bot.daily_keyboards import (
     daily_more_keyboard,
     daily_sign_keyboard,
+    is_daily_picker,
 )
 from app.bot.daily_snapshot_handlers import show_daily_snapshot
 from app.bot.home_question import show_home
@@ -66,13 +67,7 @@ async def daily_horoscope_entry(
     zodiac_sign = preference.zodiac_sign
     if zodiac_sign is None:
         # Older pickers used the home entry itself as Back, trapping new readers.
-        markup = callback.message.reply_markup
-        if markup and any(
-            (button.callback_data or "").startswith("daily:sign:")
-            for row in markup.inline_keyboard
-            for button in row
-        ):
-            await state.clear()
+        if is_daily_picker(callback.message.reply_markup):
             await show_home(callback.message, state)
             return
         await show_screen(
