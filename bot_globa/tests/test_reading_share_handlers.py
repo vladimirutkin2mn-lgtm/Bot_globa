@@ -108,11 +108,13 @@ def _astrology_payload() -> dict[str, object]:
     return result.model_dump(mode="json")
 
 
-def test_public_share_contains_only_dedicated_card_and_numa_brand() -> None:
+def test_public_share_uses_fixed_copy_for_both_fields() -> None:
     text = render_public_share(_card())
 
-    assert "Иногда развилка важнее ответа" in text
-    assert "одного ясного шага" in text
+    assert _card().headline not in text
+    assert _card().short_text not in text
+    assert "Вопрос для себя" in text
+    assert "шаг" in text and "?" in text
     assert text.endswith("— Numa")
     assert "user_question" not in text
     assert "reading_id" not in text
@@ -138,7 +140,7 @@ def test_telegram_share_url_uses_aggregate_referral_without_reading_id() -> None
     assert "— Numa" in query["text"][0]
     assert str(reading_id) not in url
     assert SHARE_FORMAT == "insight_card_v1"
-    assert SHARE_RENDERER_VERSION == "personal_share_v2"
+    assert SHARE_RENDERER_VERSION == "personal_share_v3"
 
 
 def test_share_action_is_post_feedback_not_permanently_in_full_result() -> None:
@@ -146,8 +148,8 @@ def test_share_action_is_post_feedback_not_permanently_in_full_result() -> None:
     offer = share_offer_keyboard(reading_id)
     offer_buttons = [button for row in offer.inline_keyboard for button in row]
 
-    assert [button.text for button in offer_buttons].count("✨ Поделиться инсайтом") == 1
-    share = next(button for button in offer_buttons if button.text == "✨ Поделиться инсайтом")
+    assert [button.text for button in offer_buttons].count("✨ Показать карточку") == 1
+    share = next(button for button in offer_buttons if button.text == "✨ Показать карточку")
     assert share.callback_data == f"rfs:preview:{reading_id}"
     assert len(share.callback_data or "") <= 64
 
@@ -157,7 +159,7 @@ def test_share_action_is_post_feedback_not_permanently_in_full_result() -> None:
             for row in flow.full_result_keyboard(reading_id).inline_keyboard
             for button in row
         ]
-        assert "✨ Поделиться инсайтом" not in buttons
+        assert "✨ Показать карточку" not in buttons
 
 
 def test_both_personal_result_schemas_recover_the_same_share_contract() -> None:
@@ -207,7 +209,9 @@ async def test_share_card_requires_owned_full_reading_before_decrypting_result()
         FakeHistory(True),  # type: ignore[arg-type]
         readings,  # type: ignore[arg-type]
     )
-    assert allowed == _card()
+    assert allowed is not None and allowed != _card()
+    assert allowed.headline in render_public_share(_card())
+    assert allowed.short_text in render_public_share(_card())
     assert readings.loads == 1
 
 
@@ -234,7 +238,7 @@ async def test_unsafe_or_unverifiable_card_is_not_shared(source: ReadingSource |
     )
 
 
-async def test_confirm_only_shares_the_exact_preview_after_length_limit() -> None:
+async def test_confirm_only_shares_the_exact_current_preview() -> None:
     reading_id = uuid4()
     card = _card("< & > " + "а" * 480)
     payload = _reading_payload()
@@ -373,3 +377,111 @@ async def test_card_does_not_copy_short_identifying_fragments(question: str, tex
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    ("origin", "private"),
+    [
+        ("symbol", "На втором пути придётся отложить переезд в Казань до осени"),
+        ("memory", "В прошлом году мы потеряли семейный архив"),
+        ("condition", "Партнёр сможет вернуться лишь после окончания стажировки"),
+    ],
+    ids=["fifth-card", "memory", "private-condition"],
+)
+async def test_private_model_output_never_reaches_owner_preview_or_recipient(
+    origin: str, private: str
+) -> None:
+    from app.bot.reading_share_handlers import router
+    from app.providers.analytics import OracleProductEvent
+
+    payload = _reading_payload()
+    payload["symbols"] = [
+        {
+            "symbol_id": f"card_{number}",
+            "position": f"position_{number}",
+            "orientation": "upright",
+            "interpretation": private
+            if origin == "symbol" and number == 5
+            else "Образ для размышления.",
+        }
+        for number in range(1, 6)
+    ]
+    if origin == "condition":
+        payload["possible_scenarios"] = [{"scenario": "Другой путь.", "conditions": [private]}]
+    # A model can echo private details in either field, including ones known only from
+    # memory. The public renderer cannot infer their origin from the source question.
+    card = (
+        ShareCardPayload(headline=private, short_text="Образ для размышления.")
+        if origin == "memory"
+        else _card(private)
+    )
+    payload["share_card"] = card.model_dump(mode="json")
+    readings = FakeReadings(payload)
+    reading_id = uuid4()
+    actor = User(id=42, is_bot=False, first_name="Test")
+    history = FakeHistory(True)
+    analytics = AsyncMock()
+    bot = SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(username="NumaTestBot")))
+    onboarding = SimpleNamespace(current_user=AsyncMock(return_value=SimpleNamespace(id=uuid4())))
+
+    async def click(data: str, text: str) -> tuple[str, Any]:
+        cb = CallbackQuery(
+            id="test",
+            chat_instance="chat",
+            from_user=actor,
+            data=data,
+            message=Message(
+                message_id=1,
+                date=datetime.now(UTC),
+                text=text,
+                chat=Chat(id=actor.id, type="private"),
+            ),
+        )
+        with (
+            patch.object(CallbackQuery, "answer", AsyncMock()),
+            patch.object(Message, "answer", AsyncMock()) as sent,
+        ):
+            await router.propagate_event(
+                "callback_query",
+                cb,
+                bot=bot,
+                onboarding=onboarding,
+                reading_history=history,
+                reading_service=readings,
+                oracle_analytics=analytics,
+            )
+        sent.assert_awaited_once()
+        assert sent.await_args is not None
+        return unescape(sent.await_args.args[0]), sent.await_args.kwargs.get("reply_markup")
+
+    preview, keyboard = await click(f"rfs:preview:{reading_id}", "Показать карточку")
+    current = keyboard.inline_keyboard[0][0].callback_data
+    assert len(current.encode()) <= 64
+    _, ready = await click(current, preview)
+    query = parse_qs(urlparse(ready.inline_keyboard[0][0].url).query)
+    assert query["url"] == ["https://t.me/NumaTestBot?start=share"]
+    assert query["text"][0] in preview
+    assert private not in (preview + str(query))
+    assert private not in render_public_share(card)
+    assert private not in unescape(render_share_preview(card))
+    assert private not in str(parse_qs(urlparse(build_telegram_share_url("Bot", card)).query))
+    assert [call.args[1] for call in analytics.track.await_args_list] == [
+        OracleProductEvent.SHARE_PREVIEWED,
+        OracleProductEvent.SHARE_CONFIRMED,
+    ]
+    for call in analytics.track.await_args_list:
+        assert call.args[2] == {
+            "share_format": SHARE_FORMAT,
+            "renderer_version": SHARE_RENDERER_VERSION,
+        }
+
+    # A pre-upgrade confirmation is not consent, even with identical visible text.
+    renewed, refresh = await click(f"rfs:confirm:{reading_id}", preview)
+    assert renewed == preview
+    assert refresh.inline_keyboard[0][0].callback_data == current
+    assert not any(b.url for row in refresh.inline_keyboard for b in row)
+    history.owned = False
+    assert (await click(current, renewed))[1] is None
+    assert (await click(f"rfs:preview:{reading_id}", ""))[1] is None
+    assert analytics.track.await_count == 2
+    bot.get_me.assert_awaited_once()
