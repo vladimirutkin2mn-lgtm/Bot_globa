@@ -281,3 +281,48 @@ def test_forecast_comparison_is_not_a_refusal(question: str) -> None:
 def test_other_refusals_and_a_period_alone_do_not_replace_tarot(question: str) -> None:
     choice = choose_route(question)
     assert choice.flow.namespace == "tarot" and not choice.clarify
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "Не хочу пока Таро",
+        "Не хочу пока что Таро",
+        "Не предлагайте мне сейчас Таро",
+        "Не нужно, пожалуйста, Таро",
+        "Таро мне сейчас не нужно",
+        "Таро пока мне не надо",
+        "Таро я больше не хочу",
+        "Таро, пожалуйста, не предлагайте",
+        "Таро пока что не хочу",
+        "От Таро я пока отказываюсь",
+    ],
+)
+def test_modifiers_in_a_refusal_do_not_restore_tarot(refusal: str) -> None:
+    question = f"{refusal}. Стоит ли соглашаться на новую работу?"
+    choice = choose_route(question)
+    assert choice.clarify and choice.flow.namespace != "tarot"
+    forecast = f"Сделайте личный гороскоп на неделю, {refusal}."
+    assert other_practices(forecast.casefold()) == ()
+    assert choose_route(forecast).topic == "week_forecast"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Таро, пожалуйста. Я сейчас не хочу менять работу.",
+        "Таро я пока не хочу менять работу, стоит ли остаться?",
+        "Таро, пожалуйста, не хочу ошибиться с выбором.",
+        "Таро я больше не хочу менять работу каждый год. Что со мной?",
+        "Не хочу пока менять работу. Сделайте расклад Таро.",
+        "Таро. От повышения я пока отказываюсь, что сказать начальнику?",
+        "Таро или гороскоп? Пока не хочу ошибиться с выбором.",
+    ],
+)
+def test_refusal_has_to_apply_to_the_practice(question: str) -> None:
+    assert other_practices(question.casefold()) == ("tarot",)
+    choice = choose_route(question)
+    if "или гороскоп" in question:
+        assert choice.topic == "ask_scope"
+    else:
+        assert choice.flow.namespace == "tarot" and not choice.clarify

@@ -112,25 +112,32 @@ _ALTERNATIVES = {
 }
 
 
+# Keep modifiers local to the refusal. A separate sentence or an infinitive
+# after «не хочу» can be the user's actual question about a life decision.
+_MODIFIERS = r"(?: (?:мне|меня|я|пока(?: что)?|сейчас|больше|уже|теперь)|,? пожалуйста,?){0,3}"
+_REFUSAL_END = rf"{_MODIFIERS}(?=$|[.,!?…:;—–-]| (?:а|но|лучше|хочу|дай|дайте|составь(?:те)?)\b)"
 _REJECT_BEFORE = re.compile(
     r"\b(?:без|вместо|отказываюсь от|никак(?:ого|их)|не(?: хочу| нужно| надо| нужен| нужна|"
-    r" нужны| по| на| через| надо мне| интересует| предлагай(?:те)?| используй(?:те)?)?)"
-    r"(?: (?:мне|больше|сейчас|никак\w*|гада(?:й|йте|ть)(?: на)?|гадан\w* на|"
+    r" нужны| по| на| через| интересует| предлагай(?:те)?| используй(?:те)?)?)"
+    rf"{_MODIFIERS}"
+    r"(?: (?:никак\w*|гада(?:й|йте|ть)(?: на)?|гадан\w* на|"
     r"(?:разбор|расклад)\w*(?: на)?|карт\w*))? $"
 )
 _REJECT_AFTER = re.compile(
-    r"^ (?:(?:мне|я|меня) )?(?:больше )?не "
-    r"(?:нуж\w*|хочу|надо|интерес\w*|предлагай(?:те)?|используй(?:те)?)\b"
+    rf"^{_MODIFIERS} не "
+    r"(?:нуж\w*|хочу|надо|интерес\w*|предлагай(?:те)?|используй(?:те)?)"
+    rf"{_REFUSAL_END}"
 )
+_DECLINE_FROM = re.compile(rf"^{_MODIFIERS} отказываюсь{_REFUSAL_END}")
 
 
 def _refused(value: str, match: re.Match[str]) -> bool:
-    before = value[max(0, match.start() - 55) : match.start()]
-    after = value[match.end() : match.end() + 40]
+    before = value[max(0, match.start() - 96) : match.start()]
+    after = value[match.end() : match.end() + 96]
     return bool(
         _REJECT_BEFORE.search(before)
         or _REJECT_AFTER.search(after)
-        or (re.search(r"\bот $", before) and re.match(r" (?:я )?отказываюсь\b", after))
+        or (re.search(r"\bот $", before) and _DECLINE_FROM.search(after))
     )
 
 
