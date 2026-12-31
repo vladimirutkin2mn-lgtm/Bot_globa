@@ -56,7 +56,7 @@ SHARE_LANDING = (
 )
 SHARE_PREVIEW_INTRO = (
     "✨ Карточка для друга\n\n"
-    "Ниже весь текст карточки. После подтверждения вы сами выберете чат в Telegram.\n\n"
+    "Вместе с карточкой уйдёт ссылка на Numa. После подтверждения вы сами выберете чат.\n\n"
 )
 SHARE_READY = "Карточка готова. Нажмите «Выбрать чат» — Telegram откроет меню отправки."
 SHARE_UNAVAILABLE = "Эту карточку нельзя отправить. Ваши разборы доступны в разделе «Мои разборы»."
@@ -71,7 +71,7 @@ def share_offer_keyboard(reading_id: UUID) -> InlineKeyboardMarkup:
                     callback_data=f"{SHARE_PREVIEW_PREFIX}{reading_id}",
                 )
             ],
-            [InlineKeyboardButton(text="Оставить себе", callback_data="menu:readings")],
+            [InlineKeyboardButton(text="← К моим разборам", callback_data="menu:readings")],
         ]
     )
 
