@@ -325,29 +325,6 @@ async def _render_compatibility_p1_08(
     )
 
 
-def _duel_completed(callback: CallbackQuery) -> bool:
-    data = callback.data or ""
-    if data.startswith("g2:R:"):
-        parts = data.split(":")
-        if len(parts) != 5 or parts[4] != "2":
-            return False
-        try:
-            first_id, second_id = viral_upgrade._decode_pair(parts[2])
-        except (TypeError, ValueError):
-            return False
-        return callback.from_user.id in {first_id, second_id}
-    if data.startswith("g2:r:"):
-        parts = data.split(":")
-        if len(parts) != 4 or parts[3] != "2":
-            return False
-        try:
-            first_id, second_id = viral_upgrade._decode_pair(parts[2])
-        except (TypeError, ValueError):
-            return False
-        return callback.from_user.id in {first_id, second_id}
-    return False
-
-
 async def viral_action_p1_08(
     callback: CallbackQuery,
     bot: Bot,
@@ -355,14 +332,8 @@ async def viral_action_p1_08(
     birth_profile_service: BirthProfileService,
     analytics: AnalyticsClient,
 ) -> None:
-    """Measure only aggregate game transitions around the existing P1 group engine."""
+    """Delegate to the game engine, where authorization and delivery are known."""
 
-    data = callback.data or ""
-    if group_handlers._callback_group_message(callback) is None:
-        await callback.answer()
-        return
-    if data.startswith("v:d:"):
-        await _track_group(analytics, GroupFunnelEvent.GAME_STARTED, game="duel")
     assert _PREVIOUS_VIRAL_ACTION is not None
     await _PREVIOUS_VIRAL_ACTION(
         callback,
@@ -371,8 +342,6 @@ async def viral_action_p1_08(
         birth_profile_service,
         analytics=analytics,
     )
-    if _duel_completed(callback):
-        await _track_group(analytics, GroupFunnelEvent.GAME_COMPLETED, game="duel")
 
 
 def install_group_p1_08() -> None:
