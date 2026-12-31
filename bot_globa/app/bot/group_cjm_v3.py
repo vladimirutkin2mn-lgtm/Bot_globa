@@ -22,11 +22,12 @@ from app.bot.scene_media import send_art
 from app.bot.tarot_art import card_art
 from app.domain.natal_chart import NatalChartResult, ZodiacSign
 from app.domain.synastry import CompatibilityContext
+from app.providers.analytics import AnalyticsClient
 from app.services.birth_profile import BirthProfileService
 from app.services.onboarding import OnboardingService
 
 _INSTALL_MARKERS: set[str] = set()
-_PREVIOUS_COMPATIBILITY_RENDER: Callable[..., Awaitable[None]] | None = None
+_PREVIOUS_COMPATIBILITY_RENDER: Callable[..., Awaitable[bool]] | None = None
 
 GROUP_ENTRY_TEXT = (
     "✨ <b>Быстро поиграть вместе</b>\n\n"
@@ -185,7 +186,7 @@ async def _render_compatibility_cjm(
     inviter_id: int,
     first_id: int,
     second_id: int,
-) -> None:
+) -> bool:
     """Go straight to sign intake when either natal chart is unavailable."""
 
     first_chart = await compatibility._chart_for(first_id, onboarding, birth_profile_service)
@@ -200,9 +201,9 @@ async def _render_compatibility_cjm(
             first_chart=first_chart,
             second_chart=second_chart,
         )
-        return
+        return False
     assert _PREVIOUS_COMPATIBILITY_RENDER is not None
-    await _PREVIOUS_COMPATIBILITY_RENDER(
+    return await _PREVIOUS_COMPATIBILITY_RENDER(
         message,
         bot,
         onboarding,
@@ -271,9 +272,9 @@ async def _save_context_sign(
     signs: tuple[str, str],
     slot: int,
     code: str,
+    analytics: AnalyticsClient,
 ) -> None:
-    expected = first_id if slot == 0 else second_id
-    if callback.from_user.id != expected or code not in viral_upgrade._SIGN_BY_CODE:
+    if not viral_upgrade.can_select_sign(callback, first_id, second_id, signs, slot, code):
         await callback.answer("Эту кнопку должен нажать выбранный участник.")
         return
     values = list(signs)
@@ -296,10 +297,6 @@ async def _save_context_sign(
         )
         return
     await callback.answer("Готово ✨")
-    await message.edit_text(
-        f"✨ Знаки выбраны. Считаю: {compatibility._CONTEXT_LABELS[context]}…",
-        reply_markup=None,
-    )
     await _render_quick_context_result(
         message,
         bot,
@@ -309,6 +306,7 @@ async def _save_context_sign(
         first_sign=viral_upgrade._SIGN_BY_CODE[values[0]],
         second_sign=viral_upgrade._SIGN_BY_CODE[values[1]],
     )
+    await compatibility.finish_quick_result(callback, message, analytics, context)
 
 
 async def group_cjm_action(
@@ -316,8 +314,9 @@ async def group_cjm_action(
     bot: Bot,
     onboarding: OnboardingService,
     birth_profile_service: BirthProfileService,
+    analytics: AnalyticsClient,
 ) -> None:
-    message = callback.message
+    message = group_handlers._callback_group_message(callback)
     data = callback.data or ""
     if not isinstance(message, Message):
         await callback.answer()
@@ -336,13 +335,14 @@ async def group_cjm_action(
                 signs=viral_upgrade._decode_signs(raw_signs),
                 slot=int(raw_slot),
                 code=code,
+                analytics=analytics,
             )
             return
         if data.startswith("g3:r:"):
             _, _, raw_context, pair = data.split(":", 3)
             context = _context_from_code(raw_context)
             first_id, second_id = viral_upgrade._decode_pair(pair)
-            if callback.from_user.id not in {first_id, second_id}:
+            if first_id == second_id or callback.from_user.id not in {first_id, second_id}:
                 await callback.answer("Проверить точный результат могут только участники пары.")
                 return
             first_chart = await compatibility._chart_for(

@@ -115,9 +115,11 @@ def test_each_player_must_choose_their_own_sign_before_quick_result() -> None:
     wrong_second = _callback(first_id, f"g2:z:c:{pair}:{aries}.x:1:{libra}")
     second_choice = _callback(second_id, f"g2:z:c:{pair}:{aries}.x:1:{libra}")
 
-    assert p1._final_sign_game(first_choice) is None
-    assert p1._final_sign_game(wrong_second) is None
-    assert p1._final_sign_game(second_choice) == "compatibility"
+    assert viral_upgrade.can_select_sign(first_choice, first_id, second_id, ("x", "x"), 0, aries)
+    assert not viral_upgrade.can_select_sign(
+        wrong_second, first_id, second_id, (aries, "x"), 1, libra
+    )
+    assert viral_upgrade.can_select_sign(second_choice, first_id, second_id, (aries, "x"), 1, libra)
 
 
 async def test_compatibility_without_natal_profiles_uses_existing_sign_fallback(

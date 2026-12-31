@@ -14,6 +14,7 @@ from app.bot import group_viral_handlers as viral
 from app.bot.scene_media import send_art
 from app.bot.tarot_art import card_art
 from app.domain.natal_chart import NatalBody, NatalChartResult, ZodiacSign
+from app.providers.analytics import AnalyticsClient
 from app.services.birth_profile import BirthProfileService
 from app.services.onboarding import OnboardingService
 
@@ -646,6 +647,25 @@ async def _start_sign_picker(
     )
 
 
+def can_select_sign(
+    callback: CallbackQuery,
+    first_id: int,
+    second_id: int,
+    signs: tuple[str, str],
+    slot: int,
+    code: str,
+) -> bool:
+    """Only the first missing participant may choose their own sign."""
+    return (
+        first_id != second_id
+        and slot in (0, 1)
+        and signs[slot] == "x"
+        and signs.index("x") == slot
+        and callback.from_user.id == (first_id, second_id)[slot]
+        and code in _SIGN_BY_CODE
+    )
+
+
 async def _save_sign(
     callback: CallbackQuery,
     message: Message,
@@ -656,9 +676,9 @@ async def _save_sign(
     signs: tuple[str, str],
     slot: int,
     code: str,
+    analytics: AnalyticsClient,
 ) -> None:
-    expected = first_id if slot == 0 else second_id
-    if callback.from_user.id != expected or code not in _SIGN_BY_CODE:
+    if not can_select_sign(callback, first_id, second_id, signs, slot, code):
         await callback.answer("Эту кнопку должен нажать выбранный участник.")
         return
     values = list(signs)
@@ -683,10 +703,6 @@ async def _save_sign(
     first_sign = _SIGN_BY_CODE[values[0]]
     second_sign = _SIGN_BY_CODE[values[1]]
     if mode == "c":
-        await message.edit_text(
-            "💘 Знаки выбраны. Считаю быстрый шиппинг…",
-            reply_markup=None,
-        )
         await _quick_couple(
             message,
             bot,
@@ -695,6 +711,7 @@ async def _save_sign(
             first_sign,
             second_sign,
         )
+        await compatibility.finish_quick_result(callback, message, analytics, None)
         return
     first_name, second_name = await compatibility._pair_names(
         bot,
@@ -727,8 +744,9 @@ async def viral_action_v2(
     bot: Bot,
     onboarding: OnboardingService,
     birth_profile_service: BirthProfileService,
+    analytics: AnalyticsClient,
 ) -> None:
-    message = callback.message
+    message = group_handlers._callback_group_message(callback)
     data = callback.data
     if not isinstance(message, Message) or data is None:
         await callback.answer()
@@ -796,6 +814,8 @@ async def viral_action_v2(
         if data.startswith("g2:z:"):
             _, _, mode, pair, raw_signs, slot, code = data.split(":", 6)
             first_id, second_id = _decode_pair(pair)
+            if mode not in {"c", "d"}:
+                raise ValueError("invalid game")
             await _save_sign(
                 callback,
                 message,
@@ -806,6 +826,7 @@ async def viral_action_v2(
                 _decode_signs(raw_signs),
                 int(slot),
                 code,
+                analytics,
             )
             return
         if data.startswith("g2:r:"):
