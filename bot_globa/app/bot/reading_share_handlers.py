@@ -1,7 +1,7 @@
 """Privacy-safe sharing for a paid personal reading.
 
-Only the dedicated `share_card` from a validated reading can leave the private
-reading flow. Public URLs contain an aggregate acquisition marker only; reading ids stay
+Only fixed public copy can leave the private reading flow. The model card is
+validated solely for eligibility. Public URLs contain an aggregate marker only, and IDs stay
 inside owner-gated Telegram callbacks and never enter product analytics metadata.
 """
 
@@ -37,25 +37,26 @@ router = Router(name="reading-share")
 
 SHARE_NAMESPACE = "rfs"
 SHARE_FORMAT = "insight_card_v1"
-SHARE_RENDERER_VERSION = "personal_share_v2"
+SHARE_RENDERER_VERSION = "personal_share_v3"
 SHARE_ENTRY_PAYLOAD = "share"
 SHARE_INTAKE_KEY = "shared_insight_entry"
 SHARE_PREVIEW_PREFIX = f"{SHARE_NAMESPACE}:preview:"
-SHARE_CONFIRM_PREFIX = f"{SHARE_NAMESPACE}:confirm:"
+_LEGACY_CONFIRM_PREFIX = f"{SHARE_NAMESPACE}:confirm:"
+SHARE_CONFIRM_PREFIX = f"{_LEGACY_CONFIRM_PREFIX}v3:"
 MAX_PUBLIC_SHARE_LENGTH = 470
 
 SHARE_PROMPT = (
-    "✨ Похоже, этот разбор попал в точку. Можно показать другу один инсайт — "
-    "без вашего вопроса и полного разбора."
+    "✨ Хотите поделиться с другом? Numa подготовила отдельную карточку с вопросом "
+    "для размышления. В ней нет текста вашего разбора."
 )
 SHARE_LANDING = (
-    "✨ <b>Вам прислали инсайт из Numa</b>\n\n"
+    "✨ <b>Вам прислали карточку Numa</b>\n\n"
     "Что сейчас волнует вас? Напишите свой вопрос одним сообщением прямо здесь. "
     "Numa подберёт подходящий разбор."
 )
 SHARE_PREVIEW_INTRO = (
     "✨ Карточка для друга\n\n"
-    "Проверьте текст ниже. Если в нём есть личные детали, не отправляйте карточку.\n\n"
+    "Ниже весь текст карточки. После подтверждения вы сами выберете чат в Telegram.\n\n"
 )
 SHARE_READY = "Карточка готова. Нажмите «Выбрать чат» — Telegram откроет меню отправки."
 SHARE_UNAVAILABLE = "Эту карточку нельзя отправить. Ваши разборы доступны в разделе «Мои разборы»."
@@ -66,7 +67,7 @@ def share_offer_keyboard(reading_id: UUID) -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="✨ Поделиться инсайтом",
+                    text="✨ Показать карточку",
                     callback_data=f"{SHARE_PREVIEW_PREFIX}{reading_id}",
                 )
             ],
@@ -156,7 +157,7 @@ async def preview_reading_share(
     )
 
 
-@router.callback_query(F.data.startswith(SHARE_CONFIRM_PREFIX))
+@router.callback_query(F.data.startswith(_LEGACY_CONFIRM_PREFIX))
 async def confirm_reading_share(
     callback: CallbackQuery,
     bot: Bot,
@@ -170,7 +171,9 @@ async def confirm_reading_share(
     await callback.answer()
     if not isinstance(callback.message, Message) or callback.message.chat.type != ChatType.PRIVATE:
         return
-    reading_id = _reading_id(callback.data, SHARE_CONFIRM_PREFIX)
+    current = (callback.data or "").startswith(SHARE_CONFIRM_PREFIX)
+    prefix = SHARE_CONFIRM_PREFIX if current else _LEGACY_CONFIRM_PREFIX
+    reading_id = _reading_id(callback.data, prefix)
     user = await onboarding.current_user(callback.from_user.id)
     if reading_id is None or user is None:
         await callback.message.answer(SHARE_UNAVAILABLE)
@@ -179,8 +182,8 @@ async def confirm_reading_share(
     if card is None:
         await callback.message.answer(SHARE_UNAVAILABLE)
         return
-    if callback.message.text != SHARE_PREVIEW_INTRO + render_public_share(card):
-        # A stale preview (including one sent before bounded previews) needs fresh consent.
+    if not current or callback.message.text != SHARE_PREVIEW_INTRO + render_public_share(card):
+        # Old confirmations need fresh consent even if their visible text happens to match.
         await callback.message.answer(
             render_share_preview(card), reply_markup=share_preview_keyboard(reading_id)
         )
@@ -218,7 +221,7 @@ def share_preview_keyboard(reading_id: UUID) -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="📤 Поделиться",
+                    text="✅ Подтвердить текст",
                     callback_data=f"{SHARE_CONFIRM_PREFIX}{reading_id}",
                 )
             ],
@@ -231,18 +234,21 @@ def render_share_preview(card: ShareCardPayload) -> str:
     return escape(SHARE_PREVIEW_INTRO + render_public_share(card))
 
 
+def _public_card() -> ShareCardPayload:
+    """No private inputs, including any generated or previously saved share fields."""
+
+    return ShareCardPayload(
+        headline="Вопрос для себя",
+        short_text="Какой маленький шаг можно сделать сегодня, даже если решение ещё не принято?",
+    )
+
+
 def render_public_share(card: ShareCardPayload) -> str:
-    """Render only the model's dedicated anonymous share payload plus product attribution."""
+    """Keep older callers safe even if they pass a model payload directly."""
 
-    raw = f"✨ {card.headline}\n\n{_bounded_card_text(card)}\n\n— Numa"
-    if len(raw) <= MAX_PUBLIC_SHARE_LENGTH:
-        return raw
-    suffix = "…\n\n— Numa"
-    return raw[: MAX_PUBLIC_SHARE_LENGTH - len(suffix)].rstrip() + suffix
-
-
-def _bounded_card_text(card: ShareCardPayload) -> str:
-    return card.short_text.strip()
+    del card
+    public = _public_card()
+    return f"✨ {public.headline}\n\n{public.short_text}\n\n— Numa"
 
 
 def build_telegram_share_url(bot_username: str, card: ShareCardPayload) -> str:
@@ -284,7 +290,7 @@ async def _owned_share_card(
     except ValueError:
         # No user text, raw validation errors or private identifiers in logs.
         return None
-    return card
+    return _public_card()
 
 
 def _share_card_from_payload(payload: dict[str, object]) -> ShareCardPayload | None:

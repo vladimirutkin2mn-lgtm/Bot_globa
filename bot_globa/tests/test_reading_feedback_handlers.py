@@ -158,7 +158,7 @@ async def test_paid_hit_records_private_feedback_and_offers_share(
     share = _messages(session)[-1]
     assert share.text == SHARE_PROMPT
     assert share.reply_markup is not None
-    assert "Поделиться инсайтом" in str(share.reply_markup)
+    assert "Показать карточку" in str(share.reply_markup)
 
 
 async def test_free_hit_does_not_offer_share(
