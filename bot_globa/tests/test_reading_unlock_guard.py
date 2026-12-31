@@ -18,8 +18,10 @@ from aiogram.types import CallbackQuery, Chat, Message, Update, User
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import horoscope_handlers, persona_handlers, reading_unlock_guard
+from app.bot.followup_navigation import FollowUpNavigationMiddleware
 from app.bot.persona_flows import TAROT_FLOW
 from app.bot.postgres_fsm import PostgresEventIsolation, PostgresFSMStorage
+from app.bot.reading_return import DISPLAYED_READING
 from app.bot.reading_unlock_guard import ReadingUnlockGuard, mark_full_delivered
 from app.bot.scene_media import Scene
 from app.config import Settings
@@ -79,6 +81,7 @@ async def test_double_tap_after_partial_send_delivers_once_and_history_still_ope
             storage=PostgresFSMStorage(payment_db, AESGCMSensitiveContentCipher("test-guard")),
             events_isolation=PostgresEventIsolation(payment_db.kw["bind"]),
         )
+        dp.callback_query.outer_middleware(FollowUpNavigationMiddleware())
         dp.callback_query.outer_middleware(ReadingUnlockGuard())
         dp.include_router(
             horoscope_handlers.create_horoscope_router()
@@ -137,6 +140,8 @@ async def test_double_tap_after_partial_send_delivers_once_and_history_still_ope
             assert len(failed_offers) == 1
             assert monetized.unlock_full.await_count == first.await_count == last.await_count == 2
             assert ack.await_count == 4
+            state = workers[0].fsm.get_context(bot=bot, chat_id=42, user_id=42)
+            assert await state.get_data() == {DISPLAYED_READING: str(outcome.reading_id)}
             await send(5, f"{route}:history:open:{outcome.reading_id}")
             assert first.await_count == last.await_count == 3
             assert monetized.unlock_full.await_count == 2

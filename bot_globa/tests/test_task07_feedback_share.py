@@ -27,7 +27,7 @@ def _callbacks(keyboard: InlineKeyboardMarkup) -> list[str]:
 def test_negative_feedback_recovery_has_concrete_registered_next_steps() -> None:
     callbacks = _callbacks(feedback_recovery_keyboard())
 
-    assert callbacks == ["menu:tarot", "menu:psy", "menu:astro"]
+    assert callbacks == ["oracle:auto", "oracle:love", "menu:tarot", "menu:psy", "menu:astro"]
     assert all(len(value.encode("utf-8")) <= 64 for value in callbacks)
 
 

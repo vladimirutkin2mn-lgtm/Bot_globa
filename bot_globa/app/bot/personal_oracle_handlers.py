@@ -42,6 +42,18 @@ from app.bot.personal_routing import (
     route_from_clarification,
     route_within_practice,
 )
+from app.bot.reading_continuation_input import (
+    SMALL_TALK,
+    WITHOUT_CONTEXT,
+    answer_continuation_hint,
+    asks_remaining,
+    continuation_hint,
+)
+from app.bot.reading_return import (
+    RESTORED_PREVIEW,
+    ReadingReturnFilter,
+    offer_reading_return,
+)
 from app.bot.safety_intake import SafetyIntake, state_name
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
@@ -452,6 +464,9 @@ async def choose_forecast_scope(
         )
 
 
+router.message.register(offer_reading_return, StateFilter(None), ReadingReturnFilter())
+
+
 @router.message(StateFilter(None), HomeQuestionFilter())
 @router.message(IntakeStates.waiting_for_conversation, ~F.text.lstrip().startswith("/"))
 async def receive_personal_question(
@@ -490,6 +505,19 @@ async def receive_personal_question(
         )
         return
     data = await state.get_data()
+    # Route and calendar clarifications replace the intake state with a draft.
+    # A question about remaining access must not replace that draft or use a preview.
+    account_question = asks_remaining(question)
+    if data.get(RESTORED_PREVIEW) or PENDING_QUESTION_KEY in data or account_question:
+        hint = continuation_hint(question, message)
+        if hint and hint not in (SMALL_TALK, WITHOUT_CONTEXT):
+            await answer_continuation_hint(message, state, hint)
+            return
+        if hint or account_question or not accepts_question(message, home=False):
+            await message.answer(
+                "Это сообщение не потратило попытку. Напишите, что хотите разобрать."
+            )
+            return
     # Home always uses the automatic safety checks, even with a stale practice key.
     raw_mode = None if data.get(HOME_QUESTION) else data.get(DIRECT_MODE_KEY)
     mode = raw_mode if isinstance(raw_mode, str) and raw_mode in _DIRECT_PRACTICES else "auto"

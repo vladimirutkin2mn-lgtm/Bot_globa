@@ -28,8 +28,10 @@ from app.bot.love_intake import BOUNDARY_HINT, PRIVACY_HINT
 from app.bot.main import close_dispatcher, create_dispatcher
 from app.bot.persona_flows import MYSTICAL_PSYCHOLOGIST_FLOW as PSY
 from app.bot.personal_oracle_handlers import PENDING_QUESTION_KEY
+from app.bot.reading_return import DISPLAYED_READING
 from app.bot.states import DIRECT_MODE_KEY, IntakeStates, OnboardingStates
 from app.config import Settings
+from app.services.onboarding import CURRENT_CONSENT_VERSION
 from app.services.persona_reading import PersonaPreviewRequest
 from tests.telegram_doubles import shown_texts
 from tests.test_daily_horoscope_handlers import RecordingSession
@@ -90,7 +92,14 @@ async def _exercise() -> None:
     actor = User(id=42, is_bot=False, first_name="Test")
     state = FSMContext(MemoryStorage(), StorageKey(bot.id, actor.id, actor.id))
     onboarding, use_case = AsyncMock(), AsyncMock()
-    user = SimpleNamespace(id=uuid4(), privacy_status="active")
+    user = SimpleNamespace(
+        id=uuid4(), privacy_status="active", consent_version=CURRENT_CONSENT_VERSION
+    )
+    history, previews, followups = AsyncMock(), AsyncMock(), AsyncMock()
+    history.owns_full.return_value = False
+    history.owns_ready.return_value = True
+    history.ready_metadata.return_value = ()
+    previews.restore_reading_preview_after_off_question_once.return_value = True
     onboarding.current_user.return_value = user
     onboarding.analysis_allowed.return_value = True
     preview = _outcome(with_symbols=False)
@@ -131,6 +140,9 @@ async def _exercise() -> None:
                 privacy_retention_days=30,
                 onboarding=onboarding,
                 persona_readings=readings,
+                reading_history=history,
+                reading_followups=followups,
+                previews=previews,
                 oracle_analytics=AsyncMock(),
                 numa_product_analytics=AsyncMock(),
             ),
@@ -184,6 +196,52 @@ async def _exercise() -> None:
                     assert await state.get_state() == IntakeStates.waiting_for_conversation.state
                 await expect_preview(question, "repeating_pattern")
                 assert entries() == [*before, "mystical_psychologist_v1"]
+
+            # A second message is not consent to call the model again, use an
+            # included question, or bind the text to a previous reading.
+            reading = preview.reading_id
+            change = "Он ответил. Что мне теперь делать?"
+            for full in (False, True):
+                history.owns_full.return_value = full
+                assert any("вернуться к разбору" in line for line in await send(change))
+                assert await state.get_data() == {DISPLAYED_READING: str(reading)}
+                markup = getattr(session.methods[-1], "reply_markup", None)
+                assert isinstance(markup, InlineKeyboardMarkup)
+                actions = [b.callback_data for row in markup.inline_keyboard for b in row]
+                expected = ["menu:readings", "oracle:auto", "menu:home"]
+                if full:
+                    expected.insert(0, f"rfu:ask:{reading}")
+                assert actions == expected
+                use_case.create_draft.assert_not_awaited()
+                followups.ask.assert_not_awaited()
+                assert not await send(change, foreign=True)
+
+            history.owns_full.return_value = False
+            await send(f"rfb:miss:{reading}", click=True)
+            rescue = f"rfb:miss_off_question:{reading}"
+            assert any("прямо здесь" in line for line in await send(rescue, click=True))
+            await send(rescue, click=True)
+            previews.restore_reading_preview_after_off_question_once.assert_awaited_once_with(
+                user.id, reading
+            )
+            for service in (
+                "Сколько осталось уточнений?",
+                "Можно ещё спросить?",
+                "Верните попытку",
+                "У меня есть ещё попытка?",
+                "Что с моей попыткой?",
+                "Сколько у меня осталось бесплатных попыток?",
+                "Попытка точно бесплатная?",
+                "Спасибо",
+            ):
+                assert await send(service)
+                assert await state.get_state() == IntakeStates.waiting_for_conversation.state
+                use_case.create_draft.assert_not_awaited()
+            assert PRIVACY_HINT in await send(question + " @someone")
+            await expect_preview(question, "repeating_pattern")
+            await send("menu:more", click=True)
+            assert not await send(change)
+            assert DISPLAYED_READING not in await state.get_data()
 
             # A foreign message or button must not even replace a private draft.
             await enter("menu:psy")

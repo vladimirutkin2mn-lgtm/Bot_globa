@@ -4,17 +4,22 @@ from collections.abc import AsyncGenerator, Mapping
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
 from aiogram import Bot
 from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.storage.base import StorageKey
+from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.methods import AnswerCallbackQuery, SendMessage, TelegramMethod
 from aiogram.methods.base import TelegramType
 from aiogram.types import CallbackQuery, Chat, Message
 from aiogram.types import User as TelegramUser
 
 from app.bot.reading_feedback_handlers import submit_reading_feedback
+from app.bot.reading_return import DISPLAYED_READING
 from app.bot.reading_share_handlers import SHARE_PROMPT
 from app.db.models import User
 from app.providers.analytics import PRODUCT_EVENT_TAXONOMY_VERSION, OracleProductEvent
@@ -204,3 +209,39 @@ async def test_a_malformed_feedback_callback_is_refused_without_a_lookup(
 
     assert analytics.events == []
     assert _answers(session)[-1].show_alert is True
+
+
+@pytest.mark.parametrize("stale", [True, False])
+async def test_old_result_or_failed_rescue_prompt_cannot_arm_input(
+    bot: tuple[Bot, RecordingSession], monkeypatch: pytest.MonkeyPatch, stale: bool
+) -> None:
+    instance, session = bot
+    reading_id = uuid4()
+    state = FSMContext(MemoryStorage(), StorageKey(instance.id, 42, 42))
+    marker = {DISPLAYED_READING: str(uuid4() if stale else reading_id)}
+    await state.set_data(marker)
+    onboarding, previews = AsyncMock(), AsyncMock()
+    onboarding.current_user.return_value = User(id=uuid4(), privacy_status="active")
+    onboarding.analysis_allowed.return_value = True
+    previews.restore_reading_preview_after_off_question_once.return_value = True
+
+    async def click() -> None:
+        await submit_reading_feedback(
+            _callback(instance, f"rfb:miss_off_question:{reading_id}"),
+            onboarding,
+            FakeHistory(reading_id),
+            OracleProductAnalytics(RecordingAnalytics()),
+            previews,
+            state,
+        )
+
+    if stale:
+        await click()
+        assert "Нажмите" in _messages(session)[-1].text
+        assert "прямо здесь" not in _messages(session)[-1].text
+    else:
+        monkeypatch.setattr(Message, "answer", AsyncMock(side_effect=TimeoutError))
+        with pytest.raises(TimeoutError):
+            await click()
+    assert await state.get_state() is None
+    assert await state.get_data() == marker

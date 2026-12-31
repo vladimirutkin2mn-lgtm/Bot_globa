@@ -5,11 +5,13 @@ from typing import Any
 
 from aiogram import BaseMiddleware
 from aiogram.dispatcher.event.bases import UNHANDLED
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
 from app.bot.consent import DESTINATION
 from app.bot.home_question import HOME_QUESTION
 from app.bot.horoscope_question import ROUTED_QUESTION
+from app.bot.persona_flow import FEEDBACK_NAMESPACE, FOLLOWUP_NAMESPACE
 from app.bot.persona_flows import MYSTICAL_PSYCHOLOGIST_FLOW
 from app.bot.personal_oracle_handlers import (
     CONSENT_BACK,
@@ -18,6 +20,7 @@ from app.bot.personal_oracle_handlers import (
     PERSONAL_QUESTION_RESUME_PREFIXES,
 )
 from app.bot.reading_followup_handlers import CONTEXT_PREFIX, REPLAY_PREFIX
+from app.bot.reading_return import DISPLAYED_READING
 from app.bot.reading_share_handlers import SHARE_INTAKE_KEY
 from app.bot.reading_story_context import continuation_story_id
 from app.bot.reading_update import UPDATE_PREFIX, UPDATE_SOURCE
@@ -102,6 +105,17 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
             ):
                 await event.answer("Эта кнопка уже неактуальна. Начните заново с /start.")
                 return None
+        # A rating on an older result is not a request to leave a pending question,
+        # consent step or receipt form. Preserve the displayed result across ratings.
+        if (
+            isinstance(event, CallbackQuery)
+            and event.message is not None
+            and event.message.chat.type == "private"
+            and (event.data or "").startswith(f"{FEEDBACK_NAMESPACE}:")
+            and raw_state is not None
+        ):
+            await event.answer("Сначала завершите текущий шаг или отмените его.", show_alert=True)
+            return None
         command = isinstance(event, Message) and (event.text or "").lstrip().startswith("/")
         if command or isinstance(event, CallbackQuery):
             action = (event.data or "") if isinstance(event, CallbackQuery) else ""
@@ -142,12 +156,25 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
             ):
                 await event.answer("Эта кнопка уже неактуальна.")
                 return None
-            if home:
-                # An unknown command does not leave the menu or revoke its text prompt.
+            after_reading = draft.keys() == {DISPLAYED_READING}
+            if home or (after_reading and not action.startswith(f"{FEEDBACK_NAMESPACE}:")):
+                # Unknown commands do not revoke the current text prompt.
                 await data["state"].clear()
                 data["raw_state"] = None
-                result = await handler(event, data)
-                if result is UNHANDLED:
+                try:
+                    result = await handler(event, data)
+                except TelegramAPIError:
+                    # A failed invitation must not arm paid input or strand the
+                    # user. Restore only the previously displayed result.
+                    if (
+                        after_reading
+                        and action == f"{FOLLOWUP_NAMESPACE}:ask:{draft[DISPLAYED_READING]}"
+                        and await data["state"].get_state() is None
+                        and not await data["state"].get_data()
+                    ):
+                        await data["state"].set_data(draft)
+                    raise
+                if result is UNHANDLED or (after_reading and data.get("duplicate_unlock")):
                     await data["state"].set_state(raw_state)
                     await data["state"].set_data(draft)
                 return result
