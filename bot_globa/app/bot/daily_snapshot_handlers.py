@@ -64,7 +64,9 @@ async def show_daily_snapshot(
         message,
         Scene.DAILY_HOROSCOPE,
         text,
-        reply_markup=daily_horoscope_with_sign_keyboard(preference.zodiac_sign),
+        reply_markup=daily_horoscope_with_sign_keyboard(
+            preference.zodiac_sign, all_signs=all_signs
+        ),
         state=state,
     )
 

@@ -344,7 +344,9 @@ async def _show_daily_horoscope(
         message,
         Scene.DAILY_HOROSCOPE,
         text,
-        reply_markup=daily_horoscope_with_sign_keyboard(preference.zodiac_sign),
+        reply_markup=daily_horoscope_with_sign_keyboard(
+            preference.zodiac_sign, all_signs=all_signs
+        ),
         state=state,
     )
 
@@ -381,7 +383,7 @@ async def daily_horoscope_all_signs(
     await _show_daily_horoscope(callback.message, state, preference, all_signs=True)
 
 
-@router.callback_query(F.data == "daily:sign")
+@router.callback_query(F.data.in_({"daily:sign", "daily:pick:all"}))
 async def choose_daily_horoscope_sign(
     callback: CallbackQuery,
     state: FSMContext,
@@ -404,7 +406,10 @@ async def choose_daily_horoscope_sign(
         Scene.DAILY_SETTINGS,
         "Выберите свой знак\n\n"
         "Это только настройка общего гороскопа. Дата, место и время рождения не нужны.",
-        reply_markup=daily_sign_keyboard(preference.zodiac_sign),
+        reply_markup=daily_sign_keyboard(
+            preference.zodiac_sign,
+            from_digest=callback.data == "daily:pick:all" or preference.zodiac_sign is None,
+        ),
         state=state,
     )
 
