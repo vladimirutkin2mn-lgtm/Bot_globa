@@ -331,13 +331,14 @@ def test_reversal_alone_is_not_a_supported_promise(step: str, scenario: str) -> 
     assert step in full and scenario in full
 
 
-def test_one_repeated_condition_does_not_promise_extra_signs() -> None:
+@pytest.mark.parametrize("condition", ["Согласуйте формат встречи.", CONDITION])
+def test_one_repeated_condition_does_not_promise_extra_signs(condition: str) -> None:
     scenario = "Согласуйте формат встречи."
     result = _answer().model_copy(
         update={
             "opening": REPLY,
             "practical_step": CONDITION,
-            "possible_scenarios": [ReadingScenario(scenario=scenario, conditions=[scenario])],
+            "possible_scenarios": [ReadingScenario(scenario=scenario, conditions=[condition])],
         }
     )
     copy = LOVE_ORACLE_FLOW.copy

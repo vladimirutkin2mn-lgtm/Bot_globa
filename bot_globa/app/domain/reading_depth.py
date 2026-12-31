@@ -153,11 +153,14 @@ def _new_detail(
 
 
 def repeats_only_condition(result: ReadingResult) -> bool:
-    """No independent condition if a single scenario just repeats itself as the trigger."""
+    """Only promise a condition if it adds something beyond the reply, scenario and step."""
     if result.symbols or len(result.possible_scenarios) != 1:
         return False
     scenario = result.possible_scenarios[0]
-    known = {_detail_key(s) for s in _sentences([scenario.scenario, result.opening])}
+    known = {
+        _detail_key(s)
+        for s in _sentences([scenario.scenario, result.opening, result.practical_step])
+    }
     return all(_detail_key(s) in known for s in _sentences(scenario.conditions))
 
 
