@@ -427,6 +427,8 @@ def publication_theme(
     base: DailyHoroscopeSnapshot,
     candidate: str,
     history: tuple[DailyHoroscopeSnapshot, ...],
+    *,
+    recall_days: int = 7,
 ) -> str:
     """Rotate only a repeated headline, within the calculated aspect's own group."""
 
@@ -435,14 +437,14 @@ def publication_theme(
 
     seen: dict[str, date] = {}
     for prior in history:
-        if 0 < (base.forecast_date - prior.forecast_date).days <= 7:
+        if 0 < (base.forecast_date - prior.forecast_date).days <= recall_days:
             title = key(prior.theme)
             seen[title] = max(seen.get(title, date.min), prior.forecast_date)
     if key(candidate) not in seen:
         return candidate
 
     # Use the unedited calculated theme, never model text, to identify the group.
-    # Prefer the base theme on ties. Eight options cover seven previous dates.
+    # Prefer an unseen title, otherwise the least recently published in this group.
     options = next(group for group in _PUBLICATION_THEMES if base.theme in group)
     return min((base.theme, *options), key=lambda item: seen.get(key(item), date.min))
 

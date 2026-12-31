@@ -1,3 +1,4 @@
+import re
 from datetime import date
 from itertools import pairwise
 
@@ -37,12 +38,12 @@ def test_solar_daily_snapshot_is_deterministic_complete_and_roundtrippable() -> 
     assert DailyHoroscopeSnapshot.from_payload(first.payload()) == first
 
 
-def test_editorial_daily_v8_is_unique_human_and_caption_safe() -> None:
+def test_editorial_daily_v9_is_unique_human_and_caption_safe() -> None:
     snapshot = build_editorial_daily_horoscope(date(2026, 8, 16))
     rendered = render_daily_horoscope(snapshot)
     texts = [item.text for item in snapshot.signs]
 
-    assert snapshot.methodology_version == DAILY_EDITORIAL_METHOD_VERSION == "solar-sign-daily-v8"
+    assert snapshot.methodology_version == DAILY_EDITORIAL_METHOD_VERSION == "solar-sign-daily-v9"
     assert tuple(item.sign for item in snapshot.signs) == tuple(ZodiacSign)
     assert len(set(texts)) == len(ZodiacSign)
     assert all(": " not in text for text in texts)
@@ -52,7 +53,7 @@ def test_editorial_daily_v8_is_unique_human_and_caption_safe() -> None:
     assert len(rendered) <= TELEGRAM_CAPTION_LIMIT
 
 
-def test_editorial_daily_v8_is_deterministic_and_roundtrippable() -> None:
+def test_editorial_daily_v9_is_deterministic_and_roundtrippable() -> None:
     first = build_editorial_daily_horoscope(date(2026, 8, 16))
     second = build_editorial_daily_horoscope(date(2026, 8, 16))
 
@@ -71,14 +72,14 @@ def test_personal_daily_topic_freezes_one_date() -> None:
     assert HoroscopeTopic.parse(topic.storage_value()) == topic
 
 
-def test_daily_v8_changes_shared_theme_on_adjacent_days() -> None:
+def test_daily_v9_changes_shared_theme_on_adjacent_days() -> None:
     first = build_daily_horoscope(date(2026, 8, 30))
     second = build_daily_horoscope(date(2026, 8, 31))
 
     assert first.theme != second.theme
 
 
-def test_daily_v8_fourteen_day_audit_never_repeats_identical_sign_copy() -> None:
+def test_daily_v9_fourteen_day_audit_never_repeats_identical_sign_copy() -> None:
     snapshots = [
         build_editorial_daily_horoscope(date.fromordinal(date(2026, 8, 18).toordinal() + offset))
         for offset in range(14)
@@ -94,7 +95,7 @@ def test_daily_v8_fourteen_day_audit_never_repeats_identical_sign_copy() -> None
         assert len(set(texts)) >= 4
 
 
-def test_daily_v8_fourteen_day_audit_limits_topic_streaks() -> None:
+def test_daily_v9_fourteen_day_audit_limits_topic_streaks() -> None:
     snapshots = [
         build_daily_horoscope(date.fromordinal(date(2026, 8, 18).toordinal() + offset))
         for offset in range(14)
@@ -110,48 +111,10 @@ def test_daily_v8_fourteen_day_audit_limits_topic_streaks() -> None:
         assert longest <= 2
 
 
-def test_daily_v8_is_compact_actionable_and_caption_safe_across_two_weeks() -> None:
-    action_markers = (
-        "выберите",
-        "начните",
-        "решите",
-        "проверьте",
-        "не откладывайте",
-        "отделите",
-        "оцените",
-        "держитесь",
-        "задайте",
-        "перечитайте",
-        "говорите",
-        "уточните",
-        "выслушайте",
-        "отвечайте",
-        "наведите",
-        "оставьте",
-        "покажите",
-        "не давите",
-        "дайте",
-        "исправьте",
-        "снимите",
-        "не додумывайте",
-        "назовите",
-        "не отвечайте",
-        "обозначьте",
-        "зафиксируйте",
-        "проговорите",
-        "запишите",
-        "инициируйте",
-        "сравните",
-        "не прячьте",
-        "идите",
-        "поправьте",
-        "замечайте",
-        "закройте",
-        "освободите",
-        "уберите",
-        "сделайте",
-        "не торопите",
-    )
+def test_daily_v9_is_compact_actionable_and_caption_safe_across_two_weeks() -> None:
+    # Independent of the benchmark vocabulary. All twelve short suggestions
+    # need an explicit action, including inflected verbs such as «поделитесь».
+    imperative = re.compile(r"\b[а-яё]{2,}(?:йте|ите|ьте)(?:сь)?\b", re.I)
     start = date(2026, 8, 18)
 
     for offset in range(14):
@@ -160,9 +123,7 @@ def test_daily_v8_is_compact_actionable_and_caption_safe_across_two_weeks() -> N
         texts = [item.text for item in snapshot.signs]
 
         assert len(rendered) <= TELEGRAM_CAPTION_LIMIT
-        assert all(" — " in text for text in texts)
+        assert len({" — " in text for text in texts}) == 2
         assert all(text.endswith(".") for text in texts)
         assert all(6 <= len(text.split()) <= 13 for text in texts)
-        assert (
-            sum(any(marker in text.casefold() for marker in action_markers) for text in texts) >= 10
-        )
+        assert all(imperative.search(text) for text in texts)

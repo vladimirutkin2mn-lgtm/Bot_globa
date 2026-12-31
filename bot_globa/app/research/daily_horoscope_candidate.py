@@ -6,7 +6,7 @@ from datetime import date
 from app.services.daily_horoscope_editorial import build_editorial_daily_horoscope
 from app.services.daily_sky import DailyHoroscopeSnapshot
 
-RESEARCH_CANDIDATE_VERSION = "v8-baseline"
+RESEARCH_CANDIDATE_VERSION = "v9-baseline"
 
 
 def build_candidate_daily_horoscope(forecast_date: date) -> DailyHoroscopeSnapshot:

@@ -150,3 +150,13 @@ def test_benchmark_recognizes_additional_current_numa_action_verbs() -> None:
     metrics = build_benchmark_metrics(forecasts)
 
     assert metrics.actionable_ratio == 1.0
+
+
+def test_explicit_actions_are_recognized_in_either_source_but_not_topic_words() -> None:
+    forecasts = [
+        BenchmarkForecast(ZodiacSign.ARIES, "Спросите, кому удобна среда."),
+        BenchmarkForecast(ZodiacSign.TAURUS, "Предложите две даты на выбор."),
+        BenchmarkForecast(ZodiacSign.GEMINI, "Одно предложение может изменить планы."),
+        BenchmarkForecast(ZodiacSign.LEO, "Вопрос о встрече остаётся открытым."),
+    ]
+    assert build_benchmark_metrics(forecasts).actionable_ratio == 0.5

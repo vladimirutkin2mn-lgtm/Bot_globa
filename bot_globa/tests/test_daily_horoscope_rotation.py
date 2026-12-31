@@ -1,7 +1,9 @@
 """The shared daily fallback must use the same history after editor failure."""
 
+from collections import Counter
 from dataclasses import replace
 from datetime import date, timedelta
+from itertools import pairwise
 from unittest.mock import AsyncMock
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -15,7 +17,7 @@ from app.services.daily_horoscope_ai_editor import (
     DAILY_AI_METHOD_VERSION,
 )
 from app.services.daily_horoscope_copy import STORIES
-from app.services.daily_horoscope_editorial import build_editorial_daily_horoscope
+from app.services.daily_horoscope_editorial import _action_word, build_editorial_daily_horoscope
 from app.services.daily_horoscope_longitudinal_eval import evaluate_longitudinal_daily
 from app.services.daily_horoscope_snapshot import DailyHoroscopeSnapshotService
 from app.services.daily_sky import DailyHoroscopeSnapshot
@@ -101,3 +103,30 @@ def test_fallback_avoids_moving_the_same_advice_to_another_sign() -> None:
     actual = build_editorial_daily_horoscope(today, (previous,))
     assert {line.text for line in previous.signs}.isdisjoint(line.text for line in actual.signs)
     assert actual.sky_digest == expected.sky_digest
+
+
+def test_warm_series_varies_actions_without_recycling_other_signs() -> None:
+    start = date(2026, 11, 1)
+    history: list[DailyHoroscopeSnapshot] = []
+    for offset in range(-60, 60):
+        issue = build_editorial_daily_horoscope(
+            start + timedelta(days=offset), tuple(history[-60:])
+        )
+        if offset >= 0:
+            previous = {item.text for day in history[-7:] for item in day.signs}
+            assert previous.isdisjoint(line.text for line in issue.signs)
+            assert len(render_daily_horoscope(issue)) <= TELEGRAM_CAPTION_LIMIT
+        history.append(issue)
+    window = history[-60:]
+    assert len({issue.theme for issue in window}) >= 28
+    # A verb is a lexical signal, not a semantic judgement. Allow isolated collisions.
+    actions = [[_action_word(line.text) for line in issue.signs] for issue in window]
+    assert all(all(day) for day in actions)
+    adjacent = sum(
+        left == right
+        for yesterday, today in pairwise(actions)
+        for left, right in zip(yesterday, today, strict=True)
+    )
+    assert adjacent <= 7  # at most 1% of the 708 same-sign transitions
+    assert all(max(Counter(day).values()) < 3 for day in actions)
+    assert all(item.passes for item in evaluate_longitudinal_daily(tuple(window)))
