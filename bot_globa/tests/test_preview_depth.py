@@ -42,6 +42,11 @@ REORDERED = "Встречу можно отложить."
     "shown,hidden",
     [
         (REPEATED, REORDERED),
+        ("Можно, пожалуй, отложить встречу.", "Встречу, пожалуй, можно перенести."),
+        ("Прояснить время встречи можно.", "Можно уточнить время встречи."),
+        (REPEATED, "Встречу можно перенести."),
+        ("Время встречи можно уточнить.", "Можно уточнить время встречи."),
+        ("Стоит уточнить дату звонка.", "Дату звонка стоит уточнить."),
         ("Ответ стоит обсудить.", "Стоит обсудить ответ."),
         ("Можно сделать паузу.", "Можно паузу сделать."),
     ],
@@ -76,6 +81,10 @@ def test_reordered_advice_is_not_paid_detail_in_either_preview(shown: str, hidde
         ("Начать писать, потом читать.", "Начать читать, потом писать."),
         ("Лучше написать ответ.", "Написать ответ лучше."),
         (REPEATED, f"{REORDERED} {STEP}"),
+        ("Можно отложить решение.", "Решение можно перенести."),
+        ("Можно перенести встречу.", "Нельзя переносить встречу."),
+        ("Можно перенести встречу.", "Можно перенести встречу на 2 часа."),
+        ("Согласуй формат встречи.", CONDITION),
     ],
 )
 def test_order_can_change_meaning_and_new_sentences_still_count(shown: str, hidden: str) -> None:
@@ -163,7 +172,7 @@ def _duplicate(scenario: str) -> str:
     "persona,version",
     [("love_oracle", "love-oracle-v4"), ("mystical_psychologist", "mystical-psychologist-v3")],
 )
-@pytest.mark.parametrize("scenario", [REPHRASED, REORDERED])
+@pytest.mark.parametrize("scenario", [REPHRASED, REORDERED, "Встречу можно перенести."])
 async def test_repair_replaces_repeated_step_without_disclosing_draft(
     persona: str, version: str, scenario: str
 ) -> None:
@@ -281,3 +290,58 @@ def test_image_disclaimer_does_not_erase_attached_caveats(tail: str) -> None:
     for variant in FreePreviewVariant:
         shown = render_preview(_outcome(result, variant), MYSTICAL_PSYCHOLOGIST_FLOW.copy)
         assert note in "\n".join(shown)
+
+
+@pytest.mark.parametrize(
+    "step,scenario",
+    [
+        ("Ким ждёт Ли.", "Ли ждёт Ким."),
+        ("Ким ждёт Ли.", "Ли ждет Ким."),
+        ("Ира зовёт Сашу.", "Сашу зовёт Ира."),
+        ("Коля любит Юлю.", "Юля любит Колю."),
+        ("Можно отложить встречу.", "Встречу нельзя отложить."),
+        ("Нельзя переносить встречу.", "Встречу можно переносить."),
+    ],
+)
+def test_reversal_alone_is_not_a_supported_promise(step: str, scenario: str) -> None:
+    result = _answer().model_copy(
+        update={
+            "opening": REPLY,
+            "practical_step": step,
+            "possible_scenarios": [ReadingScenario(scenario=scenario, conditions=[scenario])],
+        }
+    )
+    copy = LOVE_ORACLE_FLOW.copy
+    base = _outcome(result, FreePreviewVariant.BASELINE)
+    complete = _outcome(result, FreePreviewVariant.COMPLETE)
+    for preview in (
+        render_preview(base, copy),
+        render_preview(complete, copy),
+        render_micro_preview(base, copy),
+    ):
+        text = "\n".join(preview)
+        assert REPLY in text
+        assert "новых подробностей" in text
+    full = "\n".join(render_full(base, copy))
+    assert step in full and scenario in full
+
+
+def test_one_repeated_condition_does_not_promise_extra_signs() -> None:
+    scenario = "Согласуйте формат встречи."
+    result = _answer().model_copy(
+        update={
+            "opening": REPLY,
+            "practical_step": CONDITION,
+            "possible_scenarios": [ReadingScenario(scenario=scenario, conditions=[scenario])],
+        }
+    )
+    copy = LOVE_ORACLE_FLOW.copy
+    base = _outcome(result, FreePreviewVariant.BASELINE)
+    complete = _outcome(result, FreePreviewVariant.COMPLETE)
+    for preview in (render_preview(base, copy), render_micro_preview(base, copy)):
+        text = "\n".join(preview)
+        assert REPLY in text and CONDITION not in text
+        assert "практический шаг" in text and "признакам" not in text and "условия" not in text
+    expanded = "\n".join(render_preview(complete, copy))
+    assert CONDITION in expanded and "сценарий и его условия" not in expanded
+    assert CONDITION in "\n".join(render_full(base, copy))

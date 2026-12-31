@@ -32,7 +32,7 @@ def adds_text(value: str, *shown: str) -> bool:
     return bool(_sentences([value]) - _sentences(shown))
 
 
-_MODALS = {"можно", "стоит", "нужно"}
+_MODALS = {"можно", "стоит", "нужно", "нельзя"}
 _ACTIONS = {
     "взять",
     "задать",
@@ -45,7 +45,9 @@ _ACTIONS = {
     "отменить",
     "отправить",
     "перенести",
+    "переносить",
     "предложить",
+    "прояснить",
     "сделать",
     "уточнить",
 }
@@ -65,30 +67,99 @@ _OBJECTS = {
 }
 
 
+_TIMING_OBJECTS = {"встречи", "звонка", "разговора", "созвона"}
+_SCHEDULED_EVENTS = {"встречу", "звонок", "разговор", "созвон"}
+
+
 def _detail_key(sentence: str) -> str:
-    # Only a three-word suggestion with one unambiguous role per word.
-    # Keep literal comparisons for display (adds_text) and all other sentences.
+    # Match one modal, one action and one bounded noun phrase. Never sort a sentence.
     words = sentence.split()
-    if len(words) == 3:
-        modal = next((w for w in words if w in _MODALS), None)
-        action = next((w for w in words if w in _ACTIONS), None)
-        obj = next((w for w in words if w in _OBJECTS), None)
-        if modal and action and obj:
-            return f"{modal} {action} {obj}"
-    return sentence
+    if "пожалуй" in words:
+        words.remove("пожалуй")
+    if len(words) not in (3, 4):
+        return sentence
+    modal = next((w for w in words if w in _MODALS), None)
+    action = next((w for w in words if w in _ACTIONS), None)
+    if not modal or not action:
+        return sentence
+    obj = [w for w in words if w not in (modal, action)]
+    if len(words) == 4:
+        if len(obj) != 2 or obj[0] not in {"дату", "время"} or obj[1] not in _TIMING_OBJECTS:
+            return sentence
+        if " ".join(obj) not in sentence:
+            return sentence
+    elif len(obj) != 1 or obj[0] not in _OBJECTS | _SCHEDULED_EVENTS:
+        return sentence
+    if action == "прояснить" and obj[0] in {"дату", "время"}:
+        action = "уточнить"
+    # A proposal to move a meeting does not by itself justify a new paid scenario.
+    if action == "перенести" and obj[0] in _SCHEDULED_EVENTS:
+        action = "отложить"
+    return f"{modal} {action} {' '.join(obj)}"
+
+
+def _actor_forms(word: str) -> set[str]:
+    # Limited singular accusative alternation (Юля / Юлю, Саша / Сашу).
+    ending = {"я": "ю", "ю": "я", "а": "у", "у": "а"}.get(word[-1])
+    return {word, word[:-1] + ending} if ending and len(word) >= 3 else {word}
+
+
+def _unsupported_reversal(key: str, visible: set[str]) -> bool:
+    # Keep both claims in the text. A reversal alone cannot substantiate a paid promise.
+    modal, _, action = key.partition(" ")
+    if modal in {"можно", "нельзя"} and action.split(" ", 1)[0] in _ACTIONS:
+        opposite = "нельзя" if modal == "можно" else "можно"
+        return f"{opposite} {action}" in visible
+    match key.split():
+        case [left, verb, right] if verb in {"ждёт", "ждет", "зовёт", "зовет", "любит", "ищет"}:
+            if not (left.isalpha() and right.isalpha()):
+                return False
+            normalized = {s.replace("ё", "е") for s in visible}
+            verb = verb.replace("ё", "е")
+            return any(
+                f"{b} {verb} {a}" in normalized
+                for a in _actor_forms(left)
+                for b in _actor_forms(right)
+            )
+        case _:
+            return False
 
 
 def _new_detail(
-    shown: list[str], scenarios: list[ReadingScenario], step: str, interpretations: list[str]
+    shown: list[str],
+    scenarios: list[ReadingScenario],
+    step: str,
+    interpretations: list[str],
+    *,
+    require_support: bool = False,
 ) -> bool:
     details = [step, *interpretations]
     for item in scenarios:
         details.extend([item.scenario, *item.conditions])
     visible = {_detail_key(sentence) for sentence in _sentences(shown)}
-    return any(_detail_key(sentence) not in visible for sentence in _sentences(details))
+    return any(
+        key not in visible and not (require_support and _unsupported_reversal(key, visible))
+        for key in map(_detail_key, _sentences(details))
+    )
 
 
-def reading_adds_detail(result: ReadingResult, variant: FreePreviewVariant | None) -> bool:
+def repeats_only_condition(result: ReadingResult) -> bool:
+    """No independent condition if a single scenario just repeats itself as the trigger."""
+    if result.symbols or len(result.possible_scenarios) != 1:
+        return False
+    scenario = result.possible_scenarios[0]
+    known = {_detail_key(s) for s in _sentences([scenario.scenario, result.opening])}
+    return all(_detail_key(s) in known for s in _sentences(scenario.conditions))
+
+
+def reading_supports_offer(result: ReadingResult, variant: FreePreviewVariant | None) -> bool:
+    """A role reversal changes the statement but cannot alone justify an upsell."""
+    return reading_adds_detail(result, variant, require_support=True)
+
+
+def reading_adds_detail(
+    result: ReadingResult, variant: FreePreviewVariant | None, *, require_support: bool = False
+) -> bool:
     """Check the promised contents, not a different title, disclaimer or follow-up."""
     micro = variant is None
     cards = [item.interpretation for item in result.symbols]
@@ -104,7 +175,13 @@ def reading_adds_detail(result: ReadingResult, variant: FreePreviewVariant | Non
             shown.extend(result.patterns[:1])
         if not advises_no_contact(result.opening):
             shown.append(result.possible_scenarios[0].scenario)
-    return _new_detail(shown, result.possible_scenarios, result.practical_step, cards)
+    return _new_detail(
+        shown,
+        result.possible_scenarios,
+        result.practical_step,
+        cards,
+        require_support=require_support,
+    )
 
 
 def horoscope_adds_detail(result: AstrologyReadingResult, *, micro: bool = False) -> bool:
