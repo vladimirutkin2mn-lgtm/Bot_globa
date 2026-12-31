@@ -12,7 +12,7 @@ from uuid import UUID
 from app.domain.conversion_experiment import FreePreviewVariant
 from app.domain.love_oracle import love_focus
 from app.domain.reading import ReadingSymbolInput
-from app.domain.reading_depth import REPEATED_DETAIL, reading_adds_detail
+from app.domain.reading_depth import REPEATED_DETAIL, reading_supports_offer
 from app.domain.reading_generation import (
     CONTINUATION_INSTRUCTION,
     ReadingGenerationClaim,
@@ -393,7 +393,7 @@ class ReadingGenerationService:
         except ReadingOutputSafetyError as error:
             raise InvalidReadingResultError("unsafe_output", error.issues) from error
         # The shorter preview is a subset. Stored results bypass this draft-only gate.
-        if not all(reading_adds_detail(validated.result, arm) for arm in FreePreviewVariant):
+        if not all(reading_supports_offer(validated.result, arm) for arm in FreePreviewVariant):
             raise InvalidReadingResultError("invalid_semantics", (REPEATED_DETAIL,))
         return validated
 

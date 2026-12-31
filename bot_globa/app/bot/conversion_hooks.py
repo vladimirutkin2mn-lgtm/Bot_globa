@@ -72,7 +72,9 @@ def render_grounded_hook(
     scenario = quote(first.scenario)
     if copy.scenario_prefix:
         scenario = f"{quote(copy.scenario_prefix)} {scenario}"
-    conditions = [copy.hidden_conditions_line] if first.conditions else []
+    conditions = (
+        [copy.hidden_conditions_line] if first.conditions and copy.hidden_conditions_line else []
+    )
     alternative = [copy.alternative_line] if len(scenarios) > 1 else []
     items = [*conditions, *alternative, *details, *copy.unlock_lines]
     if variant is ConversionHookVariant.C:

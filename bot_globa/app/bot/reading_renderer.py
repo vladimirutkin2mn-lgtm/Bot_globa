@@ -6,7 +6,7 @@ text — only the already validated result and copy configured for the selected 
 
 import re
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from app.bot.conversion_hooks import (
     DEFAULT_READING_HOOK,
@@ -20,7 +20,7 @@ from app.bot.typography import quote
 from app.domain.conversion_experiment import ConversionHookVariant, FreePreviewVariant
 from app.domain.love_oracle import advises_no_contact
 from app.domain.reading import SymbolOrientation
-from app.domain.reading_depth import adds_text, reading_adds_detail
+from app.domain.reading_depth import adds_text, reading_supports_offer, repeats_only_condition
 from app.domain.reading_generation import ReadingSymbolContext
 from app.domain.reading_result import ReadingResult
 from app.services.persona_reading import PersonaPreviewOutcome
@@ -149,13 +149,15 @@ def _render_complete_preview(
     elif len(result.symbols) > 2:
         offer = f"толкование остальных карт, {offer}"
     invitation = f"В полном разборе — {offer}. "
+    if repeats_only_condition(result):
+        invitation = "В полном разборе можно перечитать ответ и задать уточняющие вопросы. "
     if advises_no_contact(result.opening):
         invitation = (
             "В полном разборе — толкование остальных карт. " if len(result.symbols) > 1 else ""
         )
     if adds_text(result.practical_step, result.opening):
         sections.append(f"<b>{copy.preview_step_title}:</b>\n{quote(result.practical_step)}")
-    if not reading_adds_detail(result, FreePreviewVariant.COMPLETE):
+    if not reading_supports_offer(result, FreePreviewVariant.COMPLETE):
         return preview_chunks((*sections, REPEATED_OFFER), outcome.action)
     sections.append(
         f"<i>{invitation}Карточка уже есть в «Моих разборах». "
@@ -215,10 +217,12 @@ def render_micro_preview(outcome: PersonaPreviewOutcome, copy: ReadingCopy) -> t
             outcome.conversion_variant, multiple=len(result.possible_scenarios) > 1
         )
         sections.append(f"<b>{label}</b>\n{quote(scenario)}")
-    if not reading_adds_detail(result, None):
+    if not reading_supports_offer(result, None):
         sections.append(REPEATED_OFFER)
     elif protect_lead:
         sections.append(NO_CONTACT_OFFER)
+    elif repeats_only_condition(result):
+        sections.append("<i>В полном разборе — практический шаг.</i>")
     else:
         sections.append("<i>В полном разборе — условия и практический шаг.</i>")
     return preview_chunks(tuple(sections), outcome.action)
@@ -299,7 +303,7 @@ def _locked_hook(
     symbol_set_code: str | None,
     variant: ConversionHookVariant,
 ) -> str:
-    has_detail = reading_adds_detail(result, FreePreviewVariant.BASELINE)
+    has_detail = reading_supports_offer(result, FreePreviewVariant.BASELINE)
     if advises_no_contact(result.opening):
         return NO_CONTACT_OFFER if has_detail else REPEATED_OFFER
     hook = copy.hook
@@ -311,6 +315,8 @@ def _locked_hook(
     details: tuple[str, ...] = ()
     if result.symbols:
         details = ("толкование карты" if len(result.symbols) == 1 else "толкование каждой карты",)
+    if repeats_only_condition(result):
+        hook = replace(hook, hidden_conditions_line="", unlock_lines=("практический шаг",))
     return render_grounded_hook(
         result.possible_scenarios,
         hook,
