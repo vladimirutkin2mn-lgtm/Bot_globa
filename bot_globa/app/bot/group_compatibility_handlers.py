@@ -1,5 +1,6 @@
 """Interactive, consented natal compatibility for Telegram group chats."""
 
+from hashlib import sha256
 from html import escape
 
 from aiogram import Bot, F
@@ -13,6 +14,9 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from app.bot import group_handlers
 from app.domain.natal_chart import NatalBody, NatalChartResult, NatalTimePrecision, ZodiacSign
 from app.domain.synastry import CompatibilityContext, SynastryResult, calculate_synastry
+from app.observability.context import reset_correlation_id, set_correlation_id
+from app.providers.analytics import AnalyticsClient
+from app.providers.numa_product_analytics import GROUP_FUNNEL_SOURCE, GroupFunnelEvent
 from app.services.birth_profile import BirthProfileConsentRequiredError, BirthProfileService
 from app.services.natal_chart import AstronomyEngineNatalChartCalculator
 from app.services.onboarding import OnboardingService
@@ -210,12 +214,55 @@ async def compatibility_second(message: Message, bot: Bot, state: FSMContext) ->
     )
 
 
+async def track_compatibility(
+    callback: CallbackQuery,
+    message: Message,
+    analytics: AnalyticsClient,
+    event: GroupFunnelEvent,
+    context: CompatibilityContext | None,
+) -> None:
+    """One transition per lobby message and angle, even across concurrent retries.
+
+    The group provider already enforces uniqueness on event + correlation ID.
+    Scope the opaque key strictly to this write. No actor, sign or chat ID is used.
+    """
+    angle = context.value if context is not None else "legacy"
+    transition = (
+        f"compatibility:{event.value}:{callback.chat_instance}:{message.message_id}:{angle}"
+    )
+    _, token = set_correlation_id(sha256(transition.encode()).hexdigest())
+    try:
+        await analytics.track(
+            None, event.value, {"source": GROUP_FUNNEL_SOURCE, "game": "compatibility"}
+        )
+    finally:
+        reset_correlation_id(token)
+
+
+async def finish_quick_result(
+    callback: CallbackQuery,
+    message: Message,
+    analytics: AnalyticsClient,
+    context: CompatibilityContext | None,
+) -> None:
+    """Leave the last picker intact until delivery and count before best-effort cleanup."""
+    await track_compatibility(
+        callback, message, analytics, GroupFunnelEvent.GAME_COMPLETED, context
+    )
+    try:
+        await message.edit_reply_markup(reply_markup=None)
+    except TelegramAPIError:
+        # Telegram may already have removed it. The result was accepted either way.
+        return
+
+
 async def compatibility_action(
     callback: CallbackQuery,
     bot: Bot,
     state: FSMContext,
     onboarding: OnboardingService,
     birth_profile_service: BirthProfileService,
+    analytics: AnalyticsClient,
 ) -> None:
     message = callback.message
     data = callback.data
@@ -253,14 +300,25 @@ async def compatibility_action(
                 step=1 if action == "a" else 2,
             )
             return
-        if action == "c" and len(parts) == 6:
+        if action in {"c", "r"} and len(parts) == 6:
             context = _CONTEXT_BY_CODE[parts[2]]
             inviter_id, first_id, second_id = map(int, parts[3:6])
-            if callback.from_user.id != inviter_id:
-                await callback.answer("Ракурс выбирает тот, кто запустил сравнение.")
-                return
-            await callback.answer("Смотрю карты ✨")
-            await _render_compatibility(
+            if min(inviter_id, first_id, second_id) <= 0 or first_id == second_id:
+                raise ValueError("invalid compatibility participants")
+            if action == "c":
+                if callback.from_user.id != inviter_id:
+                    await callback.answer("Ракурс выбирает тот, кто запустил сравнение.")
+                    return
+                await callback.answer("Смотрю карты ✨")
+                await track_compatibility(
+                    callback, message, analytics, GroupFunnelEvent.GAME_STARTED, context
+                )
+            else:
+                if callback.from_user.id not in {inviter_id, first_id, second_id}:
+                    await callback.answer("Проверить готовность могут только участники сравнения.")
+                    return
+                await callback.answer("Проверяю профили ✨")
+            delivered = await _render_compatibility(
                 message,
                 bot,
                 onboarding,
@@ -270,24 +328,10 @@ async def compatibility_action(
                 first_id=first_id,
                 second_id=second_id,
             )
-            return
-        if action == "r" and len(parts) == 6:
-            context = _CONTEXT_BY_CODE[parts[2]]
-            inviter_id, first_id, second_id = map(int, parts[3:6])
-            if callback.from_user.id not in {inviter_id, first_id, second_id}:
-                await callback.answer("Проверить готовность могут только участники сравнения.")
-                return
-            await callback.answer("Проверяю профили ✨")
-            await _render_compatibility(
-                message,
-                bot,
-                onboarding,
-                birth_profile_service,
-                context=context,
-                inviter_id=inviter_id,
-                first_id=first_id,
-                second_id=second_id,
-            )
+            if delivered:
+                await track_compatibility(
+                    callback, message, analytics, GroupFunnelEvent.GAME_COMPLETED, context
+                )
             return
     except (KeyError, TypeError, ValueError):
         await callback.answer("Не получилось открыть совместимость.")
@@ -376,7 +420,7 @@ async def _render_compatibility(
     inviter_id: int,
     first_id: int,
     second_id: int,
-) -> None:
+) -> bool:
     first_name, second_name = await _pair_names(bot, message, first_id, second_id)
     first_chart = await _chart_for(first_id, onboarding, birth_profile_service)
     second_chart = await _chart_for(second_id, onboarding, birth_profile_service)
@@ -403,7 +447,7 @@ async def _render_compatibility(
                 second_id=second_id,
             ),
         )
-        return
+        return False
     assert first_chart is not None
     assert second_chart is not None
     result = calculate_synastry(first_chart, second_chart, context)
@@ -412,6 +456,7 @@ async def _render_compatibility(
         text,
         reply_markup=_result_keyboard(username, inviter_id, first_id, second_id),
     )
+    return True
 
 
 async def _chart_for(
