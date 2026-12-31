@@ -5,7 +5,15 @@ import re
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 
-from app.bot.love_intake import ACCOUNT_HINT, CANCEL_HINT, answer_love_hint, love_input_hint
+from app.bot.love_intake import (
+    ACCOUNT_HINT,
+    BOUNDARY_HINT,
+    CANCEL_HINT,
+    PRIVACY_HINT,
+    answer_love_hint,
+    love_input_hint,
+)
+from app.bot.reading_update import UPDATE_MODE
 
 SMALL_TALK = "Напишите, что изменилось или что вы хотите уточнить."
 WITHOUT_CONTEXT = "Продолжим без предыдущих вопросов."
@@ -15,12 +23,18 @@ _DELETE_HINT = (
 )
 _WITHOUT_CONTEXT = re.compile(
     r"\b(?:только по разбору|"
+    r"(?:диалог\w*|переписк\w*|сообщени\w*|контекст\w*|истори[юи]|ответ\w*|вопрос\w*) "
+    r"не (?:учитывай(?:те)?|используй(?:те)?|бери(?:те)? в расчет)|"
     r"(?:(?:^|ответь |ответьте |начать |продолжить |давай |пожалуйста )без |"
     r"не (?:надо |нужно )?(?:учитывай(?:те)?|учитывать|используй(?:те)?|"
-    r"использовать|бери в расчет|нужен) )"
-    r"(?:(?:наш\w*|предыдущ\w*|прошл\w*|эт\w*|мо[ийею]|пожалуйста) ){0,3}"
+    r"использовать|бер(?:и|ите) в расчет|принимай(?:те)? во внимание|нужен|"
+    r"(?:опирайся|опирайтесь|опираться|ссылайся|ссылайтесь|ссылаться)"
+    r" (?:больше |теперь )?на|"
+    r"(?:исходи(?:те)?|исходить) из) )"
+    r"(?:(?:наш\w*|предыдущ\w*|прошл\w*|стар\w*|ранн\w*|эт\w*|мо(?:[ийею]|их|им|ими)) ){0,3}"
     r"(?:диалог\w*|переписк\w*|вопрос\w*|сообщени\w*|ответ\w*|контекст\w*|уточнени\w*|"
-    r"истори[юи]))\b"
+    r"то что я (?:писал[аи]?|говорил[аи]?|спрашивал[аи]?) (?:раньше|ранее)|"
+    r"истори[юи]|чат\w*|разговор\w*|обсуждени\w*|реплик\w*))\b"
 )
 # Keep the action separate from its object. Word order and politeness should
 # not determine whether a request to keep a conversation private is honoured.
@@ -36,8 +50,21 @@ _NO_TRANSFER = re.compile(
     r"(?:\w+ ){0,2}(?:отправ\w*|переда\w*|перешл\w*|пересыл\w*|сохраня\w*|"
     r"храни\w*|запомина\w*|раскрыва\w*|показыва\w*|делись|использ\w*|обрабатыва\w*))\b"
 )
+# Ignore only the reported instruction, never a separate request to Numa.
+_SPEAKER = r"(?:он|она|коллега|друг|подруга|сестра|брат|муж|жена)"
+_REPORT_VERB = r"(?:попросил\w*|просил\w*|сказал\w*|запретил\w*)"
 _REPORTED_REQUEST = re.compile(
-    r"\b(?:попросил\w*|просил\w*|сказал\w*|запретил\w*) (?:его|ее|ему|ей|их|им|мужа|жену)\b"
+    rf"\b(?:{_SPEAKER} {_REPORT_VERB}|{_REPORT_VERB} "
+    r"(?:его|ее|ему|ей|их|им|мужа|жену|меня|мне|нас|нам)) "
+    r"(?:никому |больше )?не (?:использовать|учитывать|опираться|ссылаться|"
+    r"пересылать|передавать|отправлять|показывать|сохранять|хранить)\b"
+)
+# Only attributed speech is exempt. A quotation alone may be an instruction.
+_QUOTED_SPEECH = re.compile(
+    rf"(?:\b{_SPEAKER} (?:написала?|сказала?|ответила?)"
+    r'\s*[:,]?\s*[«"„][^»"“\n]{1,240}[»"“]|'
+    r'[«"„][^»"“\n]{1,240}[»"“]\s*[,—– -]*'
+    rf"(?:написала?|сказала?|ответила?) {_SPEAKER}\b)"
 )
 _PRIVATE_STOP = (
     "Ввод отменён. Это сообщение и предыдущий диалог не отправлены модели. "
@@ -106,19 +133,41 @@ _ACCOUNT = re.compile(
     r"(?:(?:оплаченн|купленн)\w* )?(?:сеанс\w*|разбор\w*)|"
     r"(?:цена|стоимость|оплата|чек за|платеж за) (?:одного )?(?:разбора?|сеанса?|подписк[уи])|"
     r"сколько сто(?:ит|ят) (?:\d+ )?(?:сеанс\w*|подписк\w*|уточнени\w*|разбор\w*)|"
+    r"купить (?:еще |один |мне )*(?:подписку|разбор)|"
     r"(?:купить|продлить|отменить|оплатить) (?:еще |один |мне )*(?:сеанс|подписку|разбор))\b"
+)
+# Separate a purchase or balance enquiry from a personal situation involving
+# e.g. a massage session. Require both a product and a service intent.
+_OTHER_SESSION = re.compile(
+    r"\bсеанс\w* (?:у |по |с |в |на )?(?:(?:мо\w*|наш\w*|семейн\w*) ){0,2}"
+    r"(?:массаж\w*|психолог\w*|психотерап\w*|терап\w*|кино\w*|врач\w*|салон\w*)\b"
+)
+_UNITS = re.compile(r"\b(?:сеанс\w*|разбор(?:а|ы|ов)?|расклад(?:а|ы|ов)?|вопрос\w*|уточнени\w*)\b")
+_UNIT_ACTION = re.compile(
+    r"\b(?:остат\w*|остал\w*|оста[юе]\w*|количеств\w*|число|баланс\w*|сколько|"
+    r"(?:до|при)?куп\w*|покуп\w*|оплатить|приобрести|заказа\w*|оформи\w*|пополни\w*|добав\w*)\b"
+)
+_UNIT_REQUEST = re.compile(
+    r"(?:(?:а|и|как|где|ли|у|в|на|из|за|по|тут|здесь|сейчас|мне|меня|я|мой|моих|мои|"
+    r"нума|numa|еще|мож\w*|могу|хочу|бы|быть|пожалуйста|подскаж\w*|скаж\w*|"
+    r"узна\w*|провери\w*|посмотр\w*|смотр\w*|покаж\w*|вид\w*|найти|увидеть|"
+    r"доступн\w*|доп\w*|нов\w*|платн\w*|оплаченн\w*|купленн\w*|бесплатн\w*|"
+    r"пакет\w*|один|одно|два|три|пять|пяти|несколько|пару|\d+|счет\w*|профил\w*|"
+    r"кнопк\w*|запас\w*|нужн\w*|их|не|надо|остававш\w*|оставш\w*|"
+    r"подписк\w*|бот\w*|всего|есть|сво\w*|неиспользованн\w*|личн\w*|"
+    rf"{_UNITS.pattern}|{_UNIT_ACTION.pattern})(?: |$)){{1,18}}"
 )
 _LIMIT = re.compile(
     r"(?:а )?(?:сколько (?:еще )?осталось|"
-    r"сколько (?:еще |мне |у меня |тут |здесь |осталось |остается )*"
-    r"(?:(?:уточняющ\w* )?вопрос\w*|уточнени\w*|"
+    r"сколько (?:еще |мне |у меня |тут |здесь |осталось |остается |я |могу |можно |задать )*"
+    r"(?:(?:(?:бесплатных|включенных) )?(?:(?:уточняющ\w* )?вопрос\w*|уточнени\w*)|"
     r"раз (?:еще )?(?:можно|я могу) (?:спросить|уточнить|задать вопрос))"
-    r"(?: (?:мне |у меня )?осталось)?|"
+    r"(?: (?:еще |мне |у меня ){0,3}(?:осталось|остается))?(?: без доплаты)?|"
     r"можно (?:спросить|уточнить) еще|"
     r"(?:могу ли я |можно )?еще (?:задать вопрос|спросить|уточнить)|"
     r"(?:есть ли |остались ли |у меня (?:еще )?остались )"
     r"(?:у меня )?(?:еще )?(?:вопросы|уточнения))"
-    r"(?: (?:в (?:этом )?сеансе|по этому разбору|"
+    r"(?: (?:в (?:этом )?(?:сеансе|разборе)|по этому разбору|"
     r"можно (?:еще )?задать|я (?:еще )?могу (?:еще )?задать|у меня))?"
 )
 
@@ -154,24 +203,30 @@ def asks_remaining(text: str) -> bool:
     )
 
 
+def _privacy_request(text: str) -> str | None:
+    value = _words(_QUOTED_SPEECH.sub(" ", text.casefold()))
+    # A request may continue with a question. Do not pass either part to the model.
+    private = _PRIVATE_OBJECT.search(value)
+    if _DELETE.match(value) and (private or value.endswith((" все", " это"))):
+        return _DELETE_HINT
+    instructions = _REPORTED_REQUEST.sub(" ", re.sub(r"\bпожалуйста (?!без )", "", value))
+    if _WITHOUT_CONTEXT.search(instructions):
+        return WITHOUT_CONTEXT
+    if (private and _NO_TRANSFER.search(instructions)) or value.startswith(
+        ("отзываю согласие", "не передавай", "не отправляй в ии", "никому не пересылай")
+    ):
+        return _PRIVATE_STOP
+    return None
+
+
 def continuation_hint(text: str, message: Message) -> str | None:
     """Contact, cancellation and safety checks take precedence over service replies."""
     hint = love_input_hint(text, message)
     if hint and hint != ACCOUNT_HINT:
         return hint
+    if request := _privacy_request(text):
+        return request
     value = _words(text)
-    # A request may continue with a question. Do not pass either part to the model.
-    private = _PRIVATE_OBJECT.search(value)
-    if _DELETE.match(value) and (private or value.endswith((" все", " это"))):
-        return _DELETE_HINT
-    if _WITHOUT_CONTEXT.search(value):
-        return WITHOUT_CONTEXT
-    if (
-        private and _NO_TRANSFER.search(value) and not _REPORTED_REQUEST.search(value)
-    ) or value.startswith(
-        ("отзываю согласие", "не передавай", "не отправляй в ии", "никому не пересылай")
-    ):
-        return _PRIVATE_STOP
     if value in {"отмени уточнение", "отменить уточнение", "спасибо дальше не нужно"}:
         return CANCEL_HINT
     if _PAUSE.fullmatch(value):
@@ -180,6 +235,21 @@ def continuation_hint(text: str, message: Message) -> str | None:
         return "Выбор не изменился. Для нового выбора откройте «Мои разборы»."
     if _DAILY.search(value) and _DAILY_ACTION.search(value):
         return "Откройте /start → «Гороскоп на сегодня» → «Настройки»."
+    # A standalone count belongs to the current reading, even if the user
+    # describes included questions as free. Let the handler inspect its quota.
+    if _LIMIT.fullmatch(value):
+        return None
+    # A complete service question may precede another sentence. Never send
+    # that combined message to the model or spend an included question on it.
+    for clause in re.split(r"[.!?;\n]+", text):
+        words = _words(clause)
+        if _UNITS.search(words) and _UNIT_ACTION.search(words) and _UNIT_REQUEST.fullmatch(words):
+            return ACCOUNT_HINT
+    if _OTHER_SESSION.search(value):
+        # Exclude just the outside service. A separate billing issue in the
+        # same message must still stop the turn before reservation.
+        value = _OTHER_SESSION.sub("встреча", value)
+        hint = love_input_hint(value, message)
     if hint or _SUPPORT.fullmatch(value) or _ACCOUNT.search(value):
         return ACCOUNT_HINT
     if _HISTORY.search(value):
@@ -192,6 +262,16 @@ def continuation_hint(text: str, message: Message) -> str | None:
 
 
 async def answer_continuation_hint(message: Message, state: FSMContext, hint: str) -> None:
+    if hint in (PRIVACY_HINT, BOUNDARY_HINT) and (request := _privacy_request(message.text or "")):
+        # Still show the safety guidance. Apply an accompanying opt-out before
+        # answering, even if that reply fails or the user reuses an old button.
+        data = await state.get_data()
+        if request != WITHOUT_CONTEXT:
+            await state.clear()
+        elif "include_session_context" in data:
+            await state.update_data(include_session_context=False, context_action=None)
+        elif data.get(UPDATE_MODE) == "with":
+            await state.update_data({UPDATE_MODE: "fresh"})
     if hint in (_DELETE_HINT, _PRIVATE_STOP):
         # Never delete data based on free text. Discard the pending choice of context.
         await state.clear()
