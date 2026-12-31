@@ -49,18 +49,20 @@ _NO_TRANSFER = re.compile(
     r"храни\w*|запомина\w*|раскрыва\w*|показыва\w*|делись|использ\w*|обрабатыва\w*))\b"
 )
 # Ignore only the reported instruction, never a separate request to Numa.
+_SPEAKER = r"(?:он|она|коллега|друг|подруга|сестра|брат|муж|жена)"
+_REPORT_VERB = r"(?:попросил\w*|просил\w*|сказал\w*|запретил\w*)"
 _REPORTED_REQUEST = re.compile(
-    r"\b(?:попросил\w*|просил\w*|сказал\w*|запретил\w*) "
-    r"(?:(?:его|ее|ему|ей|их|им|мужа|жену|меня|мне|нас|нам) )?"
+    rf"\b(?:{_SPEAKER} {_REPORT_VERB}|{_REPORT_VERB} "
+    r"(?:его|ее|ему|ей|их|им|мужа|жену|меня|мне|нас|нам)) "
     r"(?:никому |больше )?не (?:использовать|учитывать|опираться|ссылаться|"
     r"пересылать|передавать|отправлять|показывать|сохранять|хранить)\b"
 )
 # Only attributed speech is exempt. A quotation alone may be an instruction.
 _QUOTED_SPEECH = re.compile(
-    r"(?:\b(?:он|она|коллега|друг|подруга|муж|жена) (?:написал[а]?|сказал[а]?|ответил[а]?)"
+    rf"(?:\b{_SPEAKER} (?:написала?|сказала?|ответила?)"
     r'\s*[:,]?\s*[«"„][^»"“\n]{1,240}[»"“]|'
     r'[«"„][^»"“\n]{1,240}[»"“]\s*[,—– -]*'
-    r"(?:написал[а]?|сказал[а]?|ответил[а]?) (?:он|она|коллега|друг|подруга|муж|жена)\b)"
+    rf"(?:написала?|сказала?|ответила?) {_SPEAKER}\b)"
 )
 _PRIVATE_STOP = (
     "Ввод отменён. Это сообщение и предыдущий диалог не отправлены модели. "
@@ -205,7 +207,7 @@ def _privacy_request(text: str) -> str | None:
     private = _PRIVATE_OBJECT.search(value)
     if _DELETE.match(value) and (private or value.endswith((" все", " это"))):
         return _DELETE_HINT
-    instructions = _REPORTED_REQUEST.sub(" ", value.replace("пожалуйста ", ""))
+    instructions = _REPORTED_REQUEST.sub(" ", re.sub(r"\bпожалуйста (?!без )", "", value))
     if _WITHOUT_CONTEXT.search(instructions):
         return WITHOUT_CONTEXT
     if (private and _NO_TRANSFER.search(instructions)) or value.startswith(

@@ -58,6 +58,8 @@ async def test_account_help_preserves_question_and_choice(
         "Не опирайся на прошлые сообщения",
         "Пожалуйста, не опирайтесь на нашу переписку. Что дальше?",
         "Не бери в расчёт предыдущие ответы",
+        "Я же просила не учитывать прошлые сообщения",
+        "Я передумала, пожалуйста, без прошлых сообщений",
         "Не опирайся больше на наш прошлый диалог",
         "Не опирайся, пожалуйста, на мои предыдущие сообщения.",
         "Ответь без моих предыдущих сообщений, пожалуйста.",
@@ -160,3 +162,13 @@ async def test_mixed_refusal_and_contact_also_revoke_the_new_reading_source(
     await chat.submit()
     chat.generate.assert_awaited_once()
     assert chat.generate.await_args_list[-1].kwargs["continuation_reading_id"] is None
+
+
+async def test_repeated_privacy_request_is_not_reported_speech(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chat = await _open(monkeypatch)
+    await _send(chat, "Я просила не пересылать нашу переписку модели")
+    chat.service.ask.assert_not_awaited()
+    assert await chat.state.get_state() is None
+    assert not await chat.state.get_data()
