@@ -363,6 +363,34 @@ async def _exercise() -> None:
             assert (await state.get_data())["question"] == replacement
             assert await state.get_state() == LoveOracleStates.waiting_for_question.state
 
+            for source in ("menu:home", "oracle:auto", "/start share"):
+                generate.reset_mock()
+                before_consent = source == "/start share"
+                if before_consent:
+                    onboarding.start.return_value = recipient, OnboardingStep.CONSENT
+                    onboarding.analysis_allowed.return_value = False
+                await send(source, click=not before_consent)
+                refused = "Не хочу Таро. Как поговорить с начальником о повышении?"
+                await send(refused)
+                if before_consent:
+                    generate.assert_not_awaited()
+                    onboarding.analysis_allowed.return_value = True
+                    await send(button("Принять и продолжить"), click=True)
+                generate.assert_not_awaited()
+                assert (await state.get_data())[PENDING_QUESTION_KEY] == refused
+                action = button("🌙 Внутренний разбор")
+                assert button("💞 Любовный оракул") and button("🪐 Личный гороскоп")
+                await send(action.replace(":reflection:", ":work:"), click=True)
+                generate.assert_not_awaited()
+                assert (await state.get_data())[PENDING_QUESTION_KEY] == refused
+                await send(action, click=True)
+                await send(action, click=True)
+                generate.assert_awaited_once()
+                assert (await state.get_data())["question"] == refused
+                assert (
+                    await state.get_state() == MysticalPsychologistStates.waiting_for_question.state
+                )
+
             onboarding.start.return_value = recipient, OnboardingStep.CONSENT
             onboarding.analysis_allowed.return_value = False
             await send("/start")

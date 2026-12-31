@@ -526,3 +526,77 @@ async def test_short_scope_reply_rechecks_consent_and_safety(
     )
     handler.assert_not_called()
     assert not await chat.state.get_data()
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    ["Таро я не хочу", "Таро мне не нужно", "Только без Таро", "Не хочу расклад на картах"],
+)
+async def test_refusal_keeps_the_requested_week_and_stays_off_the_picker(
+    monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    chat, services = _chat(monkeypatch)
+    question = f"{refusal}, составь мне личный гороскоп"
+    await _submit(chat, services, question)
+    keyboard = chat.screen.await_args_list[-1].kwargs["reply_markup"]
+    assert all(row[0].text != "Таро" for row in keyboard.inline_keyboard)
+    services.use_case.create_preview.assert_not_called()
+    with patch.object(HoroscopeHandlers, "_deliver", new_callable=AsyncMock):
+        await _submit(chat, services, question + " на эту неделю")
+    services.use_case.create_preview.assert_awaited_once()
+    _, request = services.use_case.create_preview.await_args.args
+    assert request.topic is HoroscopeScope.WEEK_FORECAST
+    assert request.question == question + " на эту неделю"
+
+
+@pytest.mark.parametrize("declined", [True, False])
+async def test_old_forecast_options_cannot_restore_a_declined_practice(
+    monkeypatch: pytest.MonkeyPatch, declined: bool
+) -> None:
+    chat, services = _chat(monkeypatch)
+    question = "Таро или гороскоп на неделю?"
+    await _submit(chat, services, question)
+    keyboard = chat.screen.await_args_list[-1].kwargs["reply_markup"]
+    action = next(row[0].callback_data for row in keyboard.inline_keyboard if row[0].text == "Таро")
+    if declined:
+        # The old release offered Tarot even though the saved question excluded it.
+        question = "Таро я не хочу, составь мне личный гороскоп на эту неделю"
+        await chat.state.update_data({oracle.PENDING_QUESTION_KEY: question})
+    with patch.object(
+        oracle.PersonaReadingHandlers, "_generate_new", new_callable=AsyncMock
+    ) as gen:
+        for _ in range(2):
+            await oracle.choose_forecast_scope(
+                _click(action), chat.state, chat.onboarding, services, {}
+            )
+    data = await chat.state.get_data()
+    if declined:
+        gen.assert_not_awaited()
+        assert data[oracle.PENDING_QUESTION_KEY] == question
+    else:
+        gen.assert_awaited_once()
+        assert data["question"] == question
+        assert await chat.state.get_state() == TAROT_FLOW.states.waiting_for_question.state
+    services.profiles.load.assert_not_called()
+
+
+async def test_user_can_choose_astrology_after_declining_tarot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chat, services = _chat(monkeypatch)
+    question = "Как поговорить с начальником о повышении? Только без Таро."
+    await _submit(chat, services, question)
+    keyboard = chat.screen.await_args_list[-1].kwargs["reply_markup"]
+    actions = [row[0].callback_data for row in keyboard.inline_keyboard]
+    assert not any(":work:" in action or ":tarot" in action for action in actions)
+    astro = next(action for action in actions if ":astro:" in action)
+    await oracle.choose_personal_route(_click(astro), chat.state, chat.onboarding, {})
+    services.profiles.load.assert_not_called()
+    keyboard = chat.screen.await_args_list[-1].kwargs["reply_markup"]
+    assert all(row[0].text != "Таро" for row in keyboard.inline_keyboard)
+    with patch.object(HoroscopeHandlers, "_deliver", new_callable=AsyncMock):
+        await _submit(chat, services, "Тогда на месяц")
+    services.use_case.create_preview.assert_awaited_once()
+    _, request = services.use_case.create_preview.await_args.args
+    assert request.topic is HoroscopeScope.MONTH_FORECAST
+    assert request.question == question

@@ -49,6 +49,7 @@ def test_excluded_method_does_not_reappear_on_period_picker() -> None:
     assert other_practices("не хочу разбор на картах, можно личный гороскоп на месяц?") == ()
     assert other_practices("хочу гороскоп, таро не нужно") == ()
     assert other_practices("таро или гороскоп") == ("tarot",)
+    assert other_practices("таро или гороскоп? всё-таки без таро") == ()
     assert needs_route_clarification("Сделай расклад или гороскоп на неделю")
 
 
@@ -204,3 +205,19 @@ def test_meetings_respect_work_and_family_context(question: str, practice: str) 
     assert choice.flow.namespace == practice
     if practice == "love":
         assert not choice.clarify
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Не хочу Таро. Как поговорить с начальником о повышении?",
+        "Как поговорить с начальником о повышении? Только без Таро.",
+        "Таро я не хочу. Уехать или остаться?",
+        "Без расклада. Что меня ждёт?",
+        "У меня сложные отношения с начальником. Таро не нужно.",
+    ],
+)
+def test_declined_tarot_is_never_the_automatic_fallback(question: str) -> None:
+    choice = choose_route(question)
+    assert choice.clarify
+    assert choice.flow.namespace != "tarot"

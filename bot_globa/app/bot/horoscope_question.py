@@ -31,7 +31,7 @@ _EXPLICIT = re.compile(rf"\b{_ASTRO}\b")
 _EXCLUDED = re.compile(
     rf"\b(?:без|не(?: хочу| нужно| надо| нужен| нужна| верю в| по)?|вместо) "
     rf"(?:(?:мо\w+|никак\w+|личн\w+|персональн\w+) )?{_ASTRO}\b|"
-    rf"\b{_ASTRO} (?:мне )?не (?:нуж\w*|хочу|надо|интерес\w*)\b"
+    rf"\b{_ASTRO} (?:(?:мне|я|меня) )?не (?:нуж\w*|хочу|надо|интерес\w*)\b"
 )
 _SIGN = (
     r"(?:овен|овн\w*|телец|тельц\w*|близнец\w*|рак\w*|лев|льв\w*|дев(?:а|ы|ам|у|е|ой)?|"
@@ -102,24 +102,44 @@ _ALTERNATIVES = {
 
 
 _REJECT_BEFORE = re.compile(
-    r"\b(?:без|вместо|не(?: хочу| нужно| надо| нужен| нужна| по| через| надо мне)?)"
-    r"(?: (?:мне|никак\w*|гада(?:й|йте|ть)(?: на)?|гадан\w* на|"
+    r"\b(?:без|вместо|отказываюсь от|никак(?:ого|их)|не(?: хочу| нужно| надо| нужен| нужна|"
+    r" нужны| по| на| через| надо мне| интересует| предлагай(?:те)?| используй(?:те)?)?)"
+    r"(?: (?:мне|больше|никак\w*|гада(?:й|йте|ть)(?: на)?|гадан\w* на|"
     r"(?:разбор|расклад)\w*(?: на)?|карт\w*))? $"
 )
-_REJECT_AFTER = re.compile(r"^ (?:мне )?не (?:нуж\w*|хочу|надо|интерес\w*)\b")
+_REJECT_AFTER = re.compile(
+    r"^ (?:(?:мне|я|меня) )?(?:больше )?не (?:нуж\w*|хочу|надо|интерес\w*)\b"
+)
+
+
+def _refused(value: str, match: re.Match[str]) -> bool:
+    return bool(
+        _REJECT_BEFORE.search(value[max(0, match.start() - 55) : match.start()])
+        or _REJECT_AFTER.search(value[match.end() : match.end() + 40])
+    )
 
 
 def other_practices(value: str) -> tuple[str, ...]:
     """An excluded method must not become a second choice on the forecast screen."""
+    declined = declined_practices(value)
     return tuple(
         key
         for key, (_, pattern) in _ALTERNATIVES.items()
-        if any(
-            not _REJECT_BEFORE.search(value[max(0, match.start() - 55) : match.start()])
-            and not _REJECT_AFTER.search(value[match.end() : match.end() + 40])
-            for match in pattern.finditer(value)
-        )
+        if key not in declined and pattern.search(value)
     )
+
+
+def declined_practices(question: str) -> set[str]:
+    """Keep explicit exclusions available after inferring a topic or resuming a draft."""
+    value = " ".join(question.casefold().split())
+    declined = {
+        key
+        for key, (_, pattern) in _ALTERNATIVES.items()
+        if any(_refused(value, match) for match in pattern.finditer(value))
+    }
+    if _EXCLUDED.search(value) and not _EXPLICIT.search(_EXCLUDED.sub(" ", value)):
+        declined.add("astro")
+    return declined
 
 
 def _sign_forecast(value: str) -> bool:

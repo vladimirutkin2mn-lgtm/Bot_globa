@@ -6,7 +6,12 @@ import re
 from dataclasses import dataclass
 
 from app.bot.horoscope_flow import HOROSCOPE_FLOW
-from app.bot.horoscope_question import ASK_SCOPE, astrology_scope, other_practices
+from app.bot.horoscope_question import (
+    ASK_SCOPE,
+    astrology_scope,
+    declined_practices,
+    other_practices,
+)
 from app.bot.persona_flow import ReadingFlow
 from app.bot.persona_flows import LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW, TAROT_FLOW
 from app.domain.love_oracle import asks_about_invitation, has_contact_boundary
@@ -218,6 +223,14 @@ def route_from_clarification(question: str, mode: str) -> RouteChoice | None:
 def choose_route(question: str) -> RouteChoice:
     """Decide both the next screen and the topic from the same input, once."""
     value = _NEGATED_TOPIC.sub(" ", _normalized(question))
+    choice = _infer_route(value)
+    if choice.flow is TAROT_FLOW and "tarot" in declined_practices(value):
+        # A work/decision topic alone never authorizes a declined spread.
+        return RouteChoice(MYSTICAL_PSYCHOLOGIST_FLOW, _reflection_topic(value), clarify=True)
+    return choice
+
+
+def _infer_route(value: str) -> RouteChoice:
     if scope := astrology_scope(value):
         return RouteChoice(HOROSCOPE_FLOW, scope, scope == ASK_SCOPE)
     requested = other_practices(value)

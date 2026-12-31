@@ -23,6 +23,7 @@ from app.bot.horoscope_question import (
     SCOPE_PREFIX,
     SCOPES,
     ask_scope,
+    declined_practices,
     period_reply,
 )
 from app.bot.love_intake import (
@@ -366,13 +367,15 @@ async def choose_personal_route(
     data = await state.get_data()
     mode, _, token = (callback.data or "").removeprefix(_ROUTE_PREFIX).partition(":")
     # Only drafts created before per-question buttons can have no token.
-    if token != data.get(_ROUTE_KEY, ""):
+    question = data.get(PENDING_QUESTION_KEY)
+    if token != data.get(_ROUTE_KEY, "") or (
+        isinstance(question, str) and mode not in _route_options(question)
+    ):
         await callback.answer("Эта кнопка уже неактуальна.")
         return
     await callback.answer()
     if not isinstance(callback.message, Message):
         return
-    question = data.get(PENDING_QUESTION_KEY)
     if (
         await state.get_state() != IntakeStates.waiting_for_conversation.state
         or SCOPE_CHOICE_KEY in data
@@ -390,6 +393,9 @@ async def choose_personal_route(
             reply_markup=_question_keyboard(),
             state=state,
         )
+        return
+    if mode == "astro":
+        await ask_scope(callback.message, state, question, chosen=True)
         return
     choice = route_from_clarification(question, mode)
     if choice is None:
@@ -426,7 +432,10 @@ async def choose_forecast_scope(
         or token != data.get(SCOPE_CHOICE_KEY)
         or not isinstance(question, str)
         or not isinstance(alternatives, list)
-        or (topic not in SCOPES and topic not in alternatives)
+        or (
+            topic not in SCOPES
+            and (topic not in alternatives or topic in declined_practices(question))
+        )
     ):
         await callback.answer("Эта кнопка уже неактуальна.")
         return
@@ -603,16 +612,22 @@ async def _continue_pending_question(
                 question,
             )
         return
-    if mode == "auto" and needs_route_clarification(question):
+    if mode == "auto" and choice.clarify:
         await state.set_data({PENDING_QUESTION_KEY: question, DIRECT_MODE_KEY: "auto"})
         await state.set_state(IntakeStates.waiting_for_conversation)
         token = consent.new_prompt_id()
         await state.update_data({_ROUTE_KEY: token})
+        options = _route_options(question)
+        prompt = ROUTE_CLARIFICATION
+        if not options:
+            prompt = "Других практик пока нет. Можно изменить вопрос или вернуться в меню."
+        elif "work" not in options:
+            prompt = "Как разобрать ваш вопрос? Повторять его не нужно."
         await show_screen(
             message,
             Scene.QUESTION,
-            ROUTE_CLARIFICATION,
-            reply_markup=_route_clarification_keyboard(token),
+            prompt,
+            reply_markup=_route_clarification_keyboard(token, options),
             state=state,
         )
         return
@@ -746,30 +761,31 @@ def _consent_keyboard(action: str) -> InlineKeyboardMarkup:
     )
 
 
-def _route_clarification_keyboard(token: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="💞 Личные отношения",
-                    callback_data=f"{_ROUTE_PREFIX}love:{token}",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="🌙 О себе и состоянии",
-                    callback_data=f"{_ROUTE_PREFIX}reflection:{token}",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="🧭 Работа или выбор",
-                    callback_data=f"{_ROUTE_PREFIX}work:{token}",
-                )
-            ],
-            [InlineKeyboardButton(text="← В главное меню", callback_data="menu:home")],
-        ]
-    )
+def _route_options(question: str) -> dict[str, str]:
+    """Validate resumed callbacks against the same choices as the visible keyboard."""
+    declined = declined_practices(question)
+    if "tarot" in declined:
+        options = {
+            "reflection": "🌙 Внутренний разбор",
+            "love": "💞 Любовный оракул",
+            "astro": "🪐 Личный гороскоп",
+        }
+    else:
+        options = {
+            "love": "💞 Личные отношения",
+            "reflection": "🌙 О себе и состоянии",
+            "work": "🧭 Работа или выбор",
+        }
+    return {mode: label for mode, label in options.items() if mode not in declined}
+
+
+def _route_clarification_keyboard(token: str, options: dict[str, str]) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text=label, callback_data=f"{_ROUTE_PREFIX}{mode}:{token}")]
+        for mode, label in options.items()
+    ]
+    rows.append([InlineKeyboardButton(text="← В главное меню", callback_data="menu:home")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _question_keyboard() -> InlineKeyboardMarkup:
