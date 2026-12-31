@@ -40,6 +40,14 @@ class ProductSource(StrEnum):
     UNATTRIBUTED = "unattributed"
 
 
+class QuestionOrigin(StrEnum):
+    """Evidence from the current personal question, independent of acquisition."""
+
+    DIRECT = "direct"
+    DAILY = "daily"
+    UNKNOWN = "unknown"
+
+
 class UnlockKind(StrEnum):
     EXISTING_CREDIT = "existing_credit"
     NEW_PURCHASE = "new_purchase"
@@ -93,7 +101,7 @@ _COMMON = frozenset(
 )
 _EVENT_PROPERTIES: dict[str, frozenset[str]] = {
     ProductFunnelEvent.ENTRY.value: _COMMON,
-    ProductFunnelEvent.QUESTION_ACCEPTED.value: _COMMON,
+    ProductFunnelEvent.QUESTION_ACCEPTED.value: _COMMON | {"intake_origin"},
     ProductFunnelEvent.FREE_ANSWER_READY.value: _COMMON | {"latency_ms"},
     ProductFunnelEvent.FREE_ANSWER_DELIVERED.value: _COMMON
     | {"delivery_status", "preview_variant"},
@@ -217,6 +225,15 @@ def validate_numa_product_event(event: str, properties: Mapping[str, str] | None
     if supplied.get("flow") not in {value.value for value in ProductFlow}:
         raise ProductAnalyticsContractError
     if supplied.get("source") not in {value.value for value in ProductSource}:
+        raise ProductAnalyticsContractError
+    if "intake_origin" in supplied and (
+        supplied["flow"] != ProductFlow.PERSONAL.value
+        or supplied["intake_origin"] not in tuple(origin.value for origin in QuestionOrigin)
+        or (
+            supplied["intake_origin"] == QuestionOrigin.DAILY.value
+            and supplied["scenario_version"] != "astrologer_v1"
+        )
+    ):
         raise ProductAnalyticsContractError
     if "preview_variant" in supplied and (
         supplied["flow"] != ProductFlow.PERSONAL.value

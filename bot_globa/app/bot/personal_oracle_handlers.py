@@ -33,6 +33,7 @@ from app.bot.love_intake import (
     answer_love_hint,
     love_input_hint,
 )
+from app.bot.numa_runtime_analytics import typed_question
 from app.bot.persona_flow import QUESTION_LIMIT, PersonaFlow
 from app.bot.persona_flows import LOVE_ORACLE_FLOW, MYSTICAL_PSYCHOLOGIST_FLOW, REFLECTION_HINT
 from app.bot.persona_handlers import PersonaReadingHandlers, PersonaReadings
@@ -55,11 +56,13 @@ from app.bot.reading_return import (
     ReadingReturnFilter,
     offer_reading_return,
 )
+from app.bot.reading_share_handlers import SHARE_INTAKE_KEY
 from app.bot.safety_intake import SafetyIntake, state_name
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.bot.states import DIRECT_MODE_KEY, IntakeStates, OnboardingStates
 from app.providers.analytics import OracleProductEvent
+from app.providers.numa_product_analytics import QuestionOrigin
 from app.services.birth_profile import BirthProfileService
 from app.services.onboarding import OnboardingService, TelegramIdentity
 from app.services.oracle_product_analytics import OracleProductAnalytics
@@ -562,18 +565,25 @@ async def receive_personal_question(
             message, message.from_user.id, state, onboarding, horoscope_questions, topic, pending
         )
         return
-    await _continue_pending_question(
-        message,
-        message.from_user.id,
-        question,
-        mode,
-        state,
-        onboarding,
-        persona_readings,
-        oracle_analytics,
-        horoscope_questions,
-        privacy_retention_days,
+    # Resumed prompts and referrals may have reached the same input by other routes.
+    direct = (
+        (data.get(HOME_QUESTION) is True or raw_mode == mode)
+        and SHARE_INTAKE_KEY not in data
+        and PENDING_QUESTION_KEY not in data
     )
+    with typed_question(message, QuestionOrigin.DIRECT if direct else QuestionOrigin.UNKNOWN):
+        await _continue_pending_question(
+            message,
+            message.from_user.id,
+            question,
+            mode,
+            state,
+            onboarding,
+            persona_readings,
+            oracle_analytics,
+            horoscope_questions,
+            privacy_retention_days,
+        )
 
 
 async def _continue_pending_question(

@@ -21,6 +21,7 @@ from app.bot.home_question import accepts_question, show_home
 from app.bot.keyboards import products_keyboard
 from app.bot.love_intake import answer_love_hint, love_input_hint
 from app.bot.memory_keyboards import memory_disabled_keyboard
+from app.bot.numa_runtime_analytics import typed_question
 from app.bot.persona_flow import (
     CONTEXT_LIMIT,
     INVALID_TEXT,
@@ -44,7 +45,7 @@ from app.bot.reading_renderer import (
 from app.bot.reading_return import mark_reading_displayed
 from app.bot.reading_story_context import continuation_story_id, target_story_keyboard
 from app.bot.reading_unlock_guard import mark_full_delivered
-from app.bot.reading_update import UPDATE_SOURCE, prompt_for_change
+from app.bot.reading_update import UPDATE_SOURCE, prompt_for_change, update_source
 from app.bot.scene_media import Scene, answer_scene
 from app.bot.screen import forget_screen, show_screen, show_thinking
 from app.bot.states import DIRECT_MODE_KEY, IntakeStates
@@ -54,6 +55,7 @@ from app.domain.billing import BillingCatalog
 from app.domain.conversion_experiment import FreePreviewVariant
 from app.domain.reading_checkout_resume import ReadingCheckoutTarget
 from app.providers.analytics import OracleProductEvent
+from app.providers.numa_product_analytics import QuestionOrigin
 from app.services.monetized_reading import MonetizedReadingStatus
 from app.services.numa_reading_funnel_signal import (
     record_free_answer_delivered,
@@ -335,16 +337,26 @@ class PersonaReadingHandlers:
         if self._flow.namespace == "psy" and not accepts_question(message, home=False):
             await message.answer(REFLECTION_HINT)
             return
-        await state.update_data(question=text)
-        await self._generate_new(
-            message,
-            message.from_user.id,
-            state,
-            onboarding,
-            persona_readings,
-            context=None,
-            continuation_reading_id=continuation_reading_id,
+        data = await state.update_data(question=text)
+        # The same general Tarot callback also lives in Daily's secondary menu.
+        ambiguous = (
+            self._flow.namespace == "tarot"
+            and data.get("topic") == "general_forecast"
+            and update_source(data) is None
+            and continuation_story_id(data) is None
         )
+        with typed_question(
+            message, QuestionOrigin.UNKNOWN if ambiguous else QuestionOrigin.DIRECT
+        ):
+            await self._generate_new(
+                message,
+                message.from_user.id,
+                state,
+                onboarding,
+                persona_readings,
+                context=None,
+                continuation_reading_id=continuation_reading_id,
+            )
 
     async def receive_context(
         self,
