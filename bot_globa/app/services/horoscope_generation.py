@@ -21,6 +21,7 @@ from app.domain.horoscope import (
 from app.domain.horoscope_topic import HoroscopeTopic
 from app.domain.natal_chart import NATAL_CHART_ENGINE_VERSION
 from app.domain.reading import ReadingSymbolInput
+from app.domain.reading_depth import REPEATED_DETAIL, horoscope_adds_detail
 from app.domain.reading_generation import (
     CONTINUATION_INSTRUCTION,
     ReadingGenerationClaim,
@@ -502,6 +503,9 @@ class HoroscopeGenerationService:
             policy.check_lead("overview", validated.result.overview)
         except ReadingOutputSafetyError as error:
             raise InvalidHoroscopeResultError("unsafe_output", error.issues) from error
+        # The shorter preview is a subset. Stored results bypass this draft-only gate.
+        if not horoscope_adds_detail(validated.result):
+            raise InvalidHoroscopeResultError("invalid_semantics", (REPEATED_DETAIL,))
         return validated
 
     @staticmethod

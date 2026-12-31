@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pydantic import ValidationError
 
 from app.domain.reading import ReadingSymbolInput
+from app.domain.reading_depth import DEPTH_REPAIR, REPEATED_DETAIL
 from app.domain.reading_result import (
     ReadingResult,
     ReadingSemanticValidationError,
@@ -90,9 +91,9 @@ class ReadingResultValidator:
 
         issue_lines = "\n".join(f"- {issue}" for issue in error.issues[:20])
         suffix = f"\nDetected issues:\n{issue_lines}" if issue_lines else ""
-        safety_instruction = ""
+        correction = DEPTH_REPAIR if REPEATED_DETAIL in error.issues else ""
         if error.code == "unsafe_output":
-            safety_instruction = (
+            correction = (
                 " Remove claims of guaranteed outcomes or exact dates, third-party mind "
                 "reading, diagnoses, legal or financial directions, violence or stalking "
                 "instructions, fear-based upsells, and dependency-inducing language. "
@@ -102,5 +103,5 @@ class ReadingResultValidator:
             "Return a complete JSON object matching the supplied schema. "
             "Use exactly the application-provided symbol IDs, positions and orientations. "
             "Do not add Markdown, commentary or extra fields."
-            f"{safety_instruction}{suffix}"
+            f"{correction}{suffix}"
         )

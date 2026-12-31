@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from app.bot.conversion_hooks import ConversionHookCopy, render_grounded_hook
+from app.bot.conversion_hooks import REPEATED_OFFER, ConversionHookCopy, render_grounded_hook
 from app.bot.reading_renderer import NO_CONTACT_OFFER, chunk_text
 from app.bot.reading_session import session_display
 from app.bot.typography import quote
@@ -15,9 +15,8 @@ from app.domain.horoscope import (
     HoroscopeLimitation,
 )
 from app.domain.love_oracle import advises_no_contact
+from app.domain.reading_depth import PREVIEW_INTERPRETATIONS, adds_text, horoscope_adds_detail
 from app.services.reading_session import ReadingSession
-
-PREVIEW_INTERPRETATIONS = 2
 
 ASTROLOGY_HOOK = ConversionHookCopy(
     branch_title="Один из возможных сценариев",
@@ -27,15 +26,28 @@ ASTROLOGY_HOOK = ConversionHookCopy(
 )
 
 
-def _preview_offer(result: AstrologyReadingResult, visible: int) -> str:
+def _preview_offer(result: AstrologyReadingResult, *, micro: bool) -> str:
+    has_detail = horoscope_adds_detail(result, micro=micro)
     if advises_no_contact(result.overview):
-        return NO_CONTACT_OFFER
+        return NO_CONTACT_OFFER if has_detail else REPEATED_OFFER
+    visible = 1 if micro else PREVIEW_INTERPRETATIONS
     # Interpretations can reference the same facts, so never promise extra facts.
     remaining = len(result.interpretations) - visible
     details: tuple[str, ...] = ()
     if remaining > 0:
         details = ("ещё одно толкование" if remaining == 1 else "остальные толкования",)
-    return render_grounded_hook(result.possible_scenarios, ASTROLOGY_HOOK, details=details)
+    return render_grounded_hook(
+        result.possible_scenarios,
+        ASTROLOGY_HOOK,
+        details=details,
+        has_detail=has_detail,
+        show_scenario=adds_text(
+            result.possible_scenarios[0].scenario,
+            result.overview,
+            *(item.text for item in result.interpretations[:visible]),
+            *(() if micro else result.themes),
+        ),
+    )
 
 
 _BODY_LABELS = {
@@ -151,10 +163,11 @@ class HoroscopeRenderer:
         lines = [f"<b>{quote(result.title)}</b>", *self._period(facts), "", quote(result.overview)]
         lines.extend(("", "<b>Расчётные опоры:</b>"))
         lines.extend(self._interpretation_lines(result, labels, limit=PREVIEW_INTERPRETATIONS))
-        if result.themes:
+        themes = [theme for theme in result.themes if adds_text(theme, result.overview)]
+        if themes:
             lines.extend(("", "<b>Темы:</b>"))
-            lines.extend(f"• {quote(theme)}" for theme in result.themes)
-        lines.extend(("", _preview_offer(result, PREVIEW_INTERPRETATIONS)))
+            lines.extend(f"• {quote(theme)}" for theme in themes)
+        lines.extend(("", _preview_offer(result, micro=False)))
         lines.extend(self._closing_lines(result))
         return RenderedHoroscope(
             text="\n".join(lines),
@@ -178,7 +191,7 @@ class HoroscopeRenderer:
         interpretations = self._interpretation_lines(result, labels, limit=1)
         if interpretations:
             lines.extend(("", "<b>Одна расчётная опора:</b>", *interpretations))
-        lines.extend(("", _preview_offer(result, len(interpretations))))
+        lines.extend(("", _preview_offer(result, micro=True)))
         lines.extend(self._closing_lines(result))
         return RenderedHoroscope(
             text="\n".join(lines),

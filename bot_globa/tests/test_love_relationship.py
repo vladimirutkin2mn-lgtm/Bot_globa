@@ -71,7 +71,8 @@ def test_same_result_has_a_clear_reading_of_the_signals_without_unlocking_extra_
     for sample in (complete, baseline, full):
         assert sample.count(UNKNOWN) == 1 and result.opening in sample
     for sample in (baseline, micro):
-        assert SIGNAL in sample and SCENARIO in sample and STEP not in sample
+        assert result.opening in sample and SCENARIO in sample and STEP not in sample
+    assert SIGNAL in baseline and SIGNAL not in micro
     for sample in (complete, baseline, micro):
         assert CONDITION not in sample
     assert STEP in complete and SCENARIO not in complete

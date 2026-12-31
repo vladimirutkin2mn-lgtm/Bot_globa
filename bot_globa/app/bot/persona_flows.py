@@ -221,6 +221,7 @@ MYSTICAL_PSYCHOLOGIST_FLOW = PersonaFlow(
         preview_title="Внутренний разбор",
         preview_theme_title="Возможное объяснение",
         micro_opening_title="Возможное объяснение",
+        plain_preview_limit="По такому описанию нельзя поставить диагноз.",
         show_uncertainty=True,
         drawn_symbols_title="Опоры рефлексии:",
         result_symbols_title="Разбор по частям:",
