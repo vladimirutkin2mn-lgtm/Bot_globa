@@ -13,9 +13,20 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from app.bot.public_share_handlers import (
+    DAILY_SHARE_CAMPAIGN,
+    DAILY_SHARE_SCENARIO,
+    PERSONAL_SHARE_CAMPAIGN,
+    _track_recipient_entry,
+    _track_share_intent,
+)
+from app.bot.reading_share_handlers import SHARE_RENDERER_VERSION
 from app.db.analytics import AnalyticsEvent
 from app.db.base import Base
+from app.providers.analytics_postgres import PostgresAnalyticsClient
+from app.providers.numa_product_analytics import ProductFlow, ProductSource
 from app.services.numa_decision_report import numa_decision_report
+from app.services.numa_product_analytics import NumaProductAnalytics
 
 pytestmark = pytest.mark.postgres
 
@@ -201,7 +212,8 @@ async def test_report_segments_real_traffic_and_attributes_feedback(
     share_row = next(row for row in report if row.source == "shared_insight")
     assert share_row.share_intents == 1
     assert share_row.recipient_entries == 1
-    assert share_row.share_recipient_rate == 1.0
+    # Even matching source labels in synthetic data cannot establish a delivery.
+    assert share_row.share_recipient_rate is None
 
 
 async def test_report_rejects_an_inverted_window(
@@ -256,3 +268,40 @@ async def test_preview_users_need_an_explicit_matching_delivery_in_the_same_segm
     assert report.free_answers_delivered == 4
     assert report.preview_exposed_users == 1
     assert report.preview_assignment_mismatches == 1
+
+
+async def test_real_share_routes_do_not_imply_a_conversion_rate(
+    report_postgres: tuple[AsyncEngine, async_sessionmaker[AsyncSession]],
+) -> None:
+    _, sessions = report_postgres
+    analytics = NumaProductAnalytics(PostgresAnalyticsClient(sessions))
+    sender, recipient = uuid4(), uuid4()
+    start = datetime.now(UTC) - timedelta(minutes=1)
+    for _ in range(2):
+        await _track_share_intent(analytics, sender, "Общая тема дня")
+        await _track_recipient_entry(
+            analytics,
+            recipient,
+            flow=ProductFlow.DAILY,
+            source=ProductSource.SHARED_DAILY,
+            scenario_version=DAILY_SHARE_SCENARIO,
+            campaign_code=DAILY_SHARE_CAMPAIGN,
+        )
+    await _track_recipient_entry(
+        analytics,
+        recipient,
+        flow=ProductFlow.PERSONAL,
+        source=ProductSource.SHARED_INSIGHT,
+        scenario_version=SHARE_RENDERER_VERSION,
+        campaign_code=PERSONAL_SHARE_CAMPAIGN,
+    )
+    async with sessions() as session:
+        report = await numa_decision_report(
+            session, start_at=start, end_at=datetime.now(UTC) + timedelta(minutes=1)
+        )
+    assert {row.source: (row.share_intents, row.recipient_entries) for row in report} == {
+        "daily_horoscope": (1, 0),
+        "shared_daily": (0, 1),
+        "shared_insight": (0, 1),
+    }
+    assert all(row.share_recipient_rate is None for row in report)
