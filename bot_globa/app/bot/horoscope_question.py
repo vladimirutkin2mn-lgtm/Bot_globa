@@ -20,8 +20,19 @@ ASK_SCOPE = "ask_scope"
 
 # A calendar word, zodiac sign or mention of an astrologer's job alone is not a request.
 _NATAL = r"(?:натальн\w* карт\w*|наталк\w*|карт\w* рождения|асцендент\w*)"
+# A personal forecast can also be a Tarot spread. Require an astrological
+# cue or an explicit comparison before offering the calendar.
+_PERSONAL_FORECAST = (
+    r"(?:личный|персональный) прогноз"
+    r"(?: на (?:(?:этот|эту) )?(?:сегодня|день|неделю|месяц))?"
+)
+_FORECAST_CHOICE = re.compile(
+    rf"\b(?:таро,? (?:или|либо) {_PERSONAL_FORECAST}|"
+    rf"{_PERSONAL_FORECAST},? (?:или|либо) таро)\b"
+)
 _ASTRO = (
     rf"(?:{_NATAL}|гороскоп\w*|астропрогноз\w*|"
+    rf"{_PERSONAL_FORECAST} по зв[её]здам|"
     r"зв[её]зды по (?:моей )?дате рождения|"
     r"астрологическ\w* (?:прогноз|разбор|карт)\w*|астрологи[яию]|"
     r"соляр(?:а|е|ом)?|(?:мои|личн\w*|планетарн\w*) транзит\w*|"
@@ -104,18 +115,22 @@ _ALTERNATIVES = {
 _REJECT_BEFORE = re.compile(
     r"\b(?:без|вместо|отказываюсь от|никак(?:ого|их)|не(?: хочу| нужно| надо| нужен| нужна|"
     r" нужны| по| на| через| надо мне| интересует| предлагай(?:те)?| используй(?:те)?)?)"
-    r"(?: (?:мне|больше|никак\w*|гада(?:й|йте|ть)(?: на)?|гадан\w* на|"
+    r"(?: (?:мне|больше|сейчас|никак\w*|гада(?:й|йте|ть)(?: на)?|гадан\w* на|"
     r"(?:разбор|расклад)\w*(?: на)?|карт\w*))? $"
 )
 _REJECT_AFTER = re.compile(
-    r"^ (?:(?:мне|я|меня) )?(?:больше )?не (?:нуж\w*|хочу|надо|интерес\w*)\b"
+    r"^ (?:(?:мне|я|меня) )?(?:больше )?не "
+    r"(?:нуж\w*|хочу|надо|интерес\w*|предлагай(?:те)?|используй(?:те)?)\b"
 )
 
 
 def _refused(value: str, match: re.Match[str]) -> bool:
+    before = value[max(0, match.start() - 55) : match.start()]
+    after = value[match.end() : match.end() + 40]
     return bool(
-        _REJECT_BEFORE.search(value[max(0, match.start() - 55) : match.start()])
-        or _REJECT_AFTER.search(value[match.end() : match.end() + 40])
+        _REJECT_BEFORE.search(before)
+        or _REJECT_AFTER.search(after)
+        or (re.search(r"\bот $", before) and re.match(r" (?:я )?отказываюсь\b", after))
     )
 
 
@@ -179,6 +194,8 @@ def astrology_scope(value: str, *, chosen: bool = False) -> str | None:
     # Remove only the refused method. Another method in the same sentence can be wanted.
     value = _EXCLUDED.sub(" ", value)
     if not chosen and _sign_forecast(value):
+        return ASK_SCOPE
+    if not chosen and _FORECAST_CHOICE.search(value) and "tarot" in other_practices(value):
         return ASK_SCOPE
     if not chosen and (not _EXPLICIT.search(value) or _MENTION.search(value)):
         return None

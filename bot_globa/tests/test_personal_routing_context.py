@@ -221,3 +221,63 @@ def test_declined_tarot_is_never_the_automatic_fallback(question: str) -> None:
     choice = choose_route(question)
     assert choice.clarify
     assert choice.flow.namespace != "tarot"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Не хочу сейчас Таро. Как мне решиться на увольнение?",
+        "От Таро отказываюсь. Как объяснить коллеге, что не могу выйти вместо него?",
+        "От расклада я отказываюсь. Стоит ли переезжать?",
+    ],
+)
+def test_refusal_with_changed_word_order_prevents_a_spread(question: str) -> None:
+    assert other_practices(question.casefold()) == ()
+    assert choose_route(question).clarify
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Личный гороскоп на неделю, пожалуйста. Таро не предлагай.",
+        "Таро мне не нужно. Дай личный прогноз на неделю по звёздам.",
+        "Таро не предлагайте. Нужен персональный прогноз на эту неделю по звездам.",
+    ],
+)
+def test_declined_tarot_does_not_delay_a_personal_forecast(question: str) -> None:
+    choice = choose_route(question)
+    assert (choice.flow.namespace, choice.topic, choice.clarify) == (
+        "astro",
+        "week_forecast",
+        False,
+    )
+    assert other_practices(question.casefold()) == ()
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Таро или личный прогноз на неделю? Не хочу ошибиться с выбором.",
+        "Личный прогноз на неделю или Таро? Не хочу менять работу.",
+    ],
+)
+def test_forecast_comparison_is_not_a_refusal(question: str) -> None:
+    choice = choose_route(question)
+    assert choice.topic == "ask_scope" and choice.clarify
+    assert other_practices(question.casefold()) == ("tarot",)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Хочу прогноз на неделю",
+        "Дай личный прогноз на неделю по Таро.",
+        "Хочу Таро. Не хочу сейчас менять работу.",
+        "Хочу Таро. От повышения отказываюсь, что дальше?",
+        "Таро. Не предлагай мне увольняться.",
+        "Не хочу личный прогноз на неделю по звёздам, хочу Таро.",
+    ],
+)
+def test_other_refusals_and_a_period_alone_do_not_replace_tarot(question: str) -> None:
+    choice = choose_route(question)
+    assert choice.flow.namespace == "tarot" and not choice.clarify

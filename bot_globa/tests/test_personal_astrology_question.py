@@ -14,6 +14,7 @@ from app.bot.horoscope_flow import HOROSCOPE_FLOW
 from app.bot.horoscope_handlers import HoroscopeHandlers, HoroscopeQuestionServices
 from app.bot.love_intake import PRIVACY_HINT
 from app.bot.persona_flows import LOVE_ORACLE_FLOW, TAROT_FLOW
+from app.bot.persona_handlers import PersonaReadingHandlers
 from app.bot.reading_safety_middleware import ReadingSafetyHandoffMiddleware
 from app.bot.reading_story_context import STORY_CONTINUATION_ID_KEY
 from app.bot.states import HoroscopeStates, IntakeStates, OnboardingStates
@@ -562,9 +563,7 @@ async def test_old_forecast_options_cannot_restore_a_declined_practice(
         # The old release offered Tarot even though the saved question excluded it.
         question = "Таро я не хочу, составь мне личный гороскоп на эту неделю"
         await chat.state.update_data({oracle.PENDING_QUESTION_KEY: question})
-    with patch.object(
-        oracle.PersonaReadingHandlers, "_generate_new", new_callable=AsyncMock
-    ) as gen:
+    with patch.object(PersonaReadingHandlers, "_generate_new", new_callable=AsyncMock) as gen:
         for _ in range(2):
             await oracle.choose_forecast_scope(
                 _click(action), chat.state, chat.onboarding, services, {}
