@@ -20,7 +20,7 @@ def test_v7_action_language_is_recognized_by_benchmark() -> None:
     assert metrics.actionable_ratio == 1.0
 
 
-def test_autoresearch_candidate_starts_from_production_v8_copy() -> None:
+def test_autoresearch_candidate_starts_from_production_v9_copy() -> None:
     forecast_date = date(2026, 9, 1)
     candidate = build_candidate_daily_horoscope(forecast_date)
     production = build_editorial_daily_horoscope(forecast_date)
@@ -30,7 +30,7 @@ def test_autoresearch_candidate_starts_from_production_v8_copy() -> None:
     assert candidate.sky_digest == production.sky_digest
 
 
-def test_autoresearch_v8_baseline_passes_sample_product_gates() -> None:
+def test_autoresearch_v9_baseline_passes_sample_product_gates() -> None:
     evaluation = evaluate_builder(build_editorial_daily_horoscope, days=14)
 
     assert evaluation.gates_passed

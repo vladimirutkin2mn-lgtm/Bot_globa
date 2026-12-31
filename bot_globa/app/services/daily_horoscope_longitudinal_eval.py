@@ -27,7 +27,8 @@ class SignLongitudinalMetrics:
     @property
     def passes(self) -> bool:
         return (
-            self.exact_duplicate_ratio == 0
+            self.sample_days >= 2
+            and self.exact_duplicate_ratio == 0
             and self.repeated_opening_ratio <= 0.10
             and self.repeated_action_ratio <= 0.15
             and self.max_adjacent_similarity < 0.72
@@ -39,7 +40,10 @@ def evaluate_longitudinal_daily(
 ) -> tuple[SignLongitudinalMetrics, ...]:
     """Answer the product question: what did each sign receive across recent days?"""
 
-    ordered = tuple(sorted(snapshots, key=lambda item: item.forecast_date))
+    by_date = {item.forecast_date: item for item in snapshots}
+    if len(by_date) != len(snapshots):
+        raise ValueError("expected one daily snapshot per calendar date")
+    ordered = tuple(by_date[day] for day in sorted(by_date))
     return tuple(_evaluate_sign(ordered, sign) for sign in ZodiacSign)
 
 
@@ -80,12 +84,12 @@ def _normalize(text: str) -> str:
 
 
 def _opening(text: str) -> str:
-    return _SENTENCE_RE.split(text, maxsplit=1)[0]
+    return _SENTENCE_RE.split(text, maxsplit=1)[0].partition(" — ")[0]
 
 
 def _action(text: str) -> str:
     parts = [part.strip() for part in _SENTENCE_RE.split(text) if part.strip()]
-    return parts[-1] if parts else text
+    return (parts[-1] if parts else text).rsplit(" — ", 1)[-1]
 
 
 def _jaccard(left: str, right: str) -> float:

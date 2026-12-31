@@ -22,7 +22,11 @@ def test_daily_editorial_library_is_compact_distinct_and_covers_every_topic() ->
     assert all(";" not in story and ":" not in story for story in stories)
     assert all(len(story) <= MAX_EDITORIAL_STORY_CHARS for story in stories)
     assert all(6 <= len(story.split()) <= 13 for story in stories)
-    assert all(" — " in story and story.endswith(".") for story in stories)
+    assert all(story.endswith(".") for story in stories)
+    for pool in STORIES.values():
+        assert any(" — " in story for story in pool)
+        assert any("? " in story for story in pool)
+        assert any(" — " not in story and "?" not in story for story in pool)
 
 
 def test_rendered_daily_horoscope_never_uses_semicolons() -> None:

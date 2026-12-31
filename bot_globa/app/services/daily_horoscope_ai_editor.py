@@ -20,6 +20,7 @@ from app.prompts.daily_horoscope_editor import (
     load_daily_horoscope_editor_prompts,
 )
 from app.providers.llm.base import LLMClient, LLMRequest
+from app.services.daily_horoscope_publication import fits_daily_message
 from app.services.daily_sky import (
     DailyHoroscopeSnapshot,
     DailySignForecast,
@@ -35,7 +36,11 @@ _MIN_TEXT = 70
 _MAX_TEXT = 600
 _TOKEN_RE = re.compile(r"[а-яёa-z0-9]+", re.IGNORECASE)
 _CERTAINTY_RE = re.compile(
-    r"\b(точно|обязательно|гарантирован\w*|неизбежн\w*|произойд[её]т|случится)\b",
+    r"\b(?:точно|обязательно|гарантирован\w*|неизбежн\w*|произойд[её]т|случится|"
+    r"(?:бывш\w*|партн[её]р\w*|он|она) (?:\w+ ){0,3}верн[её]тся|"
+    r"верн[её]тся (?:к вам|в вашу жизнь)|"
+    r"(?:получите|заработаете|вас (?:жд[её]т|ожидает)) (?:\w+ ){0,3}"
+    r"(?:прибыль|выигрыш|богатство|доход|деньги))\b",
     re.IGNORECASE,
 )
 _ASTROLOGY_TERMS = (
@@ -85,7 +90,11 @@ class DailyHoroscopeAIEditor:
         history: Iterable[DailyHoroscopeSnapshot] = (),
     ) -> DailyHoroscopeSnapshot:
         base = build_daily_horoscope(forecast_date)
-        recent = tuple(history)
+        recent = tuple(
+            item
+            for item in history
+            if 0 < (forecast_date - item.forecast_date).days <= _HISTORY_DAYS
+        )
         prompts = load_daily_horoscope_editor_prompts(DAILY_HOROSCOPE_EDITOR_PROMPT_VERSION)
         facts = {
             "forecast_date": forecast_date.isoformat(),
@@ -138,19 +147,32 @@ class DailyHoroscopeAIEditor:
         if actual != expected:
             raise DailyHoroscopeAIEditorError("daily AI editor changed canonical zodiac order")
         texts = [self._clean(item.text) for item in draft.signs]
-        if len(set(texts)) != len(texts):
+        normalized = {self._normalize(text) for text in texts}
+        if any(len(text) < _MIN_TEXT for text in texts) or "" in normalized:
+            raise DailyHoroscopeAIEditorError("daily AI editor returned empty or short copy")
+        if len(normalized) != len(texts):
             raise DailyHoroscopeAIEditorError("daily AI editor duplicated texts inside one day")
+
+        # Only identical, substantive instructions count, not a shared verb.
+        actions = [self._normalize(self._action(text)) for text in texts]
+        substantive = [action for action in actions if len(action.split()) >= 4]
+        if len(set(substantive)) != len(substantive):
+            raise DailyHoroscopeAIEditorError("daily AI editor reused the same closing advice")
 
         all_source = " ".join((base.theme, *(item.text for item in base.signs)))
         clean_theme = self._clean(draft.theme)
+        if len(clean_theme) < 20 or not self._normalize(clean_theme):
+            raise DailyHoroscopeAIEditorError("daily AI editor returned an empty or short theme")
         self._reject_unsupported_claims(clean_theme, all_source)
 
         recent_by_sign: dict[ZodiacSign, list[str]] = {sign: [] for sign in ZodiacSign}
-        cutoff = base.forecast_date.toordinal() - _HISTORY_DAYS
         for snapshot in history:
-            if snapshot.forecast_date.toordinal() < cutoff:
+            age = (base.forecast_date - snapshot.forecast_date).days
+            if not 0 < age <= _HISTORY_DAYS:
                 continue
             for forecast in snapshot.signs:
+                if age <= 7 and self._normalize(forecast.text) in normalized:
+                    raise DailyHoroscopeAIEditorError("daily AI editor reused a recent public line")
                 recent_by_sign[forecast.sign].append(forecast.text)
 
         forecasts: list[DailySignForecast] = []
@@ -161,7 +183,7 @@ class DailyHoroscopeAIEditor:
             self._reject_repetition(text, recent_by_sign[source.sign])
             forecasts.append(DailySignForecast(source.sign, text))
 
-        return DailyHoroscopeSnapshot(
+        result = DailyHoroscopeSnapshot(
             forecast_date=base.forecast_date,
             sky_digest=base.sky_digest,
             theme=publication_theme(base, clean_theme, history),
@@ -169,6 +191,9 @@ class DailyHoroscopeAIEditor:
             sky_version=base.sky_version,
             methodology_version=DAILY_AI_METHOD_VERSION,
         )
+        if not fits_daily_message(result):
+            raise DailyHoroscopeAIEditorError("daily AI issue exceeds the delivery limit")
+        return result
 
     @staticmethod
     def _reject_unsupported_claims(candidate: str, source: str) -> None:
@@ -206,7 +231,7 @@ class DailyHoroscopeAIEditor:
 
     @staticmethod
     def _normalize(text: str) -> str:
-        return " ".join(_TOKEN_RE.findall(text.lower()))
+        return " ".join(_TOKEN_RE.findall(text.casefold().replace("ё", "е")))
 
     @staticmethod
     def _opening(text: str) -> str:
@@ -215,7 +240,7 @@ class DailyHoroscopeAIEditor:
     @staticmethod
     def _action(text: str) -> str:
         parts = [part.strip() for part in re.split(r"[.!?]", text) if part.strip()]
-        return parts[-1] if parts else text
+        return (parts[-1] if parts else text).rsplit(" — ", 1)[-1]
 
     @staticmethod
     def _similarity(left: str, right: str) -> float:

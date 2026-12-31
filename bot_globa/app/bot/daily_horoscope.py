@@ -1,6 +1,8 @@
 """Daily horoscope copy rendered from one calculated sky snapshot per date."""
 
+from dataclasses import replace
 from datetime import date
+from functools import lru_cache
 from types import MappingProxyType
 
 from app.domain.daily_horoscope import (
@@ -11,6 +13,7 @@ from app.domain.daily_horoscope import (
 )
 from app.domain.natal_chart import ZodiacSign
 from app.services.daily_horoscope_editorial import build_editorial_daily_horoscope
+from app.services.daily_horoscope_publication import fits_daily_message, format_daily_digest
 from app.services.daily_sky import SIGN_LABELS, DailyHoroscopeSnapshot
 
 MODE_CONFIRMATIONS = MappingProxyType(
@@ -49,24 +52,24 @@ DAILY_FEEDBACK_THANKS = "Спасибо ✨ Это помогает делать
 DAILY_FEEDBACK_CLOSED = "Этот вопрос уже закрыт."
 
 
+@lru_cache(maxsize=8)
 def _snapshot(value: date | DailyHoroscopeSnapshot) -> DailyHoroscopeSnapshot:
-    return build_editorial_daily_horoscope(value) if isinstance(value, date) else value
+    """Make legacy oversized issues readable in both views without rewriting them."""
+    if isinstance(value, date):
+        return build_editorial_daily_horoscope(value)
+    if fits_daily_message(value):
+        return value
+    # An older issue can already be in storage. Preserve its published theme and
+    # use complete short suggestions for the same date, never cut an instruction.
+    compact = build_editorial_daily_horoscope(value.forecast_date)
+    with_theme = replace(compact, theme=value.theme)
+    return with_theme if fits_daily_message(with_theme) else compact
 
 
 def render_daily_horoscope(value: date | DailyHoroscopeSnapshot) -> str:
     """Render one bounded digest shared by every user for the same calculated snapshot."""
 
-    snapshot = _snapshot(value)
-    lines = [
-        f"Гороскоп на сегодня · {snapshot.forecast_date:%d.%m.%Y}",
-        f"🌙 Тема дня: {snapshot.theme}.",
-        "",
-    ]
-    for item in snapshot.signs:
-        emoji, name = SIGN_LABELS[item.sign]
-        lines.append(f"{emoji} {name} — {item.text}")
-    lines.extend(("", "✨ Персональный прогноз: натальная карта + транзиты сегодня."))
-    return "\n".join(lines)
+    return format_daily_digest(_snapshot(value))
 
 
 def render_compact_daily_horoscope(

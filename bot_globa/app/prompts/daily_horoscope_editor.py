@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-DAILY_HOROSCOPE_EDITOR_PROMPT_VERSION = "daily-horoscope-editor-v1"
+DAILY_HOROSCOPE_EDITOR_PROMPT_VERSION = "daily-horoscope-editor-v2"
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,7 +36,23 @@ DAILY_HOROSCOPE_EDITOR_V1 = DailyHoroscopeEditorPromptSet(
 )
 
 
+DAILY_HOROSCOPE_EDITOR_V2 = DailyHoroscopeEditorPromptSet(
+    system=DAILY_HOROSCOPE_EDITOR_V1.system,
+    request_instruction=(
+        DAILY_HOROSCOPE_EDITOR_V1.request_instruction
+        + " Aim for 90–180 characters per sign and a short theme (up to 70 characters). "
+        "Vary the rhythm across signs and days. Alternate a direct observation, an everyday "
+        "question or a brief scene. Give each sign a different concrete action. Do not recycle "
+        "one instruction by changing the introduction or moving it to another sign. Use the "
+        "theme as a lens only where it fits the signal. Avoid semicolons, forced metaphors, "
+        "and assumptions about specific purchases, jobs or relationships."
+    ),
+)
+
+
 def load_daily_horoscope_editor_prompts(version: str) -> DailyHoroscopeEditorPromptSet:
-    if version != DAILY_HOROSCOPE_EDITOR_PROMPT_VERSION:
-        raise LookupError("daily horoscope editor prompt version is unavailable")
-    return DAILY_HOROSCOPE_EDITOR_V1
+    if version == "daily-horoscope-editor-v1":
+        return DAILY_HOROSCOPE_EDITOR_V1
+    if version == DAILY_HOROSCOPE_EDITOR_PROMPT_VERSION:
+        return DAILY_HOROSCOPE_EDITOR_V2
+    raise LookupError("daily horoscope editor prompt version is unavailable")

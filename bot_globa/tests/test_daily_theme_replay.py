@@ -29,7 +29,9 @@ def test_fallback_rotates_december_square_theme_only_with_published_history() ->
     assert result.theme in SQUARE
     assert result.theme != previous.theme
     assert result.sky_digest == original.sky_digest
-    assert result.signs == original.signs
+    # Isolate the headline: yesterday's sign copy influences today's selection.
+    other_title = replace(previous, theme="другая тема для проверки")
+    assert result.signs == build_editorial_daily_horoscope(DAY, (other_title,)).signs
 
 
 def test_all_aspects_have_eight_distinct_short_themes() -> None:
@@ -63,7 +65,7 @@ async def test_repeated_ai_title_alone_keeps_valid_signs_and_one_call(age: int) 
             "sign": sign.value,
             "text": (
                 f"Ориентир для знака {sign.value} на день. "
-                "Перед разговором оставьте себе минуту на подготовку."
+                f"Перед разговором запишите вопрос для проекта {sign.value}."
             ),
         }
         for sign in ZodiacSign

@@ -34,7 +34,7 @@ The mass digest then applies a deliberately limited **solar-sign** convention:
 - the most salient house/body/aspect combination is selected separately for that sign;
 - supportive aspects produce opportunity-oriented language, tense aspects produce cautious language, and conjunctions produce a concentrated theme;
 - astrology jargon stays under the hood: the user sees a short life-area prediction in plain Russian;
-- output remains short enough for the Telegram daily-horoscope caption contract.
+- the complete text fits a single Telegram message, including the heading and footer.
 
 This means all users see the same theme and the same twelve forecasts for a date, but the twelve sign forecasts are no longer one global action copied across different house labels.
 
@@ -54,28 +54,49 @@ The row stores:
 
 When the product methodology version changes, an older snapshot for the same date is regenerated and atomically replaced. Concurrent workers use a PostgreSQL upsert, so they converge on the same deterministic content for the current version. Ordinary worker restarts do not change a current-version digest.
 
+## Daily edition and delivery
+
+The v2 editorial prompt asks for a brief situation and a different action for
+each sign. The v1 prompt remains available. The editor receives up to five past
+texts per sign. Validation checks up to 60 previous calendar days for the same
+sign and rejects a full line seen under any sign in the previous seven days.
+Case, spaces, punctuation and ё/е do not make a line new. Duplicate closing
+instructions of four or more words also fail a batch. A shared verb alone does
+not invalidate an edition. The checks are lexical and cannot rule out paraphrases.
+
+The formatter counts the complete twelve-sign message in UTF-16 units. A new
+batch over 4,096 units uses the existing fallback before persistence. A rejected
+batch never triggers a second editor request. For oversized records from before
+this check, both views use one short deterministic edition for the same date
+and retain the published theme when it fits. This can change the displayed
+single-sign text of that legacy issue. Rendering does not write to the database
+or call the editor. Scheduled delivery and manual lookup use the same formatter.
+
 ## Fallback rotation
 
-A missing or failed AI editor uses a local library with 320 short lines grouped by
-the calculated topic. The date and sign set the first choice. The fallback now
-uses the same 60 prior calendar dates already loaded for the editor. Each sign
-prefers a line absent from its own history, including lines from AI-edited days.
-Ties prefer the line shown least recently across all signs, so the full digest
-also changes. When its pool is exhausted a sign uses the least recently shown
-eligible line from its own history. No two
-signs share a line in one digest. A topic or similar thought can still recur.
+The v9 builder has 312 short lines across twelve calculated topics and 16 general
+alternatives. Each date and sign sets a stable starting point. A sign prefers
+unseen lines from its topic over the last 60 calendar days, including AI-edited
+issues. When a pool is exhausted, the least recently used eligible line for that
+sign wins. No two signs receive the same line in an issue.
 
-For both the AI editor and the local fallback, the headline is checked against
-the seven previous calendar dates. On a match only the headline rotates within
-the same calculated aspect group. This keeps all validated sign lines and makes
-no second model request. Without published history the original title remains.
+When choices remain, the builder first avoids moving a line between signs in
+the last seven days. It then varies action verbs within the same week and issue,
+and varies sentence structure from yesterday. These preferences cannot guarantee
+different advice when a topic or the available wording repeats. The monthly
+fallback headline rotation considers 28 days. Model headlines use seven days.
+Both rotate within the calculated aspect group and keep the selected sign texts.
 
-The offline builder is v8. Persisted rows keep the existing AI and fallback
-methodology labels so a release or rollback will not replace a published forecast.
-A date-scoped PostgreSQL lock and a second lookup protect the shared generation.
-To measure how often the fallback was used, count distinct published dates with
-the fallback label divided by published dates with either label over the same
-interval. This does not measure message views or retries.
+Persisted rows retain the existing AI and fallback methodology labels. A
+date-scoped PostgreSQL lock and a second lookup protect shared generation.
+Measure fallback frequency as distinct dates using fallback divided by distinct
+published dates across both labels. This does not measure views or retries.
+
+For series evaluation count one issue per date. Duplicate dates are invalid.
+Fewer than two dates cannot pass a repetition check. The actionability benchmark
+recognizes additional whole-word Russian imperatives for both reference and
+candidate texts. Re-score both with the same dictionary. Historical scores from
+the previous dictionary are not directly comparable.
 
 ## Personal daily forecast
 
