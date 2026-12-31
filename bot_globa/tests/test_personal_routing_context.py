@@ -326,3 +326,32 @@ def test_refusal_has_to_apply_to_the_practice(question: str) -> None:
         assert choice.topic == "ask_scope"
     else:
         assert choice.flow.namespace == "tarot" and not choice.clarify
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "Гороскоп мне сейчас не нужен",
+        "Гороскоп я пока не хочу",
+        "Гороскоп, пожалуйста, не предлагайте",
+        "Не хочу пока личный гороскоп",
+        "Мне сейчас не нужен гороскоп",
+    ],
+)
+def test_declined_horoscope_does_not_delay_a_requested_spread(refusal: str) -> None:
+    choice = choose_route(f"{refusal}. Дайте, пожалуйста, расклад Таро на неделю.")
+    assert choice.flow.namespace == "tarot" and not choice.clarify
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Таро или гороскоп? Я пока не хочу менять работу.",
+        "Таро или гороскоп я сейчас не хочу выбирать вслепую.",
+        "Таро или гороскоп, пожалуйста, не хочу ошибиться с выбором.",
+    ],
+)
+def test_refusal_of_a_decision_keeps_both_practices(question: str) -> None:
+    choice = choose_route(question)
+    assert choice.topic == "ask_scope" and choice.clarify
+    assert other_practices(question.casefold()) == ("tarot",)
