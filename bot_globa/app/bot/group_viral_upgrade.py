@@ -22,6 +22,7 @@ _INSTALL_MARKERS: set[str] = set()
 _SIGNS = tuple(ZodiacSign)
 _SIGN_CODE = {sign: format(i, "x") for i, sign in enumerate(_SIGNS)}
 _SIGN_BY_CODE = {code: sign for sign, code in _SIGN_CODE.items()}
+_SYMMETRIC_PAIR = "v3~"
 _DUEL_ROUNDS = (
     ("🔥 Марс — напор", NatalBody.MARS, astronomy.Body.Mars),
     ("🌙 Луна — интуиция", NatalBody.MOON, astronomy.Body.Moon),
@@ -53,6 +54,7 @@ class DuelSeries:
     first_wins: int
     second_wins: int
     winner_id: int
+    legacy_ties: bool = False
 
 
 def _clamp(value: int) -> int:
@@ -98,7 +100,7 @@ def _pair_payload(first_id: int, second_id: int) -> str:
 
 
 def _decode_pair(payload: str) -> tuple[int, int]:
-    first, second = payload.split(".", 1)
+    first, second = payload.removeprefix(_SYMMETRIC_PAIR).split(".", 1)
     return viral._from_base36(first), viral._from_base36(second)
 
 
@@ -275,21 +277,22 @@ def _settle(
     first_id: int,
     second_id: int,
     for_date: date,
+    *,
+    legacy_ties: bool = False,
 ) -> DuelRound:
     first_score, first_reason = first
     second_score, second_reason = second
     if first_score == second_score:
-        seed = viral._digest(
-            "group-duel-round-v2",
-            title,
-            first_id,
-            second_id,
-            for_date,
-        )
-        if seed[0] & 1:
-            second_score = _clamp(second_score + 1)
-        else:
-            first_score = _clamp(first_score + 1)
+        # The draw must pick the same person in either seating order. Rounds
+        # already shown under the old rules are replayed in their original order.
+        pair = (first_id, second_id)
+        if not legacy_ties and first_id > second_id:
+            pair = (second_id, first_id)
+        seed = viral._digest("group-duel-round-v2", title, *pair, for_date)
+        selected = pair[seed[0] & 1]
+        high = _clamp(first_score + 1)
+        low = first_score if legacy_ties else high - 1
+        first_score, second_score = (high, low) if selected == first_id else (low, high)
     winner = first_id if first_score > second_score else second_id
     return DuelRound(
         title,
@@ -305,6 +308,8 @@ def _series(
     rounds: list[DuelRound],
     first_id: int,
     second_id: int,
+    *,
+    legacy_ties: bool,
 ) -> DuelSeries:
     first_wins = sum(item.winner_id == first_id for item in rounds)
     second_wins = 3 - first_wins
@@ -314,6 +319,7 @@ def _series(
         first_wins,
         second_wins,
         winner,
+        legacy_ties,
     )
 
 
@@ -323,6 +329,8 @@ def duel_series_for_charts(
     first_id: int,
     second_id: int,
     for_date: date,
+    *,
+    legacy_ties: bool = False,
 ) -> DuelSeries:
     rounds = [
         _settle(
@@ -332,10 +340,11 @@ def duel_series_for_charts(
             first_id,
             second_id,
             for_date,
+            legacy_ties=legacy_ties,
         )
         for title, target, transit in _DUEL_ROUNDS
     ]
-    return _series(rounds, first_id, second_id)
+    return _series(rounds, first_id, second_id, legacy_ties=legacy_ties)
 
 
 def duel_series_for_signs(
@@ -344,6 +353,8 @@ def duel_series_for_signs(
     first_id: int,
     second_id: int,
     for_date: date,
+    *,
+    legacy_ties: bool = False,
 ) -> DuelSeries:
     rounds = [
         _settle(
@@ -353,10 +364,11 @@ def duel_series_for_signs(
             first_id,
             second_id,
             for_date,
+            legacy_ties=legacy_ties,
         )
         for title, _target, transit in _DUEL_ROUNDS
     ]
-    return _series(rounds, first_id, second_id)
+    return _series(rounds, first_id, second_id, legacy_ties=legacy_ties)
 
 
 async def _missing_screen(
@@ -489,8 +501,12 @@ def _round_keyboard(
     second_id: int,
     next_round: int,
     signs: tuple[str, str] | None,
+    *,
+    legacy_ties: bool = False,
 ) -> InlineKeyboardMarkup:
     pair = _pair_payload(first_id, second_id)
+    if not legacy_ties:
+        pair = _SYMMETRIC_PAIR + pair
     data = (
         f"g2:r:{pair}:{next_round}"
         if signs is None
@@ -533,6 +549,7 @@ async def _render_round(
                 second_id,
                 index + 1,
                 signs,
+                legacy_ties=series.legacy_ties,
             ),
         )
         return
@@ -864,6 +881,7 @@ async def viral_action_v2(
                     first_id,
                     second_id,
                     message.date.date(),
+                    legacy_ties=not pair.startswith(_SYMMETRIC_PAIR),
                 ),
                 first_id,
                 second_id,
@@ -898,6 +916,7 @@ async def viral_action_v2(
                     first_id,
                     second_id,
                     message.date.date(),
+                    legacy_ties=not pair.startswith(_SYMMETRIC_PAIR),
                 ),
                 first_id,
                 second_id,
