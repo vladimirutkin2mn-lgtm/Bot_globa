@@ -160,7 +160,7 @@ _UNIT_REQUEST = re.compile(
 _LIMIT = re.compile(
     r"(?:а )?(?:сколько (?:еще )?осталось|"
     r"сколько (?:еще |мне |у меня |тут |здесь |осталось |остается )*"
-    r"(?:(?:уточняющ\w* )?вопрос\w*|уточнени\w*|"
+    r"(?:(?:(?:бесплатных|включенных) )?(?:(?:уточняющ\w* )?вопрос\w*|уточнени\w*)|"
     r"раз (?:еще )?(?:можно|я могу) (?:спросить|уточнить|задать вопрос))"
     r"(?: (?:мне |у меня )?осталось)?|"
     r"можно (?:спросить|уточнить) еще|"
@@ -250,7 +250,8 @@ def continuation_hint(text: str, message: Message) -> str | None:
         return ACCOUNT_HINT
     if _HISTORY.search(value):
         return "Откройте /start → «Мои разборы». Там можно перечитать готовый ответ."
-    if _PRICE.search(value) and _PRICE_TARGET.search(value):
+    # Only a complete question about the included quota outranks a price hint.
+    if _PRICE.search(value) and _PRICE_TARGET.search(value) and not _LIMIT.fullmatch(value):
         return ACCOUNT_HINT
     if not value or _ACK.fullmatch(value):
         return SMALL_TALK

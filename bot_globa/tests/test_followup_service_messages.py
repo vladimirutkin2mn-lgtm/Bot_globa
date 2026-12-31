@@ -27,6 +27,8 @@ from tests.test_reading_update import UpdateChat
     [
         "Как купить дополнительные сеансы?",
         "Где посмотреть остаток сеансов?",
+        "Сколько стоит дополнительное уточнение?",
+        "Это бесплатный вопрос?",
         "Где можно докупить ещё один разбор?",
         "Подскажите, сколько у меня ещё осталось оплаченных сеансов?",
         "Можно докупить пакет из пяти разборов?",
@@ -111,6 +113,26 @@ async def test_personal_story_is_still_a_question(
     assert chat.service.ask.await_args.kwargs["include_session_context"] is True
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Сколько у меня осталось бесплатных уточнений?",
+        "Сколько ещё включённых вопросов осталось?",
+        "Сколько бесплатных уточняющих вопросов осталось в этом сеансе?",
+    ],
+)
+async def test_included_question_count_is_not_a_price_request(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    chat = await _open(monkeypatch)
+    before = await chat.state.get_data()
+    reply = await _send(chat, text)
+    chat.service.ask.assert_not_awaited()
+    chat.service.inspect.assert_awaited_once()
+    assert "Осталось вопросов — 2" in reply
+    assert await chat.state.get_data() == before
+
+
 @pytest.mark.postgres
 async def test_one_remaining_turn_survives_help_and_context_refusal(
     payment_db: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
@@ -137,6 +159,7 @@ async def test_one_remaining_turn_survives_help_and_context_refusal(
     old = (await chat.state.get_data())["context_action"]
     for text in (
         "Где посмотреть остаток сеансов?",
+        "Сколько у меня осталось бесплатных уточнений?",
         "Как купить дополнительные сеансы?",
         "Не опирайся на прошлые сообщения",
     ):
