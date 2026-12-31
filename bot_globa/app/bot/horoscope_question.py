@@ -20,19 +20,25 @@ ASK_SCOPE = "ask_scope"
 
 # A calendar word, zodiac sign or mention of an astrologer's job alone is not a request.
 _NATAL = r"(?:натальн\w* карт\w*|наталк\w*|карт\w* рождения|асцендент\w*)"
+# A personal forecast can also be a Tarot spread. Require an astrological
+# cue or an explicit comparison before offering the calendar.
+_PERSONAL_FORECAST = (
+    r"(?:личный|персональный) прогноз"
+    r"(?: на (?:(?:этот|эту) )?(?:сегодня|день|неделю|месяц))?"
+)
+_FORECAST_CHOICE = re.compile(
+    rf"\b(?:таро,? (?:или|либо) {_PERSONAL_FORECAST}|"
+    rf"{_PERSONAL_FORECAST},? (?:или|либо) таро)\b"
+)
 _ASTRO = (
     rf"(?:{_NATAL}|гороскоп\w*|астропрогноз\w*|"
+    rf"{_PERSONAL_FORECAST} по зв[её]здам|"
     r"зв[её]зды по (?:моей )?дате рождения|"
     r"астрологическ\w* (?:прогноз|разбор|карт)\w*|астрологи[яию]|"
     r"соляр(?:а|е|ом)?|(?:мои|личн\w*|планетарн\w*) транзит\w*|"
     r"(?:скажет|советует|подскажет) астролог|(?:хочу|спросить у|прогноз от) астролога|к астрологу)"
 )
 _EXPLICIT = re.compile(rf"\b{_ASTRO}\b")
-_EXCLUDED = re.compile(
-    rf"\b(?:без|не(?: хочу| нужно| надо| нужен| нужна| верю в| по)?|вместо) "
-    rf"(?:(?:мо\w+|никак\w+|личн\w+|персональн\w+) )?{_ASTRO}\b|"
-    rf"\b{_ASTRO} (?:мне )?не (?:нуж\w*|хочу|надо|интерес\w*)\b"
-)
 _SIGN = (
     r"(?:овен|овн\w*|телец|тельц\w*|близнец\w*|рак\w*|лев|льв\w*|дев(?:а|ы|ам|у|е|ой)?|"
     r"весы|весов|весам|весами|весах|скорпион\w*|стрелец|стрельц\w*|козерог\w*|водоле\w*|рыб\w*)"
@@ -101,25 +107,62 @@ _ALTERNATIVES = {
 }
 
 
+# Keep modifiers local to the refusal. A separate sentence or an infinitive
+# after «не хочу» can be the user's actual question about a life decision.
+_MODIFIERS = r"(?: (?:мне|меня|я|пока(?: что)?|сейчас|больше|уже|теперь)|,? пожалуйста,?){0,3}"
+_REFUSAL_END = rf"{_MODIFIERS}(?=$|[.,!?…:;—–-]| (?:а|но|лучше|хочу|дай|дайте|составь(?:те)?)\b)"
 _REJECT_BEFORE = re.compile(
-    r"\b(?:без|вместо|не(?: хочу| нужно| надо| нужен| нужна| по| через| надо мне)?)"
-    r"(?: (?:мне|никак\w*|гада(?:й|йте|ть)(?: на)?|гадан\w* на|"
+    r"\b(?:без|вместо|отказываюсь от|никак(?:ого|их)|не(?: хочу| нужно| надо| нужен| нужна|"
+    r" нужны| по| на| через| интересует| предлагай(?:те)?| используй(?:те)?)?)"
+    rf"{_MODIFIERS}"
+    r"(?: (?:никак\w*|гада(?:й|йте|ть)(?: на)?|гадан\w* на|"
     r"(?:разбор|расклад)\w*(?: на)?|карт\w*))? $"
 )
-_REJECT_AFTER = re.compile(r"^ (?:мне )?не (?:нуж\w*|хочу|надо|интерес\w*)\b")
+_REFUSAL_AFTER_METHOD = (
+    rf"{_MODIFIERS} не "
+    r"(?:нуж\w*|хочу|надо|интерес\w*|предлагай(?:те)?|используй(?:те)?)"
+    rf"{_REFUSAL_END}"
+)
+_REJECT_AFTER = re.compile(rf"^{_REFUSAL_AFTER_METHOD}")
+_EXCLUDED = re.compile(
+    rf"\b(?:без|не(?: хочу| нужно| надо| нужен| нужна| верю в| по)?|вместо){_MODIFIERS} "
+    rf"(?:(?:мо\w+|никак\w+|личн\w+|персональн\w+) )?{_ASTRO}\b|"
+    rf"\b{_ASTRO}\b{_REFUSAL_AFTER_METHOD}"
+)
+_DECLINE_FROM = re.compile(rf"^{_MODIFIERS} отказываюсь{_REFUSAL_END}")
+
+
+def _refused(value: str, match: re.Match[str]) -> bool:
+    before = value[max(0, match.start() - 96) : match.start()]
+    after = value[match.end() : match.end() + 96]
+    return bool(
+        _REJECT_BEFORE.search(before)
+        or _REJECT_AFTER.search(after)
+        or (re.search(r"\bот $", before) and _DECLINE_FROM.search(after))
+    )
 
 
 def other_practices(value: str) -> tuple[str, ...]:
     """An excluded method must not become a second choice on the forecast screen."""
+    declined = declined_practices(value)
     return tuple(
         key
         for key, (_, pattern) in _ALTERNATIVES.items()
-        if any(
-            not _REJECT_BEFORE.search(value[max(0, match.start() - 55) : match.start()])
-            and not _REJECT_AFTER.search(value[match.end() : match.end() + 40])
-            for match in pattern.finditer(value)
-        )
+        if key not in declined and pattern.search(value)
     )
+
+
+def declined_practices(question: str) -> set[str]:
+    """Keep explicit exclusions available after inferring a topic or resuming a draft."""
+    value = " ".join(question.casefold().split())
+    declined = {
+        key
+        for key, (_, pattern) in _ALTERNATIVES.items()
+        if any(_refused(value, match) for match in pattern.finditer(value))
+    }
+    if _EXCLUDED.search(value) and not _EXPLICIT.search(_EXCLUDED.sub(" ", value)):
+        declined.add("astro")
+    return declined
 
 
 def _sign_forecast(value: str) -> bool:
@@ -159,6 +202,8 @@ def astrology_scope(value: str, *, chosen: bool = False) -> str | None:
     # Remove only the refused method. Another method in the same sentence can be wanted.
     value = _EXCLUDED.sub(" ", value)
     if not chosen and _sign_forecast(value):
+        return ASK_SCOPE
+    if not chosen and _FORECAST_CHOICE.search(value) and "tarot" in other_practices(value):
         return ASK_SCOPE
     if not chosen and (not _EXPLICIT.search(value) or _MENTION.search(value)):
         return None
