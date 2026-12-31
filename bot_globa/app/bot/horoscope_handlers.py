@@ -38,6 +38,7 @@ from app.bot.persona_flow import (
 from app.bot.reading_offer import history_title
 from app.bot.reading_refund_retry import offer_retry
 from app.bot.reading_renderer import preview_chunks
+from app.bot.reading_return import mark_reading_displayed
 from app.bot.reading_story_context import continuation_story_id, target_story_keyboard
 from app.bot.reading_unlock_guard import mark_full_delivered
 from app.bot.scene_media import Scene
@@ -1601,6 +1602,8 @@ class HoroscopeHandlers:
             if user_id is not None:
                 record_full_answer_delivered(outcome.reading_id, user_id)
             await mark_full_delivered(state, outcome.reading_id)
+        if chunks:
+            await mark_reading_displayed(state, outcome.reading_id)
         if offer_memory:
             # This optional screen must not cause the inbox to retry a delivered reading.
             try:

@@ -82,6 +82,7 @@ class ReadingUnlockGuard(BaseMiddleware):
                 logger.warning("reading_unlock_receipt_read_failed")
             else:
                 if _key(target.reading_id) in recent:
+                    data["duplicate_unlock"] = True
                     await event.answer("Разбор уже отправлен в этот чат.")
                     return None
         return await handler(event, data)

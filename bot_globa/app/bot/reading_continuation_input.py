@@ -128,7 +128,30 @@ def _words(text: str) -> str:
 
 
 def asks_remaining(text: str) -> bool:
-    return bool(_LIMIT.fullmatch(_words(text)))
+    words = _words(text)
+    # Keep this check identical during a free retry, a route choice and a paid turn.
+    # Only standalone service requests count. A person may, for instance, ask
+    # whether to make another attempt at repairing a relationship.
+    return bool(
+        _LIMIT.fullmatch(words)
+        or re.fullmatch(
+            r"(?:а )?(?:сколько (?:у меня |мне |еще |осталось |можно |раз )*"
+            r"(?:уточнить|спросить|уточнений|вопросов)(?: осталось)?|"
+            r"(?:можно (?:ли )?(?:мне )?|могу (?:ли )?я )еще "
+            r"(?:спросить|уточнить|(?:задать )?один вопрос))",
+            words,
+        )
+        or (
+            re.search(r"\bпопыт(?:к\w*|ок)\b", words)
+            and re.fullmatch(
+                r"(?:(?:а|как|что|где|почему|у|меня|мне|с|ли|есть|еще|сколько|когда|точно|"
+                r"вы|моя|мою|моей|мои|одна|одну|новая|снова|пожалуйста|бесплатн\w*|"
+                r"верни(?:те)?|вернул\w*|вернут\w*|остал\w*|восстанов\w*|доступ\w*|"
+                r"потрач\w*|потрат\w*|спис\w*|попытк\w*|попыток)(?: |$)){1,14}",
+                words,
+            )
+        )
+    )
 
 
 def continuation_hint(text: str, message: Message) -> str | None:

@@ -18,6 +18,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from app.bot.consent import request_consent
 from app.bot.keyboards import main_menu_keyboard
 from app.bot.love_intake import (
     BOUNDARY_HINT,
@@ -31,6 +32,7 @@ from app.bot.reading_continuation_input import (
     continuation_hint,
 )
 from app.bot.reading_renderer import chunk_sections
+from app.bot.reading_return import mark_reading_displayed
 from app.bot.reading_story_context import (
     STORY_CONTINUATION_ID_KEY,
     continuation_story_id,
@@ -145,6 +147,7 @@ class ReadingFollowUpHandlers:
         onboarding: OnboardingService,
         reading_followups: ReadingFollowUpService,
         reading_service: ReadingService | None = None,
+        privacy_retention_days: int = 30,
     ) -> None:
         await callback.answer()
         if (
@@ -200,6 +203,9 @@ class ReadingFollowUpHandlers:
                 reply_markup=main_menu_keyboard(),
                 state=state,
             )
+            return
+        if not await onboarding.analysis_allowed(callback.from_user.id):
+            await request_consent(callback.message, state, privacy_retention_days)
             return
         await show_followup_question(callback.message, state, reading_id, current)
 
@@ -327,6 +333,7 @@ class ReadingFollowUpHandlers:
         onboarding: OnboardingService,
         reading_followups: ReadingFollowUpService,
         billing_settings: Settings,
+        privacy_retention_days: int = 30,
     ) -> None:
         if (
             message.from_user is None
@@ -363,6 +370,9 @@ class ReadingFollowUpHandlers:
                 await answer_continuation_hint(message, state, hint)
             return
         await state.clear()
+        if not await onboarding.analysis_allowed(message.from_user.id):
+            await request_consent(message, state, privacy_retention_days)
+            return
         await show_screen(message, Scene.FOLLOW_UP_GENERATING, WORKING, state=state)
         await show_thinking(message)
         outcome = await reading_followups.ask(
@@ -425,7 +435,6 @@ class ReadingFollowUpHandlers:
                     retry_hint=BOUNDARY_HINT,
                 )
                 return
-            await state.set_state(ReadingFollowUpStates.waiting_for_question)
             restored: dict[str, str | bool] = {"reading_id": str(reading_id)}
             retry_hint = INVALID
             if data.get("love_followup") is True or outcome.is_love:
@@ -433,7 +442,6 @@ class ReadingFollowUpHandlers:
                 retry_hint = BOUNDARY_HINT if outcome.is_love else INVALID
             if story_id is not None:
                 restored[STORY_CONTINUATION_ID_KEY] = str(story_id)
-            await state.update_data(restored)
             await show_screen(
                 message,
                 Scene.FOLLOW_UP_QUESTION,
@@ -441,6 +449,8 @@ class ReadingFollowUpHandlers:
                 reply_markup=_cancel_keyboard(story_id),
                 state=state,
             )
+            await state.set_data(restored)
+            await state.set_state(ReadingFollowUpStates.waiting_for_question)
             return
         if outcome.status is ReadingFollowUpStatus.PROCESSING:
             await show_screen(
@@ -593,8 +603,8 @@ async def show_followup_question(
                 ]
             )
         keyboard = _with_replay(current, keyboard, story_id)
-    await state.set_data(data)
-    await state.set_state(ReadingFollowUpStates.waiting_for_question)
+    # Fail closed even when replacing an earlier one-use context choice.
+    await state.clear()
     await show_screen(
         message,
         Scene.FOLLOW_UP_QUESTION,
@@ -602,6 +612,8 @@ async def show_followup_question(
         reply_markup=keyboard,
         state=state,
     )
+    await state.set_data(data)
+    await state.set_state(ReadingFollowUpStates.waiting_for_question)
 
 
 def _expected_time(data: dict[str, object]) -> datetime | None:
@@ -653,6 +665,8 @@ async def _send(
                 )
             else:
                 await message.answer(chunk, reply_markup=markup)
+        if chunks:
+            await mark_reading_displayed(state, view.reading_id)
     except TelegramAPIError:
         logger.warning("reading_followup_delivery_failed")
         await show_screen(

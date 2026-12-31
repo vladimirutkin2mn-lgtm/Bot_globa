@@ -15,10 +15,13 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.methods import SendMessage
 from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message, User
 
+from app.bot import consent
 from app.bot import reading_followup_handlers as handlers
+from app.bot.followup_navigation import FollowUpNavigationMiddleware
 from app.bot.reading_renderer import TELEGRAM_LIMIT
+from app.bot.reading_return import DISPLAYED_READING
 from app.bot.reading_story_context import story_question_callback
-from app.bot.states import ReadingFollowUpStates, ReadingUpdateStates
+from app.bot.states import OnboardingStates, ReadingFollowUpStates, ReadingUpdateStates
 from app.services.reading_followup import (
     ReadingFollowUpResultView,
     ReadingFollowUpStatus,
@@ -262,3 +265,58 @@ async def test_inactive_profile_cannot_open_saved_answer_or_start_a_question(
     chat.service.ask.assert_not_awaited()
     chat.screen.assert_not_awaited()
     chat.artifact.assert_not_awaited()
+
+
+@pytest.mark.parametrize("before_click", [True, False])
+async def test_lapsed_consent_blocks_new_input_but_not_paid_replay(
+    monkeypatch: pytest.MonkeyPatch, before_click: bool
+) -> None:
+    chat = ChatSession(monkeypatch)
+    chat.service.inspect.return_value = ReadingFollowUpResultView(
+        ReadingFollowUpStatus.COMPLETED, _ANSWER, remaining_questions=2
+    )
+    permission_screen = AsyncMock()
+    monkeypatch.setattr(consent, "show_screen", permission_screen)
+    chat.onboarding.analysis_allowed.return_value = True
+    await chat.click(_START)
+    replay = _replay_button(chat.screen.await_args_list[-1].kwargs["reply_markup"])
+    chat.onboarding.analysis_allowed.return_value = False
+    if before_click:
+        await chat.click(_START)
+    else:
+        await handlers.ReadingFollowUpHandlers().receive_question(
+            _message(), chat.state, chat.onboarding, chat.service, AsyncMock()
+        )
+    permission_screen.assert_awaited_once()
+    assert await chat.state.get_state() == OnboardingStates.waiting_for_consent.state
+    assert not await chat.state.get_data()
+    chat.service.ask.assert_not_awaited()
+    await chat.click(replay)
+    chat.artifact.assert_not_awaited()
+    assert await chat.state.get_state() == OnboardingStates.waiting_for_consent.state
+    # Once the user leaves the form, rereading needs no new analysis consent.
+    await chat.state.clear()
+    await chat.click(replay)
+    chat.service.ask.assert_not_awaited()
+    assert _ANSWER.answer in chat.artifact.await_args_list[-1].args[2]
+
+
+@pytest.mark.parametrize("displayed", [True, False])
+async def test_failed_followup_prompt_cannot_arm_an_invisible_question(
+    monkeypatch: pytest.MonkeyPatch, displayed: bool
+) -> None:
+    chat = ChatSession(monkeypatch)
+    chat.router.callback_query.outer_middleware(FollowUpNavigationMiddleware())
+    prior = {DISPLAYED_READING: str(_ANSWER.reading_id)} if displayed else {}
+    await chat.state.set_data(prior)
+    chat.service.inspect.return_value = ReadingFollowUpResultView(
+        ReadingFollowUpStatus.READY, remaining_questions=3
+    )
+    chat.screen.side_effect = TelegramNetworkError(
+        method=SendMessage(chat_id=42, text="test"), message="offline"
+    )
+    with pytest.raises(TelegramNetworkError):
+        await chat.click(_START)
+    assert await chat.state.get_state() is None
+    assert await chat.state.get_data() == prior
+    chat.service.ask.assert_not_awaited()

@@ -4,13 +4,16 @@ import logging
 from uuid import UUID
 
 from aiogram import F, Router
+from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.bot.daily_share_selection_handlers import router as daily_share_selection_router
 from app.bot.persona_flow import FEEDBACK_NAMESPACE, feedback_reason_keyboard
 from app.bot.public_share_handlers import router as public_share_router
+from app.bot.reading_return import DISPLAYED_READING, RESTORED_PREVIEW
 from app.bot.reading_share_handlers import SHARE_PROMPT, share_offer_keyboard
 from app.bot.reading_share_handlers import router as reading_share_router
+from app.bot.states import DIRECT_MODE_KEY, IntakeStates
 from app.domain.reading import ReadingStatus
 from app.providers.analytics import OracleProductEvent
 from app.services.onboarding import OnboardingService
@@ -36,10 +39,7 @@ _FINAL_REACTIONS = {
 FEEDBACK_RECOVERY_TEXT = (
     "Понял. Не обязательно оставаться с неудачным ответом — можно сразу попробовать другой формат."
 )
-OFF_QUESTION_RESCUE_TEXT = (
-    "Похоже, Numa выбрала не тот ракурс. Вернула одну полноценную бесплатную попытку — "
-    "расскажите ситуацию ещё раз или выберите практику вручную."
-)
+OFF_QUESTION_RESCUE_TEXT = "Я упустила главное. Вернула одну полноценную бесплатную попытку."
 
 
 def feedback_recovery_keyboard() -> InlineKeyboardMarkup:
@@ -47,6 +47,8 @@ def feedback_recovery_keyboard() -> InlineKeyboardMarkup:
 
     return InlineKeyboardMarkup(
         inline_keyboard=[
+            [InlineKeyboardButton(text="✨ Рассказать Numa", callback_data="oracle:auto")],
+            [InlineKeyboardButton(text="💞 Любовный оракул", callback_data="oracle:love")],
             [InlineKeyboardButton(text="🔄 Новый расклад", callback_data="menu:tarot")],
             [InlineKeyboardButton(text="🧠 Разобрать ситуацию", callback_data="menu:psy")],
             [InlineKeyboardButton(text="🪐 Спросить астролога", callback_data="menu:astro")],
@@ -61,6 +63,7 @@ async def submit_reading_feedback(
     reading_history: ReadingHistoryService,
     oracle_analytics: OracleProductAnalytics,
     previews: PreviewEntitlementService | None = None,
+    state: FSMContext | None = None,
 ) -> None:
     parsed = _parse(callback.data)
     user = await onboarding.current_user(callback.from_user.id)
@@ -116,10 +119,27 @@ async def submit_reading_feedback(
         return
 
     if action != "hit":
-        await callback.message.answer(
-            OFF_QUESTION_RESCUE_TEXT if rescue_granted else FEEDBACK_RECOVERY_TEXT,
-            reply_markup=feedback_recovery_keyboard(),
-        )
+        text = FEEDBACK_RECOVERY_TEXT
+        direct_input = False
+        if rescue_granted:
+            text = OFF_QUESTION_RESCUE_TEXT
+            direct_input = (
+                state is not None
+                and user.privacy_status == "active"
+                and await state.get_state() is None
+                and await state.get_data() == {DISPLAYED_READING: str(reading_id)}
+                and await onboarding.analysis_allowed(callback.from_user.id)
+            )
+            if direct_input:
+                text += " Напишите вопрос прямо здесь или выберите практику."
+            else:
+                text += " Нажмите «Рассказать Numa» или выберите практику."
+        await callback.message.answer(text, reply_markup=feedback_recovery_keyboard())
+        # Only the current, successfully delivered invitation opens free input.
+        # The dispatcher's per-chat isolation serializes the following message.
+        if direct_input and state is not None:
+            await state.set_data({DIRECT_MODE_KEY: "auto", RESTORED_PREVIEW: True})
+            await state.set_state(IntakeStates.waiting_for_conversation)
 
 
 async def _feedback_stage_code(

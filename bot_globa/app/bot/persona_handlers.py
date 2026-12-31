@@ -41,6 +41,7 @@ from app.bot.reading_renderer import (
     render_preview,
     render_reveal,
 )
+from app.bot.reading_return import mark_reading_displayed
 from app.bot.reading_story_context import continuation_story_id, target_story_keyboard
 from app.bot.reading_unlock_guard import mark_full_delivered
 from app.bot.reading_update import UPDATE_SOURCE, prompt_for_change
@@ -847,7 +848,8 @@ class PersonaReadingHandlers:
                         outcome.reading_id,
                     ),
                     Scene.PREVIEW,
-                    free_reading=(outcome.reading_id, user_id, outcome.free_preview_variant),
+                    reading_id=outcome.reading_id,
+                    free_preview=(user_id, outcome.free_preview_variant),
                 )
                 return
             await _send_chunks(
@@ -862,6 +864,7 @@ class PersonaReadingHandlers:
                     outcome.reading_id,
                 ),
                 Scene.PREVIEW_ALREADY_USED,
+                reading_id=outcome.reading_id,
             )
             return
 
@@ -917,7 +920,8 @@ class PersonaReadingHandlers:
                 outcome.reading_id,
             ),
             Scene.FULL_READING,
-            paid_reading=(outcome.reading_id, user_id),
+            reading_id=outcome.reading_id,
+            paid_user_id=user_id,
         )
         if offer_memory:
             # This optional screen must not cause the inbox to retry a delivered reading.
@@ -964,8 +968,9 @@ async def _send_chunks(
     markup: InlineKeyboardMarkup,
     scene: Scene,
     *,
-    paid_reading: tuple[UUID, UUID] | None = None,
-    free_reading: tuple[UUID, UUID, FreePreviewVariant] | None = None,
+    reading_id: UUID,
+    paid_user_id: UUID | None = None,
+    free_preview: tuple[UUID, FreePreviewVariant] | None = None,
 ) -> None:
     """Deliver a reading as an artifact: never edited away, keyboard on the last chunk.
 
@@ -979,11 +984,10 @@ async def _send_chunks(
             await answer_scene(message, scene, chunk, reply_markup=reply_markup)
         else:
             await message.answer(chunk, reply_markup=reply_markup)
-    if chunks and free_reading is not None:
-        record_free_answer_delivered(*free_reading)
-    if chunks and paid_reading is not None:
-        reading_id, user_id = paid_reading
-        record_full_answer_delivered(reading_id, user_id)
+    if chunks and free_preview is not None:
+        record_free_answer_delivered(reading_id, *free_preview)
+    if chunks and paid_user_id is not None:
+        record_full_answer_delivered(reading_id, paid_user_id)
         await mark_full_delivered(state, reading_id)
         try:
             await forget_screen(state)
@@ -991,6 +995,8 @@ async def _send_chunks(
             logger.warning("paid_reading_screen_cleanup_failed")
     else:
         await forget_screen(state)
+    if chunks:
+        await mark_reading_displayed(state, reading_id)
 
 
 def _reading_id(data: str | None, prefix: str) -> UUID | None:

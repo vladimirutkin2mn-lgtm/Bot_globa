@@ -9,6 +9,7 @@ from app.bot import horoscope_handlers, persona_handlers
 from app.bot.horoscope_renderer import HoroscopeRenderer
 from app.bot.persona_flow import PersonaReadingBundle
 from app.bot.persona_flows import TAROT_FLOW
+from app.bot.reading_return import DISPLAYED_READING
 from app.domain.conversion_experiment import FreePreviewVariant
 from app.services.numa_reading_funnel_signal import consume_free_answer_signal
 from app.services.persona_reading import PersonaPreviewOutcome
@@ -46,6 +47,7 @@ async def test_only_free_preview_signals_the_rendered_variant(
     )
     await _send_tarot(chat, outcome)
     chat.artifact.assert_awaited_once()
+    assert await chat.state.get_data() == {DISPLAYED_READING: str(outcome.reading_id)}
     signal = consume_free_answer_signal()
     if visibility is ReadingPreviewVisibility.PREVIEW:
         assert signal is not None
@@ -102,6 +104,7 @@ async def test_astrology_preview_signals_delivery_without_experiment(
         oracle_memory=None,
     )
     chat.artifact.assert_awaited_once()
+    assert await chat.state.get_data() == {DISPLAYED_READING: str(outcome.reading_id)}
     signal = consume_free_answer_signal()
     if visibility is ReadingPreviewVisibility.PREVIEW:
         assert signal is not None
