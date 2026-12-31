@@ -38,11 +38,7 @@ def _precision_keyboard_with_private(
         base = f"https://t.me/{work_username.removeprefix('@')}?start="
         return InlineKeyboardMarkup(
             inline_keyboard=[
-                [
-                    InlineKeyboardButton(
-                        text="Подготовить свою фразу", url=base + work_phrase.PAYLOAD
-                    )
-                ],
+                [InlineKeyboardButton(text="Подготовить фразу", url=base + work_phrase.PAYLOAD)],
                 [InlineKeyboardButton(text="🪐 Создать карту", url=base + "astro")],
                 *current.inline_keyboard,
             ]
