@@ -29,6 +29,7 @@ from app.bot.reading_update import (
     UPDATE_NONCE,
     UPDATE_PREFIX,
     UPDATE_SOURCE,
+    UPDATE_TIME_NOTE,
     back_to_readings,
     prepare_choice,
     prompt_for_change,
@@ -161,7 +162,8 @@ async def _unavailable(
     await state.clear()
     data, keyboard = prepare_choice(rid, story_id, can_include=False)
     await message.answer(
-        "Прошлый вопрос уже недоступен. Разбор не начат, ничего не списано. Можно начать без него.",
+        "Прошлый вопрос уже недоступен. Разбор не начат, ничего не списано. "
+        f"Можно начать без него. {UPDATE_TIME_NOTE}",
         reply_markup=keyboard,
     )
     await state.set_data(data)

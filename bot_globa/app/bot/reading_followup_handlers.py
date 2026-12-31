@@ -40,6 +40,7 @@ from app.bot.reading_story_context import (
 )
 from app.bot.reading_update import (
     UPDATE_SOURCE,
+    UPDATE_TIME_NOTE,
     back_to_readings,
     prepare_choice,
     reread_button,
@@ -630,11 +631,10 @@ async def offer_new_reading(
         "Он спишется только после подтверждения.\n\n"
     )
     if can_include:
-        text += (
-            "Учесть прошлый вопрос? Ответ и уточнения не перенесу. На выбор и ввод есть 15 минут."
-        )
+        text += "Учесть прошлый вопрос? Ответ и уточнения не перенесу."
     else:
         text += "Текст прошлого вопроса недоступен. Можно начать заново."
+    text += f" {UPDATE_TIME_NOTE}"
     data, keyboard = prepare_choice(
         reading_id,
         story_id,

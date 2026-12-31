@@ -27,6 +27,9 @@ STALE_UPDATE = "Этот выбор уже не действует. Снова �
 NEW_SESSION_PROMPT = "Это новый отдельный разбор. Для полной версии нужен 1 сеанс."
 STORY_NOTE = "Готовый разбор можно добавить к этой истории."
 UPDATE_LIFETIME = timedelta(minutes=15)
+UPDATE_TIME_NOTE = (
+    f"На выбор и ввод нового вопроса есть {UPDATE_LIFETIME // timedelta(minutes=1)} минут."
+)
 
 
 def session_ended(current: ReadingFollowUpResultView) -> bool:

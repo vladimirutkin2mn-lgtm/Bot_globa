@@ -185,9 +185,11 @@ async def test_forecast_continuation_preserves_story_without_reusing_old_date(
         birth.consent_state.assert_not_awaited()
         return
     assert await chat.state.get_state() == ReadingUpdateStates.choosing.state
-    choice = (
-        chat.screen.await_args_list[-1].kwargs["reply_markup"].inline_keyboard[0][0].callback_data
-    )
+    rows = chat.screen.await_args_list[-1].kwargs["reply_markup"].inline_keyboard
+    assert rows[0][0].text == "Перечитать разбор"
+    assert rows[0][0].callback_data == f"astro:history:open:{item.reading_id}"
+    choices = {b.text: b.callback_data for row in rows for b in row}
+    choice = choices["Учесть прошлый вопрос"]
     assert choice.startswith("rfu:new:with:")
     await reading_update_handlers.choose_update(
         callback.model_copy(update={"data": choice}),

@@ -161,6 +161,7 @@ async def test_ended_during_input_requires_an_explicit_new_choice(
         chat.service.ask.assert_awaited_once()
     text = chat.screen.await_args_list[-1].args[2]
     assert "1 сеанс" in text and "после подтверждения" in text
+    assert "15 минут" in text
     assert "Учесть прошлый вопрос" in _buttons(chat)
     assert ("Показать последний ответ" in _buttons(chat)) == (phase == "lost_slot")
     if phase != "toggle":
@@ -182,6 +183,7 @@ async def test_reread_uses_only_owners_exact_full_history_route(
     await _press(chat, f"rfu:ask:{rid}")
     chat.history.ready_metadata.assert_awaited_once_with(_OWNER, (rid,))
     buttons = _buttons(chat)
+    assert "15 минут" in chat.screen.await_args_list[-1].args[2]
     assert buttons["Перечитать разбор"] == f"{flow.namespace}:history:open:{rid}"
     assert "Учесть прошлый вопрос" not in buttons and "Начать без прошлого вопроса" in buttons
     for row in (replace(chat.item, reading_id=uuid4()), replace(chat.item, status="preview_ready")):
