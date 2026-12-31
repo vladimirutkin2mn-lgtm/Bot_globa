@@ -32,7 +32,9 @@ def adds_text(value: str, *shown: str) -> bool:
     return bool(_sentences([value]) - _sentences(shown))
 
 
-_MODALS = {"можно", "стоит", "нужно", "нельзя"}
+_OPPOSITE = {"можно": "нельзя", "нужно": "не_нужно", "стоит": "не_стоит"}
+_OPPOSITE.update({negative: positive for positive, negative in _OPPOSITE.items()})
+_RELATIONS = {"ждет", "зовет", "любит", "ищет"}
 _ACTIONS = {
     "взять",
     "задать",
@@ -42,6 +44,7 @@ _ACTIONS = {
     "начать",
     "обсудить",
     "отложить",
+    "откладывать",
     "отменить",
     "отправить",
     "перенести",
@@ -74,11 +77,15 @@ _SCHEDULED_EVENTS = {"встречу", "звонок", "разговор", "со
 def _detail_key(sentence: str) -> str:
     # Match one modal, one action and one bounded noun phrase. Never sort a sentence.
     words = sentence.split()
+    if len(words) == 3 and words[1].replace("ё", "е") in _RELATIONS:
+        return sentence.replace("ё", "е")
+    # Preserve the scope of negation: "не стоит" differs from "стоит не".
+    words = re.sub(r"\bне (стоит|нужно)\b", r"не_\1", sentence).split()
     if "пожалуй" in words:
         words.remove("пожалуй")
     if len(words) not in (3, 4):
         return sentence
-    modal = next((w for w in words if w in _MODALS), None)
+    modal = next((w for w in words if w in _OPPOSITE), None)
     action = next((w for w in words if w in _ACTIONS), None)
     if not modal or not action:
         return sentence
@@ -93,7 +100,7 @@ def _detail_key(sentence: str) -> str:
     if action == "прояснить" and obj[0] in {"дату", "время"}:
         action = "уточнить"
     # A proposal to move a meeting does not by itself justify a new paid scenario.
-    if action == "перенести" and obj[0] in _SCHEDULED_EVENTS:
+    if action in {"перенести", "переносить", "откладывать"} and obj[0] in _SCHEDULED_EVENTS:
         action = "отложить"
     return f"{modal} {action} {' '.join(obj)}"
 
@@ -101,23 +108,25 @@ def _detail_key(sentence: str) -> str:
 def _actor_forms(word: str) -> set[str]:
     # Limited singular accusative alternation (Юля / Юлю, Саша / Сашу).
     ending = {"я": "ю", "ю": "я", "а": "у", "у": "а"}.get(word[-1])
-    return {word, word[:-1] + ending} if ending and len(word) >= 3 else {word}
+    forms = {word}
+    if ending and len(word) >= 3:
+        forms.add(word[:-1] + ending)
+    if len(word) >= 3 and word[-1] in "бвгджзклмнпрстфхцчшщ":
+        forms.add(word + "а")
+    elif len(word) >= 4 and word.endswith("а"):
+        forms.add(word[:-1])
+    return forms
 
 
 def _unsupported_reversal(key: str, visible: set[str]) -> bool:
     # Keep both claims in the text. A reversal alone cannot substantiate a paid promise.
     modal, _, action = key.partition(" ")
-    if modal in {"можно", "нельзя"} and action.split(" ", 1)[0] in _ACTIONS:
-        opposite = "нельзя" if modal == "можно" else "можно"
-        return f"{opposite} {action}" in visible
+    if modal in _OPPOSITE and action.split(" ", 1)[0] in _ACTIONS:
+        return f"{_OPPOSITE[modal]} {action}" in visible
     match key.split():
-        case [left, verb, right] if verb in {"ждёт", "ждет", "зовёт", "зовет", "любит", "ищет"}:
-            if not (left.isalpha() and right.isalpha()):
-                return False
-            normalized = {s.replace("ё", "е") for s in visible}
-            verb = verb.replace("ё", "е")
+        case [left, verb, right] if verb in _RELATIONS and left.isalpha() and right.isalpha():
             return any(
-                f"{b} {verb} {a}" in normalized
+                f"{b} {verb} {a}" in visible
                 for a in _actor_forms(left)
                 for b in _actor_forms(right)
             )
