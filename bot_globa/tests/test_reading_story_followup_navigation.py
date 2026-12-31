@@ -45,7 +45,7 @@ def test_story_followup_keeps_next_question_and_back_navigation_in_story() -> No
 
 def test_story_followup_cancel_retry_and_terminal_return_stay_in_story() -> None:
     for keyboard in (
-        _cancel_keyboard(_STORY_ID),
+        _cancel_keyboard(_STORY_ID, {}),
         _retry_keyboard(_READING_ID, _STORY_ID),
         _return_keyboard(_STORY_ID),
     ):

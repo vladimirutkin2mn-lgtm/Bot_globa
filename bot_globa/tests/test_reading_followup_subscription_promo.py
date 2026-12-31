@@ -37,5 +37,6 @@ def test_followup_hides_subscription_promo_when_subscriptions_are_disabled() -> 
 def test_subscription_promo_remains_after_included_followups_are_exhausted() -> None:
     buttons = _buttons(subscriptions_enabled=True, remaining=0)
 
-    assert buttons[0] == (SUBSCRIPTION_PROMO_BUTTON, SUBSCRIPTION_PROMO_CALLBACK)
+    assert buttons[0][0] == "Последний ответ или новый разбор"
+    assert buttons[1] == (SUBSCRIPTION_PROMO_BUTTON, SUBSCRIPTION_PROMO_CALLBACK)
     assert all(not text.startswith("Ещё вопрос") for text, _ in buttons)

@@ -158,8 +158,8 @@ def _render_complete_preview(
     if not reading_adds_detail(result, FreePreviewVariant.COMPLETE):
         return preview_chunks((*sections, REPEATED_OFFER), outcome.action)
     sections.append(
-        f"<i>{invitation}После открытия разбор сохранится. "
-        "Его можно перечитать без повторного списания.</i>"
+        f"<i>{invitation}Карточка уже есть в «Моих разборах». "
+        "Открытую полную версию можно перечитать без повторного списания.</i>"
     )
     return preview_chunks(tuple(sections), outcome.action)
 
