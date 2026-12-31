@@ -12,8 +12,10 @@ from aiogram.types import CallbackQuery, Message
 from app.bot.daily_keyboards import (
     daily_more_keyboard,
     daily_sign_keyboard,
+    is_daily_picker,
 )
 from app.bot.daily_snapshot_handlers import show_daily_snapshot
+from app.bot.home_question import show_home
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.bot.states import DailyHoroscopeStates
@@ -64,6 +66,10 @@ async def daily_horoscope_entry(
     preference = await daily_horoscopes.current(user.id)
     zodiac_sign = preference.zodiac_sign
     if zodiac_sign is None:
+        # Older pickers used the home entry itself as Back, trapping new readers.
+        if is_daily_picker(callback.message.reply_markup):
+            await show_home(callback.message, state)
+            return
         await show_screen(
             callback.message,
             Scene.DAILY_ZODIAC,
@@ -76,7 +82,7 @@ async def daily_horoscope_entry(
     await show_daily_snapshot(callback.message, state, preference, daily_snapshots)
 
 
-@router.callback_query(F.data == "daily:more")
+@router.callback_query(F.data.in_({"daily:more", "daily:more:all"}))
 async def daily_horoscope_more(
     callback: CallbackQuery,
     state: FSMContext,
@@ -98,6 +104,8 @@ async def daily_horoscope_more(
         callback.message,
         Scene.DAILY_SETTINGS,
         "Ещё на сегодня",
-        reply_markup=daily_more_keyboard(preference.zodiac_sign),
+        reply_markup=daily_more_keyboard(
+            preference.zodiac_sign, all_signs=callback.data == "daily:more:all"
+        ),
         state=state,
     )

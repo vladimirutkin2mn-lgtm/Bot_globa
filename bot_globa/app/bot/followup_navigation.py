@@ -9,6 +9,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
 from app.bot.consent import DESTINATION
+from app.bot.daily_keyboards import is_daily_picker
 from app.bot.home_question import HOME_QUESTION
 from app.bot.horoscope_question import ROUTED_QUESTION
 from app.bot.persona_flow import FEEDBACK_NAMESPACE, FOLLOWUP_NAMESPACE
@@ -112,6 +113,17 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
             ):
                 await event.answer("Эта кнопка уже неактуальна. Начните заново с /start.")
                 return None
+        # A previous sign picker must not clear an unrelated live form on Back.
+        if (
+            raw_state is not None
+            and isinstance(event, CallbackQuery)
+            and event.data in {"menu:daily", "menu:home", "daily:all"}
+            and isinstance(event.message, Message)
+            and event.message.chat.type == "private"
+            and is_daily_picker(event.message.reply_markup)
+        ):
+            await event.answer("Эта кнопка устарела. Текущий шаг не изменился.", show_alert=True)
+            return None
         # A rating on an older result is not a request to leave a pending question,
         # consent step or receipt form. Preserve the displayed result across ratings.
         if (
