@@ -143,10 +143,9 @@ _REPORT_SQL = text(
             WHEN funnel.daily_delivered = 0 THEN NULL
             ELSE funnel.daily_actions::double precision / funnel.daily_delivered
         END AS daily_action_rate,
-        CASE
-            WHEN funnel.share_intents = 0 THEN NULL
-            ELSE funnel.recipient_entries::double precision / funnel.share_intents
-        END AS share_recipient_rate
+        -- Sender intent and recipient entry have different sources and units.
+        -- Keep the nullable field for readers, without implying a linked delivery.
+        NULL::double precision AS share_recipient_rate
     FROM funnel
     LEFT JOIN feedback
       USING (source, experiment_assignment, flow)
