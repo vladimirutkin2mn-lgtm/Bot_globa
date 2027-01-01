@@ -7,7 +7,7 @@ from aiogram.filters import BaseFilter, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from app.bot import consent, keyboards, texts
+from app.bot import consent, keyboards, texts, work_phrase
 from app.bot.home_question import (
     HOME_QUESTION,
     HomeQuestionFilter,
@@ -147,7 +147,7 @@ def personal_oracle_safety_intake() -> SafetyIntake:
     )
 
 
-@router.callback_query(F.data.in_({AUTO_CALLBACK, TAROT_CALLBACK, LOVE_CALLBACK}))
+@router.callback_query(F.data.in_({AUTO_CALLBACK, TAROT_CALLBACK, LOVE_CALLBACK, work_phrase.ASK}))
 async def start_personal_oracle(
     callback: CallbackQuery,
     state: FSMContext,
@@ -158,7 +158,11 @@ async def start_personal_oracle(
     await callback.answer()
     if not isinstance(callback.message, Message):
         return
-    mode = (callback.data or "").removeprefix("oracle:")
+    mode = (
+        "auto"
+        if callback.data == work_phrase.ASK
+        else (callback.data or "").removeprefix("oracle:")
+    )
     await _ensure_user(callback, onboarding)
     if not await onboarding.analysis_allowed(callback.from_user.id):
         await _ask_consent(callback.message, state, privacy_retention_days, mode)

@@ -24,6 +24,7 @@ from app.bot.daily_entry_handlers import router as daily_entry_router
 from app.bot.daily_personal_topic_handlers import router as daily_personal_topic_router
 from app.bot.public_share_handlers import insight_entry_router
 from app.bot.reading_story_checkout_handlers import router as reading_story_checkout_router
+from app.bot.work_phrase import router as work_phrase_router
 
 router = Router(name="chat_scope")
 _GROUP_CHAT = F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP})
@@ -227,3 +228,4 @@ router.include_router(daily_entry_router)
 router.include_router(daily_personal_topic_router)
 router.include_router(reading_story_checkout_router)
 router.include_router(insight_entry_router)
+router.include_router(work_phrase_router)

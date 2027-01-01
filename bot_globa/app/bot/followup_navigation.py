@@ -8,6 +8,7 @@ from aiogram.dispatcher.event.bases import UNHANDLED
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
+from app.bot import work_phrase
 from app.bot.consent import DESTINATION
 from app.bot.daily_keyboards import is_daily_picker
 from app.bot.home_question import HOME_QUESTION
@@ -73,6 +74,34 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
         data: dict[str, Any],
     ) -> Any:
         raw_state = data.get("raw_state")
+        # The new link and even an old or inaccessible exercise button are never
+        # permission to discard a question, consent, checkout or paid follow-up.
+        if work_phrase.is_work_phrase_action(event):
+            if isinstance(event, CallbackQuery) and (
+                not isinstance(event.message, Message) or event.message.chat.type != "private"
+            ):
+                return None
+            current = await data["state"].get_data()
+            # New users see the welcome menu in consent state, without a pending decision.
+            welcome = raw_state == OnboardingStates.waiting_for_consent.state and current == {
+                HOME_QUESTION: True
+            }
+            idle = raw_state is None and current.keys() <= {HOME_QUESTION, DISPLAYED_READING}
+            if not (idle or welcome):
+                if isinstance(event, CallbackQuery):
+                    await event.answer(work_phrase.BUSY, show_alert=True)
+                elif isinstance(event, Message):
+                    await event.answer(work_phrase.BUSY)
+                return None
+            if isinstance(event, CallbackQuery) and event.data == work_phrase.ASK:
+                # Both the consent and question prompts prepare their FSM before sending.
+                # Keep this exact exercise retryable if Telegram never confirms the screen.
+                try:
+                    return await handler(event, data)
+                except (TelegramAPIError, TimeoutError):
+                    await data["state"].set_state(raw_state)
+                    await data["state"].set_data(current)
+                    raise
         # These handlers check the live form and their one-use button before
         # changing anything. An older button must not discard a newer draft.
         if isinstance(event, CallbackQuery) and (

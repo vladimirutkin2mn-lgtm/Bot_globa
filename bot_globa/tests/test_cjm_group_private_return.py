@@ -15,7 +15,7 @@ def test_compatibility_private_astro_cta_says_to_create_map_and_return(
 
     keyboard = group_private_cjm._precision_keyboard_with_private(
         "NumaBot",
-        context=CompatibilityContext.WORK,
+        context=CompatibilityContext.TRAVEL,
         first_id=1,
         second_id=2,
         first_name="A",
