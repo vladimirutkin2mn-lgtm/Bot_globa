@@ -36,11 +36,20 @@ GROUP_ENTRY_TEXT = (
     "Numa не читает обычную переписку группы и не требует прав администратора."
 )
 
-_QUICK_METRIC_LABELS: dict[CompatibilityContext, tuple[str, str, str]] = {
-    CompatibilityContext.LOVE: ("🔥 Притяжение", "💬 Общение", "🏠 В долгую"),
-    CompatibilityContext.FRIENDSHIP: ("🤝 Лёгкость вместе", "💬 Общение", "🧭 Надёжность"),
-    CompatibilityContext.WORK: ("⚙️ Рабочий ритм", "💬 Коммуникация", "🎯 Стабильность"),
-    CompatibilityContext.TRAVEL: ("🧭 Совпадение ритма", "💬 Договорённости", "🧳 В пути"),
+# Use the topic for a question. The sign calculation has no context input.
+_QUICK_QUESTIONS: dict[CompatibilityContext, str] = {
+    CompatibilityContext.LOVE: (
+        "Какое свидание вам ближе — сюрприз или то, которое вы спланировали вместе?"
+    ),
+    CompatibilityContext.FRIENDSHIP: (
+        "В трудный день вам хочется, чтобы друг вас выслушал или помог найти решение?"
+    ),
+    CompatibilityContext.WORK: (
+        "Когда удобнее свериться — пока есть только черновик или когда работа уже готова?"
+    ),
+    CompatibilityContext.TRAVEL: (
+        "В новом городе вам интереснее идти по маршруту или сворачивать куда захочется?"
+    ),
 }
 
 
@@ -137,19 +146,16 @@ def quick_context_text(
 ) -> str:
     """Render the quick result in the exact context chosen before sign intake."""
 
-    first_metric, second_metric, third_metric = _QUICK_METRIC_LABELS[context]
     return (
         f"💞 <b>{escape(first_name)} × {escape(second_name)}</b>\n"
-        f"{compatibility._CONTEXT_LABELS[context]} · "
-        f"{compatibility._CONTEXT_SCORE_LABELS[context]} <b>{result.overall}%</b>\n\n"
         f"☀️ {compatibility._ZODIAC_RU[first_sign]} × "
         f"{compatibility._ZODIAC_RU[second_sign]}\n"
-        f"{first_metric} — <b>{result.attraction}%</b>\n"
-        f"{second_metric} — <b>{result.communication}%</b>\n"
-        f"{third_metric} — <b>{result.long_term}%</b>\n\n"
-        f"🃏 Карта пары — {escape(card_name)}: {escape(card_theme)}.\n\n"
-        "<em>Быстрый режим по солнечным знакам. Выбранный ракурс сохранён; "
-        "натальная синастрия даст более точный результат.</em>"
+        f"Общий балл · <b>{result.overall}%</b>\n"
+        "<em>Балл по знакам один для всех тем.</em>\n\n"
+        f"<b>{compatibility._CONTEXT_LABELS[context]}</b> · Быстрый режим\n"
+        f"{_QUICK_QUESTIONS[context]}\n"
+        "<em>Можно ответить про себя.</em>\n\n"
+        f"🃏 Карта пары — <b>{escape(card_name)}</b>\n{escape(card_theme)}."
     )
 
 

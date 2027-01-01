@@ -205,7 +205,9 @@ async def test_quick_game_from_lobby_to_ack_and_return(
     game.cleanup.assert_not_awaited()
     game.send.side_effect = None
     await game.click(202, second)
-    assert "Рабочая совместимость" in str(game.send.await_args)
+    assert "💼 Работа" in str(game.send.await_args)
+    assert "Когда удобнее свериться" in str(game.send.await_args)
+    assert "Общий балл" in str(game.send.await_args)
     assert "Мне легче работать, когда…" in str(game.send.await_args)
     assert game.send.await_args
     keyboard = game.send.await_args.kwargs["reply_markup"]
@@ -256,4 +258,28 @@ async def test_quick_success_without_retry(
     await game.click(101, game.button("g3:z:w:"))
     await game.click(202, game.button("g3:z:w:"))
     game.send.assert_awaited_once()
+    assert await _counts(payment_db) == {START: 1, DONE: 1}
+
+
+async def test_work_question_stands_alone_when_bot_has_no_username(
+    payment_db: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game = Game(monkeypatch, payment_db)
+    monkeypatch.setattr(
+        game.bot, "get_me", AsyncMock(return_value=User(id=42, is_bot=True, first_name="Numa"))
+    )
+    await game.click(101, WORK)
+    await game.click(101, game.button("g3:z:w:"))
+    await game.click(202, game.button("g3:z:w:"))
+    game.send.assert_awaited_once()
+    assert game.send.await_args
+    caption = game.send.await_args.args[3]
+    assert "Когда удобнее свериться" in caption and "Можно ответить про себя." in caption
+    assert "Мне легче работать, когда…" not in caption
+    keyboard = game.send.await_args.kwargs["reply_markup"]
+    assert [row[0].callback_data for row in keyboard.inline_keyboard] == [
+        "p108:private:compatibility:astro",
+        f"g3:r:w:{PAIR}",
+        "group:party:menu",
+    ]
     assert await _counts(payment_db) == {START: 1, DONE: 1}
