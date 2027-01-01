@@ -115,35 +115,37 @@ def test_duel_result_private_cta_opens_astro_not_tarot() -> None:
     assert all(len(value.encode("utf-8")) <= 64 for value in _callbacks(keyboard))
 
 
-def test_quick_result_uses_selected_context_instead_of_romantic_shipping_copy() -> None:
-    result = QuickCompatibility(overall=78, attraction=81, communication=76, long_term=77)
-
-    work = quick_context_text(
-        context=CompatibilityContext.WORK,
-        first_name="Аня",
-        second_name="Миша",
+@pytest.mark.parametrize(
+    ("context", "topic", "choices"),
+    [
+        (CompatibilityContext.LOVE, "❤️ Любовь", ("свидание", "сюрприз", "вместе")),
+        (CompatibilityContext.FRIENDSHIP, "🤝 Дружба", ("друг", "выслушал", "решение")),
+        (CompatibilityContext.WORK, "💼 Работа", ("свериться", "черновик", "готова")),
+        (CompatibilityContext.TRAVEL, "✈️ Поездка", ("городе", "маршруту", "сворачивать")),
+    ],
+)
+def test_quick_result_shows_one_common_score_and_an_optional_context_question(
+    context: CompatibilityContext, topic: str, choices: tuple[str, ...]
+) -> None:
+    text = quick_context_text(
+        context=context,
+        first_name="Аня & Маша",
+        second_name="<Миша>",
         first_sign=ZodiacSign.ARIES,
         second_sign=ZodiacSign.LIBRA,
-        result=result,
+        result=QuickCompatibility(overall=78, attraction=81, communication=76, long_term=77),
         card_name="Мир",
-        card_theme="завершение",
-    )
-    travel = quick_context_text(
-        context=CompatibilityContext.TRAVEL,
-        first_name="Аня",
-        second_name="Миша",
-        first_sign=ZodiacSign.ARIES,
-        second_sign=ZodiacSign.LIBRA,
-        result=result,
-        card_name="Мир",
-        card_theme="завершение",
+        card_theme="цель & <итог>",
     )
 
-    assert "💼 Работа" in work
-    assert "Рабочая совместимость" in work
-    assert "⚙️ Рабочий ритм" in work
-    assert "✈️ Поездка" in travel
-    assert "Совместимость в поездке" in travel
-    assert "🧭 Совпадение ритма" in travel
-    assert "шиппинг" not in work.casefold()
-    assert "шиппинг" not in travel.casefold()
+    assert "Аня &amp; Маша × &lt;Миша&gt;" in text
+    assert "Овен × Весы" in text
+    assert "Общий балл · <b>78%</b>" in text
+    assert text.count("%") == 1
+    assert "Балл по знакам один для всех тем." in text
+    assert topic in text and "Быстрый режим" in text
+    (question,) = [line for line in text.splitlines() if line.endswith("?")]
+    assert all(word in question for word in choices)
+    assert "Можно ответить про себя." in text
+    assert "Мир" in text and "цель &amp; &lt;итог&gt;" in text
+    assert "шиппинг" not in text.casefold()

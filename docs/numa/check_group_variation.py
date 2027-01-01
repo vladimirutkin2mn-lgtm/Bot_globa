@@ -10,32 +10,40 @@ from app.domain.natal_chart import ZodiacSign
 from app.domain.synastry import CompatibilityContext
 
 
-def percentages(
+def score_and_question(
     first: ZodiacSign, second: ZodiacSign, context: CompatibilityContext
-) -> tuple[str, ...]:
+) -> tuple[int, str]:
+    result = quick_compatibility_for_signs(first, second)
     screen = quick_context_text(
         context=context,
         first_name="А",
         second_name="Б",
         first_sign=first,
         second_sign=second,
-        result=quick_compatibility_for_signs(first, second),
+        result=result,
         card_name="Карта",
         card_theme="Тема",
     )
-    values = tuple(re.findall(r"(\d+)%", screen))
-    if len(values) != 4:
-        raise ValueError("Recheck the percentage format before comparing the screens")
-    return values
+    values = re.findall(r"(\d+)%", screen)
+    questions = [line for line in screen.splitlines() if line.endswith("?")]
+    if values != [str(result.overall)] or len(questions) != 1:
+        raise ValueError("Expected the original overall score and one question per topic")
+    return result.overall, questions[0]
 
 
 def main() -> None:
     pairs = list(product(ZodiacSign, repeat=2))
     contexts = list(CompatibilityContext)
-    rows = [{percentages(a, b, c) for c in contexts} for a, b in pairs]
+    scores: set[int] = set()
+    for first, second in pairs:
+        row = [score_and_question(first, second, context) for context in contexts]
+        pair_scores = {score for score, _ in row}
+        if len(pair_scores) != 1 or len({q for _, q in row}) != len(contexts):
+            raise ValueError("Expected one shared score and a different question for each topic")
+        scores.update(pair_scores)
     print("screens", len(pairs) * len(contexts), "pairs", len(pairs))
-    print("same across all contexts", sum(len(row) == 1 for row in rows))
-    print("distinct tuples", len(set().union(*rows)))
+    print("pairs with one shared score and", len(contexts), "distinct questions", len(pairs))
+    print("distinct overall scores", len(scores))
 
     dates = [date(2026, 12, 25) + timedelta(days=i) for i in range(7)]
     flipped = different = different_flipped = 0
