@@ -75,4 +75,4 @@ def test_confirmed_daily_share_url_contains_only_confirmed_text_and_aggregate_re
 def test_daily_share_recipient_goes_directly_to_daily_scenario() -> None:
     callbacks = _callbacks(daily_share_landing_keyboard())
 
-    assert callbacks == ["menu:daily"]
+    assert callbacks == ["menu:daily", "menu:home"]

@@ -83,7 +83,12 @@ async def open_share_referral(
 ) -> UUID | None:
     """Start the recipient's own intake. No sender or reading identifier is needed."""
 
-    if message.from_user is None or message.chat.type != ChatType.PRIVATE:
+    if (
+        message.bot is None
+        or message.from_user is None
+        or message.chat.type != ChatType.PRIVATE
+        or message.chat.id != message.from_user.id
+    ):
         return None
     telegram_user = message.from_user
     recipient, step = await onboarding.start(
@@ -93,19 +98,6 @@ async def open_share_referral(
             first_name=telegram_user.first_name,
             language=telegram_user.language_code,
         )
-    )
-    logger.info(
-        "share_referral_started share_format=%s renderer_version=%s",
-        SHARE_FORMAT,
-        SHARE_RENDERER_VERSION,
-    )
-    await state.clear()
-    await state.update_data({SHARE_INTAKE_KEY: True})
-    # Use the same encrypted, safety-checked draft as the ordinary first question.
-    await state.set_state(
-        IntakeStates.waiting_for_conversation
-        if step is OnboardingStep.COMPLETE
-        else OnboardingStates.waiting_for_consent
     )
     await show_screen(
         message,
@@ -117,6 +109,19 @@ async def open_share_referral(
             ]
         ),
         state=state,
+    )
+    logger.info(
+        "share_referral_started share_format=%s renderer_version=%s",
+        SHARE_FORMAT,
+        SHARE_RENDERER_VERSION,
+    )
+    await state.clear()
+    await state.set_data({SHARE_INTAKE_KEY: True})
+    # Use the same encrypted, safety-checked draft as the ordinary first question.
+    await state.set_state(
+        IntakeStates.waiting_for_conversation
+        if step is OnboardingStep.COMPLETE
+        else OnboardingStates.waiting_for_consent
     )
     return recipient.id
 
