@@ -21,9 +21,10 @@ from app.bot.personal_oracle_handlers import (
     PENDING_QUESTION_KEY,
     PERSONAL_QUESTION_RESUME_PREFIXES,
 )
+from app.bot.public_share_handlers import DAILY_SHARE_ENTRY_PAYLOAD
 from app.bot.reading_followup_handlers import CANCEL_PREFIX, CONTEXT_PREFIX, REPLAY_PREFIX
 from app.bot.reading_return import DISPLAYED_READING
-from app.bot.reading_share_handlers import SHARE_INTAKE_KEY
+from app.bot.reading_share_handlers import SHARE_ENTRY_PAYLOAD, SHARE_INTAKE_KEY
 from app.bot.reading_story_context import continuation_story_id
 from app.bot.reading_update import UPDATE_PREFIX, UPDATE_SOURCE
 from app.bot.states import (
@@ -66,6 +67,48 @@ _STORY_ACTIONS: dict[str | None, tuple[str, ...]] = {
 }
 
 
+def _share_payload(message: Message) -> str | None:
+    parts = (message.text or message.caption or "").split(maxsplit=1)
+    if len(parts) == 2 and parts[0].partition("@")[0] == "/start":
+        return parts[1]
+    return None
+
+
+def _card_navigation(message: Message) -> bool:
+    # Older cards reuse ordinary menu actions. Telegram returns their title
+    # without HTML in the text or the photo caption.
+    title = (message.text or message.caption or "").partition("\n")[0]
+    return title.replace("<b>", "").replace("</b>", "") in {
+        "🌙 Вам прислали тему дня из Numa",
+        "✨ Вам прислали карточку Numa",
+    }
+
+
+def _can_open_card(raw_state: str | None, draft: dict[str, Any], *, link: bool) -> bool:
+    if draft == {SHARE_INTAKE_KEY: True}:
+        return raw_state in {
+            None,
+            IntakeStates.waiting_for_conversation.state,
+            OnboardingStates.waiting_for_consent.state,
+        }
+    if raw_state is None:
+        return draft.keys() <= {HOME_QUESTION, DISPLAYED_READING}
+    if raw_state == OnboardingStates.waiting_for_consent.state:
+        return draft == {HOME_QUESTION: True}
+    # A plain persona prompt can be replaced by an explicit /start link. A
+    # story, payment target or other active context must not travel with it.
+    return (
+        link
+        and raw_state
+        in {
+            TarotStates.waiting_for_question.state,
+            LoveOracleStates.waiting_for_question.state,
+            MysticalPsychologistStates.waiting_for_question.state,
+        }
+        and draft.keys() <= {"topic", "question", DIRECT_MODE_KEY}
+    )
+
+
 class FollowUpNavigationMiddleware(BaseMiddleware):
     async def __call__(
         self,
@@ -74,6 +117,36 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
         data: dict[str, Any],
     ) -> Any:
         raw_state = data.get("raw_state")
+        if isinstance(event, CallbackQuery) and event.data in {"menu:daily", "menu:home"}:
+            if not isinstance(event.message, Message):
+                # No identifiable screen. Never reset a newer draft.
+                return None
+            if _card_navigation(event.message) and not _can_open_card(
+                raw_state, await data["state"].get_data(), link=False
+            ):
+                await event.answer(
+                    "Сначала завершите текущий шаг или отмените его.", show_alert=True
+                )
+                return None
+        if (
+            isinstance(event, Message)
+            and event.chat.type == "private"
+            and (payload := _share_payload(event))
+            and payload.startswith(SHARE_ENTRY_PAYLOAD)
+        ):
+            # A malformed card link must never fall through to the general /start
+            # handler, which is allowed to replace an intake.
+            if payload not in {SHARE_ENTRY_PAYLOAD, DAILY_SHARE_ENTRY_PAYLOAD}:
+                await event.answer("Эта ссылка устарела. Продолжите с текущего экрана.")
+                return None
+            # The two early private handlers replace the intake only once Telegram
+            # accepts the landing. Do not let generic command navigation clear it.
+            if not _can_open_card(raw_state, await data["state"].get_data(), link=True):
+                await event.answer(
+                    "Сначала завершите текущий шаг или отмените его. Затем откройте ссылку снова."
+                )
+                return None
+            return await handler(event, data)
         # The new link and even an old or inaccessible exercise button are never
         # permission to discard a question, consent, checkout or paid follow-up.
         if work_phrase.is_work_phrase_action(event):
@@ -137,10 +210,26 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
                 state is None
                 or await state.get_state() != OnboardingStates.waiting_for_consent.state
                 or DIRECT_MODE_KEY in current
+                or SHARE_INTAKE_KEY in current
                 or PENDING_QUESTION_KEY in current
                 or (destination and event.data != f"onboarding:consent:{destination}")
             ):
                 await event.answer("Эта кнопка уже неактуальна. Начните заново с /start.")
+                return None
+        # Reject expired birth-profile actions before generic navigation retires
+        # the current form. Consent to an analysis and to a birth profile differ.
+        if isinstance(event, CallbackQuery) and event.data in {
+            "astro:consent:grant",
+            "astro:consent:decline",
+        }:
+            if not isinstance(event.message, Message):
+                return None
+            if event.message.chat.type != "private":
+                return await handler(event, data)
+            if raw_state != HoroscopeStates.waiting_for_consent.state:
+                await event.answer(
+                    "Эта кнопка устарела. Текущий шаг не изменился.", show_alert=True
+                )
                 return None
         # A previous sign picker must not clear an unrelated live form on Back.
         if (

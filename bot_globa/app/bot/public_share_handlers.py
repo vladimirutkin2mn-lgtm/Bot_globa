@@ -54,7 +54,8 @@ insight_entry_router = Router(name="shared-insight-entry")
 DAILY_SHARE_ENTRY_PAYLOAD = "share_day"
 DAILY_SHARE_FORMAT = "daily_public_inline_card_v4"
 DAILY_SHARE_SCENARIO = "daily_public_share_v4"
-DAILY_SHARE_CAMPAIGN = "daily_public_inline_card_v4"
+# The previous key could already be taken after an unsuccessful Telegram call.
+DAILY_SHARE_CAMPAIGN = "daily_landing_ack_v1"
 PERSONAL_SHARE_CAMPAIGN = "personal_insight_card_v1"
 DAILY_SHARE_CONFIRM_CALLBACK = "pubshare:daily:confirm"
 DAILY_SHARE_MEDIA_PATH_TEMPLATE = "/public/share/numa-daily-v8/{forecast_date}.jpg"
@@ -84,8 +85,8 @@ DAILY_SHARE_INLINE_DISABLED = (
 )
 DAILY_SHARE_LANDING = (
     "🌙 <b>Вам прислали тему дня из Numa</b>\n\n"
-    "Это общая тема сегодняшнего гороскопа. Откройте свой прогноз — если знак ещё не выбран, "
-    "Numa сначала предложит выбрать его."
+    "Тема в карточке общая для всех знаков. Здесь можно открыть свой прогноз на сегодня. "
+    "Если знак ещё не выбран, Numa предложит выбрать его."
 )
 
 
@@ -329,7 +330,8 @@ def daily_share_landing_keyboard() -> InlineKeyboardMarkup:
 
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="☀️ Мой прогноз на сегодня", callback_data="menu:daily")]
+            [InlineKeyboardButton(text="☀️ Прогноз на сегодня", callback_data="menu:daily")],
+            [InlineKeyboardButton(text="← В главное меню", callback_data="menu:home")],
         ]
     )
 
@@ -441,7 +443,9 @@ async def answer_daily_share_inline(
     await query.answer([result], cache_time=60, is_personal=False)
 
 
-@router.message(CommandStart(deep_link=True, magic=F.args == DAILY_SHARE_ENTRY_PAYLOAD))
+@insight_entry_router.message(
+    CommandStart(deep_link=True, magic=F.args == DAILY_SHARE_ENTRY_PAYLOAD)
+)
 async def open_daily_share_referral(
     message: Message,
     state: FSMContext,
@@ -450,9 +454,22 @@ async def open_daily_share_referral(
 ) -> None:
     """Land a daily-card recipient and record aggregate acquisition only."""
 
-    if message.from_user is None:
+    if (
+        message.bot is None
+        or message.from_user is None
+        or message.chat.type != "private"
+        or message.chat.id != message.from_user.id
+    ):
         return
     user, _ = await onboarding.start(_telegram_identity(message))
+    await show_screen(
+        message,
+        Scene.MAIN_MENU,
+        DAILY_SHARE_LANDING,
+        reply_markup=daily_share_landing_keyboard(),
+        state=state,
+    )
+    await state.clear()
     await _track_recipient_entry(
         numa_product_analytics,
         user.id,
@@ -460,14 +477,6 @@ async def open_daily_share_referral(
         source=ProductSource.SHARED_DAILY,
         scenario_version=DAILY_SHARE_SCENARIO,
         campaign_code=DAILY_SHARE_CAMPAIGN,
-    )
-    await state.clear()
-    await show_screen(
-        message,
-        Scene.MAIN_MENU,
-        DAILY_SHARE_LANDING,
-        reply_markup=daily_share_landing_keyboard(),
-        state=state,
     )
 
 
