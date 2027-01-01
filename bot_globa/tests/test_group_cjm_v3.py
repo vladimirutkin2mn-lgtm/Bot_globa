@@ -89,7 +89,7 @@ def test_compatibility_private_cta_preserves_originating_scenario(
     assert love_callbacks[0] == "p108:private:compatibility:love"
     assert [(button.text, button.url) for row in work.inline_keyboard for button in row] == [
         ("Подготовить фразу", "https://t.me/numa_bot?start=work_phrase"),
-        ("🪐 Создать карту", "https://t.me/numa_bot?start=astro"),
+        ("🪐 Создать карту", "https://t.me/numa_bot?start=game_compatibility_astro"),
         ("🔄 Посчитать точнее", None),
         ("← К играм", None),
     ]

@@ -12,6 +12,7 @@ from aiogram.enums import ChatType
 from aiogram.filters import CommandObject
 from aiogram.types import CallbackQuery, Message, TelegramObject, Update
 
+from app.bot.game_entry_events import GAME_TARGETS
 from app.domain.conversion_experiment import preview_assignment_for_scenario
 from app.observability.context import current_correlation_id
 from app.providers.numa_product_analytics import ProductFlow, ProductSource, QuestionOrigin
@@ -89,6 +90,9 @@ def runtime_signal(
         and command is not None
     ):
         mode = command.args if command.command == "start" else command.command
+        # Keep the ordinary practice signal independent from the game recipient cohort.
+        if command.command == "start" and mode is not None and message.text:
+            mode = GAME_TARGETS.get(mode, mode)
         if mode is not None and mode in _PRACTICES:
             return _signal(
                 message.from_user.id,

@@ -10,10 +10,13 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     Message,
     TelegramObject,
+    Update,
 )
 
+from app.bot.game_entry_events import track_phrase_open
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
+from app.providers.analytics import AnalyticsClient
 
 router = Router(name="work-phrase")
 PAYLOAD = "work_phrase"
@@ -79,8 +82,14 @@ async def _show(message: Message, state: FSMContext, action: str = _AGAIN) -> No
 
 
 @router.message(F.text, CommandStart(deep_link=True, magic=F.args == PAYLOAD))
-async def enter(message: Message, state: FSMContext) -> None:
+async def enter(
+    message: Message,
+    state: FSMContext,
+    analytics: AnalyticsClient,
+    event_update: Update | None = None,
+) -> None:
     await _show(message, state)
+    await track_phrase_open(analytics, event_update)
 
 
 @router.callback_query(F.data.in_({_DAY, _EVENING, _AGAIN}))

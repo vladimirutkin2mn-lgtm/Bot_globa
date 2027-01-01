@@ -4,7 +4,9 @@ import asyncio
 import subprocess
 import sys
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import pytest
 from aiogram import Bot
@@ -47,6 +49,7 @@ async def _exercise() -> None:
     onboarding.start.return_value = actor, OnboardingStep.CONSENT
     onboarding.analysis_allowed.return_value = False
     analytics = AsyncMock()
+    anonymous = AsyncMock()
     enter = "/start work_phrase"
 
     async def send(
@@ -85,6 +88,7 @@ async def _exercise() -> None:
                 privacy_retention_days=30,
                 onboarding=onboarding,
                 numa_product_analytics=analytics,
+                analytics=anonymous,
             ),
         )
         return "\n".join(shown_texts(session.methods[index:]))
@@ -125,10 +129,14 @@ async def _exercise() -> None:
             assert await state.get_state() is None and not await state.get_data()
             assert not onboarding.mock_calls
             analytics.track.assert_not_awaited()
+            anonymous.track.assert_awaited_once_with(
+                None, "group_work_phrase_opened", {"source": "group_add"}
+            )
             assert texts.MAIN_MENU in await send(result["← В главное меню"])
             assert (await state.get_data())[HOME_QUESTION]
             onboarding.start.assert_awaited_once()
-            onboarding.current_user.return_value = actor
+            recipient = uuid4()
+            onboarding.current_user.return_value = SimpleNamespace(id=recipient)
             await state.set_state(OnboardingStates.waiting_for_consent)
             assert prompt in await send("/start@numa_test work_phrase")
             assert await state.get_state() is None
@@ -144,7 +152,14 @@ async def _exercise() -> None:
                     await send(result["Задать свой вопрос"])
                 assert await state.get_state() is None and not await state.get_data()
                 assert prompt in await send(enter)
+            analytics.track.assert_not_awaited()
             await send(result["Задать свой вопрос"])
+            analytics.track.assert_awaited_once()
+            entry = analytics.track.await_args.kwargs
+            assert entry["event"] == "numa_recipient_entry"
+            assert entry["user_id"] == recipient
+            assert entry["attribution"].source == "group_compatibility"
+            assert entry["properties"] == {"campaign_code": "work_phrase_ask_v1"}
             assert await state.get_state() == OnboardingStates.waiting_for_consent.state
             assert (await state.get_data())[DIRECT_MODE_KEY] == "auto"
             for pending in (
@@ -175,10 +190,14 @@ async def _exercise() -> None:
             await send(result["Задать свой вопрос"])
             assert await state.get_data() == payment
             onboarding.accept_consent.assert_not_awaited()
+            analytics.track.assert_awaited_once()
             await state.clear()
             onboarding.analysis_allowed.return_value = True
             assert prompt in await send(enter)
+            analytics.track.side_effect = RuntimeError("unavailable")
             assert AUTO_PROMPT in await send(choices["Задать свой вопрос"])
+            assert analytics.track.await_count == 2
+            assert analytics.track.await_args.kwargs == entry
             assert await state.get_state() == IntakeStates.waiting_for_conversation.state
             assert await state.get_data() == {DIRECT_MODE_KEY: "auto"}
     finally:

@@ -39,7 +39,11 @@ def _precision_keyboard_with_private(
         return InlineKeyboardMarkup(
             inline_keyboard=[
                 [InlineKeyboardButton(text="Подготовить фразу", url=base + work_phrase.PAYLOAD)],
-                [InlineKeyboardButton(text="🪐 Создать карту", url=base + "astro")],
+                [
+                    InlineKeyboardButton(
+                        text="🪐 Создать карту", url=base + "game_compatibility_astro"
+                    )
+                ],
                 *current.inline_keyboard,
             ]
         )
