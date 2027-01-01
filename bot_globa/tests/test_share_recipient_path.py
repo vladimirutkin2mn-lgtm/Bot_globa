@@ -125,6 +125,7 @@ async def _exercise() -> None:
         chat_id: int = 42,
         caption: str | None = None,
         vanished: bool = False,
+        inline: bool = False,
     ) -> str:
         message = Message(
             message_id=len(session.methods) + 1,
@@ -147,6 +148,14 @@ async def _exercise() -> None:
             if click
             else message
         )
+        if inline:
+            event = CallbackQuery(
+                id="action",
+                chat_instance="test",
+                data=value,
+                from_user=actor,
+                inline_message_id="expired",
+            ).as_(bot)
         index = len(session.methods)
         await dp.propagate_event(
             "callback_query" if click else "message",
@@ -282,6 +291,16 @@ async def _exercise() -> None:
                 await send(action, click=True)
                 assert await state.get_data() == pending_question
                 assert await state.get_state() == OnboardingStates.waiting_for_consent.state
+            for action in ("astro:consent:grant", "astro:consent:decline"):
+                for missing in ("inline", "vanished"):
+                    assert not await send(
+                        action,
+                        click=True,
+                        inline=missing == "inline",
+                        vanished=missing == "vanished",
+                    )
+                    assert await state.get_data() == pending_question
+                    assert await state.get_state() == OnboardingStates.waiting_for_consent.state
             onboarding.accept_consent.assert_not_awaited()
             profiles.grant_consent.assert_not_awaited()
             use_case.create_preview.assert_not_awaited()

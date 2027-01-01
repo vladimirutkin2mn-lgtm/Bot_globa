@@ -218,15 +218,19 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
                 return None
         # Reject expired birth-profile actions before generic navigation retires
         # the current form. Consent to an analysis and to a birth profile differ.
-        if (
-            isinstance(event, CallbackQuery)
-            and event.data in {"astro:consent:grant", "astro:consent:decline"}
-            and raw_state != HoroscopeStates.waiting_for_consent.state
-            and event.message is not None
-            and event.message.chat.type == "private"
-        ):
-            await event.answer("Эта кнопка устарела. Текущий шаг не изменился.", show_alert=True)
-            return None
+        if isinstance(event, CallbackQuery) and event.data in {
+            "astro:consent:grant",
+            "astro:consent:decline",
+        }:
+            if not isinstance(event.message, Message):
+                return None
+            if event.message.chat.type != "private":
+                return await handler(event, data)
+            if raw_state != HoroscopeStates.waiting_for_consent.state:
+                await event.answer(
+                    "Эта кнопка устарела. Текущий шаг не изменился.", show_alert=True
+                )
+                return None
         # A previous sign picker must not clear an unrelated live form on Back.
         if (
             raw_state is not None
