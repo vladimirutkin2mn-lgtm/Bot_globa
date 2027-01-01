@@ -1,20 +1,24 @@
 """Sun-sign fallback for group astrology and three-round Astro Duel."""
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date
 from html import escape
 
 import astronomy
 from aiogram import Bot, F
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.bot import group_compatibility_handlers as compatibility
 from app.bot import group_handlers, group_social_handlers
 from app.bot import group_viral_handlers as viral
+from app.bot.group_game_events import track_game_transition
 from app.bot.scene_media import send_art
 from app.bot.tarot_art import card_art
 from app.domain.natal_chart import NatalBody, NatalChartResult, ZodiacSign
 from app.providers.analytics import AnalyticsClient
+from app.providers.numa_product_analytics import GroupFunnelEvent
 from app.services.birth_profile import BirthProfileService
 from app.services.onboarding import OnboardingService
 
@@ -501,6 +505,12 @@ def _round_keyboard(
     )
 
 
+def _validate_round(first_id: int, second_id: int, raw_index: str) -> None:
+    # Round zero is rendered by the challenge or sign picker, never a Next button.
+    if first_id == second_id or raw_index not in {"1", "2"}:
+        raise ValueError("invalid duel round")
+
+
 async def _render_round(
     message: Message,
     bot: Bot,
@@ -511,6 +521,8 @@ async def _render_round(
     second_name: str,
     index: int,
     signs: tuple[str, str] | None,
+    *,
+    on_winner: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     item = series.rounds[index]
     round_winner = first_name if item.winner_id == first_id else second_name
@@ -548,6 +560,9 @@ async def _render_round(
         + f"\n\n🌌 Победитель — <b>{escape(winner)}</b>.",
         reply_markup=None,
     )
+    # Telegram accepted the winner. The separate illustration may still fail.
+    if on_winner is not None:
+        await on_winner()
     card = viral._stable_card(
         "group-astro-duel-card-v2",
         first_id,
@@ -555,16 +570,23 @@ async def _render_round(
         message.date.date(),
         winner,
     )
-    await send_art(
-        bot,
-        message.chat.id,
-        card_art(card.code),
-        f"🃏 <b>Карта битвы — {card.name_ru}</b>\n\n{card.upright_theme}.",
-        reply_markup=group_social_handlers._party_back(
-            await viral._bot_username(bot),
-            "💞 Проверить совместимость",
-        ),
-    )
+    try:
+        await send_art(
+            bot,
+            message.chat.id,
+            card_art(card.code),
+            f"🃏 <b>Карта битвы — {card.name_ru}</b>\n\n{card.upright_theme}.",
+            reply_markup=group_social_handlers._party_back(
+                await viral._bot_username(bot),
+                "💞 Проверить совместимость",
+            ),
+        )
+    except (TelegramAPIError, OSError):
+        # Keep the next action available on the accepted result if the card failed.
+        await message.edit_reply_markup(
+            reply_markup=group_social_handlers._party_back(None, "💞 Проверить совместимость"),
+        )
+        raise
 
 
 async def _quick_couple(
@@ -751,6 +773,12 @@ async def viral_action_v2(
     if not isinstance(message, Message) or data is None:
         await callback.answer()
         return
+
+    async def winner_delivered() -> None:
+        await track_game_transition(
+            callback, message, analytics, GroupFunnelEvent.GAME_COMPLETED, game="duel"
+        )
+
     try:
         if data.startswith("v:C:"):
             players = viral._decode_users(data[4:])
@@ -774,7 +802,9 @@ async def viral_action_v2(
                 await callback.answer("Нужен соперник 🙂")
                 return
             await callback.answer("Вызов принят ⚔️")
-            await message.edit_reply_markup(reply_markup=None)
+            await track_game_transition(
+                callback, message, analytics, GroupFunnelEvent.GAME_STARTED, game="duel"
+            )
             await _duel_v2(
                 message,
                 bot,
@@ -786,7 +816,7 @@ async def viral_action_v2(
             return
         if data.startswith("v:D:"):
             first_id, second_id = _decode_pair(data[4:])
-            if callback.from_user.id not in {first_id, second_id}:
+            if first_id == second_id or callback.from_user.id not in {first_id, second_id}:
                 await callback.answer("Проверить дуэль могут только её участники.")
                 return
             await callback.answer("Проверяю профили ✨")
@@ -802,6 +832,8 @@ async def viral_action_v2(
         if data.startswith("g2:q:"):
             _, _, mode, pair, raw_signs = data.split(":", 4)
             first_id, second_id = _decode_pair(pair)
+            if mode not in {"c", "d"} or first_id == second_id:
+                raise ValueError("invalid game")
             await _start_sign_picker(
                 callback,
                 message,
@@ -832,6 +864,7 @@ async def viral_action_v2(
         if data.startswith("g2:r:"):
             _, _, pair, raw_index = data.split(":", 3)
             first_id, second_id = _decode_pair(pair)
+            _validate_round(first_id, second_id, raw_index)
             if callback.from_user.id not in {first_id, second_id}:
                 await callback.answer("Раунд продолжают участники дуэли.")
                 return
@@ -871,11 +904,13 @@ async def viral_action_v2(
                 second_name,
                 int(raw_index),
                 None,
+                on_winner=winner_delivered,
             )
             return
         if data.startswith("g2:R:"):
             _, _, pair, raw_signs, raw_index = data.split(":", 4)
             first_id, second_id = _decode_pair(pair)
+            _validate_round(first_id, second_id, raw_index)
             if callback.from_user.id not in {first_id, second_id}:
                 await callback.answer("Раунд продолжают участники дуэли.")
                 return
@@ -905,6 +940,7 @@ async def viral_action_v2(
                 second_name,
                 int(raw_index),
                 sign_codes,
+                on_winner=winner_delivered,
             )
             return
     except (KeyError, TypeError, ValueError):

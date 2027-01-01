@@ -1,6 +1,5 @@
 """Interactive, consented natal compatibility for Telegram group chats."""
 
-from hashlib import sha256
 from html import escape
 
 from aiogram import Bot, F
@@ -12,11 +11,11 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.bot import group_handlers
+from app.bot.group_game_events import track_game_transition
 from app.domain.natal_chart import NatalBody, NatalChartResult, NatalTimePrecision, ZodiacSign
 from app.domain.synastry import CompatibilityContext, SynastryResult, calculate_synastry
-from app.observability.context import reset_correlation_id, set_correlation_id
 from app.providers.analytics import AnalyticsClient
-from app.providers.numa_product_analytics import GROUP_FUNNEL_SOURCE, GroupFunnelEvent
+from app.providers.numa_product_analytics import GroupFunnelEvent
 from app.services.birth_profile import BirthProfileConsentRequiredError, BirthProfileService
 from app.services.natal_chart import AstronomyEngineNatalChartCalculator
 from app.services.onboarding import OnboardingService
@@ -221,22 +220,14 @@ async def track_compatibility(
     event: GroupFunnelEvent,
     context: CompatibilityContext | None,
 ) -> None:
-    """One transition per lobby message and angle, even across concurrent retries.
-
-    The group provider already enforces uniqueness on event + correlation ID.
-    Scope the opaque key strictly to this write. No actor, sign or chat ID is used.
-    """
-    angle = context.value if context is not None else "legacy"
-    transition = (
-        f"compatibility:{event.value}:{callback.chat_instance}:{message.message_id}:{angle}"
+    await track_game_transition(
+        callback,
+        message,
+        analytics,
+        event,
+        game="compatibility",
+        angle=context.value if context is not None else "legacy",
     )
-    _, token = set_correlation_id(sha256(transition.encode()).hexdigest())
-    try:
-        await analytics.track(
-            None, event.value, {"source": GROUP_FUNNEL_SOURCE, "game": "compatibility"}
-        )
-    finally:
-        reset_correlation_id(token)
 
 
 async def finish_quick_result(
