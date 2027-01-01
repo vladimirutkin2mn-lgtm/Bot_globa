@@ -221,6 +221,8 @@ async def _exercise() -> None:
                     assert "завершите текущий шаг" in await send(
                         link.replace("/start", "/start@numa_test")
                     )
+                    for bad_link in (link + " ", link + "_extra"):
+                        assert "ссылка устарела" in await send(bad_link)
                     for action, previous_caption in (
                         ("menu:daily", "🌙 Вам прислали тему дня из Numa\n\nПрошлая версия"),
                         ("menu:home", insight.SHARE_LANDING),
@@ -255,12 +257,37 @@ async def _exercise() -> None:
             # An analytics outage must not interrupt the recipient's own reading.
             analytics.track.side_effect = TimeoutError
             assert insight.SHARE_LANDING in await send("/start share")
+            # The card invites a question. None of the earlier consent buttons
+            # belongs to this prompt. The new question must still reach its own consent.
+            before = await state.get_data()
+            for action in (
+                "onboarding:consent",
+                "onboarding:consent:love",
+                "onboarding:consent:astro",
+                "onboarding:consent:tarot",
+                "onboarding:consent:psy",
+                "astro:consent:grant",
+                "astro:consent:decline",
+            ):
+                await send(action, click=True)
+                assert await state.get_data() == before
+                assert await state.get_state() == OnboardingStates.waiting_for_consent.state
+            onboarding.accept_consent.assert_not_awaited()
             weekly = "Хочу астрологический прогноз на неделю по работе"
             await send(weekly)
+            accept = button("oracle:consent:auto:")
+            pending_question = await state.get_data()
+            assert pending_question[PENDING_QUESTION_KEY] == weekly
+            for action in ("astro:consent:grant", "astro:consent:decline", "onboarding:consent"):
+                await send(action, click=True)
+                assert await state.get_data() == pending_question
+                assert await state.get_state() == OnboardingStates.waiting_for_consent.state
+            onboarding.accept_consent.assert_not_awaited()
+            profiles.grant_consent.assert_not_awaited()
             use_case.create_preview.assert_not_awaited()
             use_case.create_preview.return_value = _astro()
             onboarding.analysis_allowed.return_value = True
-            assert await send(button("oracle:consent:auto:"), click=True)
+            assert await send(accept, click=True)
             delivered(weekly, "week_forecast")
 
             analytics.track.side_effect = None

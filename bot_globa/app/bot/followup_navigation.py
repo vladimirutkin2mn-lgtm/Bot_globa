@@ -67,13 +67,11 @@ _STORY_ACTIONS: dict[str | None, tuple[str, ...]] = {
 }
 
 
-def _share_link(message: Message) -> bool:
+def _share_payload(message: Message) -> str | None:
     parts = (message.text or message.caption or "").split(maxsplit=1)
-    return (
-        len(parts) == 2
-        and parts[0].partition("@")[0] == "/start"
-        and parts[1] in {SHARE_ENTRY_PAYLOAD, DAILY_SHARE_ENTRY_PAYLOAD}
-    )
+    if len(parts) == 2 and parts[0].partition("@")[0] == "/start":
+        return parts[1]
+    return None
 
 
 def _card_navigation(message: Message) -> bool:
@@ -130,7 +128,17 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
                     "Сначала завершите текущий шаг или отмените его.", show_alert=True
                 )
                 return None
-        if isinstance(event, Message) and event.chat.type == "private" and _share_link(event):
+        if (
+            isinstance(event, Message)
+            and event.chat.type == "private"
+            and (payload := _share_payload(event))
+            and payload.startswith(SHARE_ENTRY_PAYLOAD)
+        ):
+            # A malformed card link must never fall through to the general /start
+            # handler, which is allowed to replace an intake.
+            if payload not in {SHARE_ENTRY_PAYLOAD, DAILY_SHARE_ENTRY_PAYLOAD}:
+                await event.answer("Эта ссылка устарела. Продолжите с текущего экрана.")
+                return None
             # The two early private handlers replace the intake only once Telegram
             # accepts the landing. Do not let generic command navigation clear it.
             if not _can_open_card(raw_state, await data["state"].get_data(), link=True):
@@ -202,11 +210,23 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
                 state is None
                 or await state.get_state() != OnboardingStates.waiting_for_consent.state
                 or DIRECT_MODE_KEY in current
+                or SHARE_INTAKE_KEY in current
                 or PENDING_QUESTION_KEY in current
                 or (destination and event.data != f"onboarding:consent:{destination}")
             ):
                 await event.answer("Эта кнопка уже неактуальна. Начните заново с /start.")
                 return None
+        # Reject expired birth-profile actions before generic navigation retires
+        # the current form. Consent to an analysis and to a birth profile differ.
+        if (
+            isinstance(event, CallbackQuery)
+            and event.data in {"astro:consent:grant", "astro:consent:decline"}
+            and raw_state != HoroscopeStates.waiting_for_consent.state
+            and event.message is not None
+            and event.message.chat.type == "private"
+        ):
+            await event.answer("Эта кнопка устарела. Текущий шаг не изменился.", show_alert=True)
+            return None
         # A previous sign picker must not clear an unrelated live form on Back.
         if (
             raw_state is not None
