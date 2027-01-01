@@ -11,6 +11,7 @@ from aiogram.types import CallbackQuery, Message, TelegramObject
 from app.bot import work_phrase
 from app.bot.consent import DESTINATION
 from app.bot.daily_keyboards import is_daily_picker
+from app.bot.group_recipient import is_game_link
 from app.bot.home_question import HOME_QUESTION
 from app.bot.horoscope_question import ROUTED_QUESTION
 from app.bot.persona_flow import FEEDBACK_NAMESPACE, FOLLOWUP_NAMESPACE
@@ -76,7 +77,8 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
         raw_state = data.get("raw_state")
         # The new link and even an old or inaccessible exercise button are never
         # permission to discard a question, consent, checkout or paid follow-up.
-        if work_phrase.is_work_phrase_action(event):
+        game_link = is_game_link(event)
+        if game_link or work_phrase.is_work_phrase_action(event):
             if isinstance(event, CallbackQuery) and (
                 not isinstance(event.message, Message) or event.message.chat.type != "private"
             ):
@@ -91,11 +93,14 @@ class FollowUpNavigationMiddleware(BaseMiddleware):
                 if isinstance(event, CallbackQuery):
                     await event.answer(work_phrase.BUSY, show_alert=True)
                 elif isinstance(event, Message):
-                    await event.answer(work_phrase.BUSY)
+                    await event.answer(
+                        "Сначала завершите текущий шаг или отмените его."
+                        if game_link
+                        else work_phrase.BUSY
+                    )
                 return None
-            if isinstance(event, CallbackQuery) and event.data == work_phrase.ASK:
-                # Both the consent and question prompts prepare their FSM before sending.
-                # Keep this exact exercise retryable if Telegram never confirms the screen.
+            if game_link or (isinstance(event, CallbackQuery) and event.data == work_phrase.ASK):
+                # The private landing prepares its FSM before Telegram confirms delivery.
                 try:
                     return await handler(event, data)
                 except (TelegramAPIError, TimeoutError):

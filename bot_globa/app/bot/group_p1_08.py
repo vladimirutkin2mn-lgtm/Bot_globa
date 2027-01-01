@@ -16,6 +16,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from app.bot import core_handlers, group_handlers
 from app.bot import group_compatibility_handlers as compatibility
 from app.bot import group_viral_upgrade as viral_upgrade
+from app.bot.game_entry_events import GAME_TARGETS
 from app.bot.scene_media import Scene
 from app.bot.screen import show_screen
 from app.domain.natal_chart import NatalChartResult
@@ -23,7 +24,6 @@ from app.domain.synastry import CompatibilityContext
 from app.providers.analytics import AnalyticsClient
 from app.providers.numa_product_analytics import (
     GROUP_FUNNEL_SOURCE,
-    GROUP_GAME_CODES,
     GroupFunnelEvent,
 )
 from app.services.birth_profile import BirthProfileService
@@ -252,7 +252,8 @@ async def group_to_private(
         await callback.answer()
         return
     game, target = parts[2], parts[3]
-    if game not in GROUP_GAME_CODES or target not in {"astro", "love"}:
+    payload = f"game_{game}_{target}"
+    if GAME_TARGETS.get(payload) != target:
         await callback.answer("Не получилось открыть личный сценарий.")
         return
     await _track_group(analytics, GroupFunnelEvent.TO_PRIVATE_CLICKED, game=game)
@@ -270,7 +271,7 @@ async def group_to_private(
                     [
                         InlineKeyboardButton(
                             text="Открыть Numa",
-                            url=f"https://t.me/{clean_username}?start={target}",
+                            url=f"https://t.me/{clean_username}?start={payload}",
                         )
                     ]
                 ]

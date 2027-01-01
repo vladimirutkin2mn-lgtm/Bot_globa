@@ -8,6 +8,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.bot import consent, keyboards, texts, work_phrase
+from app.bot.game_entry_events import WORK_ASK, track_game_entry
 from app.bot.home_question import (
     HOME_QUESTION,
     HomeQuestionFilter,
@@ -64,6 +65,7 @@ from app.bot.states import DIRECT_MODE_KEY, IntakeStates, OnboardingStates
 from app.providers.analytics import OracleProductEvent
 from app.providers.numa_product_analytics import QuestionOrigin
 from app.services.birth_profile import BirthProfileService
+from app.services.numa_product_analytics import NumaProductAnalytics
 from app.services.onboarding import OnboardingService, TelegramIdentity
 from app.services.oracle_product_analytics import OracleProductAnalytics
 
@@ -154,6 +156,7 @@ async def start_personal_oracle(
     onboarding: OnboardingService,
     privacy_retention_days: int,
     oracle_analytics: OracleProductAnalytics | None = None,
+    numa_product_analytics: NumaProductAnalytics | None = None,
 ) -> None:
     await callback.answer()
     if not isinstance(callback.message, Message):
@@ -166,15 +169,12 @@ async def start_personal_oracle(
     await _ensure_user(callback, onboarding)
     if not await onboarding.analysis_allowed(callback.from_user.id):
         await _ask_consent(callback.message, state, privacy_retention_days, mode)
-        return
-    await _open_mode(
-        callback.message,
-        callback.from_user.id,
-        state,
-        mode,
-        onboarding,
-        oracle_analytics,
-    )
+    else:
+        await _open_mode(
+            callback.message, callback.from_user.id, state, mode, onboarding, oracle_analytics
+        )
+    if callback.data == work_phrase.ASK and numa_product_analytics is not None:
+        await track_game_entry(onboarding, callback.from_user.id, numa_product_analytics, WORK_ASK)
 
 
 @router.callback_query(F.data == ASTRO_CALLBACK)

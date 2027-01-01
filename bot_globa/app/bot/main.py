@@ -15,6 +15,7 @@ from app.bot.daily_feedback_handlers import router as daily_feedback_router
 from app.bot.daily_snapshot_handlers import router as daily_snapshot_router
 from app.bot.followup_navigation import FollowUpNavigationMiddleware
 from app.bot.group_handlers import router as group_router
+from app.bot.group_recipient import router as group_recipient_router
 from app.bot.group_runtime import install_group_runtime
 from app.bot.horoscope_handlers import HoroscopeQuestionServices, create_horoscope_router
 from app.bot.horoscope_renderer import HoroscopeRenderer
@@ -248,6 +249,7 @@ def create_dispatcher(
 
     install_group_runtime()
     dispatcher.include_router(chat_scope_router)
+    dispatcher.include_router(group_recipient_router)
     dispatcher.include_router(telegram_stars_router)
     dispatcher.include_router(refund_router)
     dispatcher.include_router(subscription_router)

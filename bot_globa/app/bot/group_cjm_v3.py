@@ -107,7 +107,7 @@ def _precision_keyboard(
                 [
                     InlineKeyboardButton(
                         text=f"🪐 {name}: сделать точнее",
-                        url=f"https://t.me/{clean_username}?start=astro",
+                        url=f"https://t.me/{clean_username}?start=game_compatibility_astro",
                     )
                 ]
             )

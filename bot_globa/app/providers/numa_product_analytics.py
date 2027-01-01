@@ -81,6 +81,7 @@ class GroupFunnelEvent(StrEnum):
     GAME_STARTED = "group_game_started"
     GAME_COMPLETED = "group_game_completed"
     TO_PRIVATE_CLICKED = "group_to_private_clicked"
+    WORK_PHRASE_OPENED = "group_work_phrase_opened"
 
 
 GROUP_FUNNEL_SOURCE = "group_add"
@@ -122,6 +123,7 @@ _EVENT_PROPERTIES: dict[str, frozenset[str]] = {
 }
 _GROUP_EVENT_PROPERTIES: dict[str, frozenset[str]] = {
     GroupFunnelEvent.ENTRY_OPENED.value: frozenset({"source"}),
+    GroupFunnelEvent.WORK_PHRASE_OPENED.value: frozenset({"source"}),
     GroupFunnelEvent.ADD_STARTED.value: frozenset({"source"}),
     GroupFunnelEvent.GAME_STARTED.value: frozenset({"source", "game"}),
     GroupFunnelEvent.GAME_COMPLETED.value: frozenset({"source", "game"}),
