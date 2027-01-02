@@ -17,6 +17,7 @@ from app.bot.followup_navigation import FollowUpNavigationMiddleware
 from app.bot.group_handlers import router as group_router
 from app.bot.group_recipient import router as group_recipient_router
 from app.bot.group_runtime import install_group_runtime
+from app.bot.group_story_handlers import story_timer
 from app.bot.horoscope_handlers import HoroscopeQuestionServices, create_horoscope_router
 from app.bot.horoscope_renderer import HoroscopeRenderer
 from app.bot.memory_handlers import router as memory_router
@@ -71,6 +72,7 @@ from app.services.birth_profile import BirthProfileService
 from app.services.checkout_service import CheckoutService
 from app.services.credits_service import CreditsService
 from app.services.daily_horoscope import DailyHoroscopePreferenceService
+from app.services.group_story import GroupStoryService
 from app.services.horoscope_facts import HoroscopeFactService
 from app.services.horoscope_generation import HoroscopeGenerationService
 from app.services.horoscope_reading import HoroscopeReadingUseCase
@@ -270,6 +272,7 @@ def create_dispatcher(
     dispatcher.include_router(group_router)
     dispatcher.include_router(core_router)
     restrict_personal_routes(dispatcher, telegram_stars_router)
+    dispatcher["group_stories"] = GroupStoryService(sessions, cipher)
     dispatcher["database_engine"] = resolved_engine
     dispatcher["owns_database_engine"] = engine is None
     dispatcher["llm_client"] = llm
@@ -429,7 +432,8 @@ async def run(settings: Settings | None = None) -> None:
     try:
         await bot.delete_webhook(drop_pending_updates=False)
         await prepare_runtime(bot, dispatcher["persona_registry"])
-        await dispatcher.start_polling(bot)
+        async with story_timer(bot, dispatcher["group_stories"]):
+            await dispatcher.start_polling(bot, close_bot_session=False)
     finally:
         try:
             await close_dispatcher(dispatcher)

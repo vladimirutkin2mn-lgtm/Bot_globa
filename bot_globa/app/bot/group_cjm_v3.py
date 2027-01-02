@@ -1,7 +1,7 @@
 """Task 06: compact group entry and context-preserving quick compatibility.
 
-Legacy group commands remain available, but the primary group CJM intentionally exposes
-only the two games a new group needs to understand: compatibility and Astro Duel.
+Keep the story, its deck and both sign games in the primary menu.
+Legacy group commands remain available through the group help command.
 Compatibility keeps its selected context even when natal profiles are missing and moves
 straight into self-confirmed sun-sign selection instead of an intermediate upsell screen.
 """
@@ -29,12 +29,7 @@ from app.services.onboarding import OnboardingService
 _INSTALL_MARKERS: set[str] = set()
 _PREVIOUS_COMPATIBILITY_RENDER: Callable[..., Awaitable[bool]] | None = None
 
-GROUP_ENTRY_TEXT = (
-    "✨ <b>Быстро поиграть вместе</b>\n\n"
-    "Выберите игру. Участники подтверждают себя сами кнопками, а если натальной карты нет — "
-    "достаточно выбрать свой знак.\n\n"
-    "Numa не читает обычную переписку группы и не требует прав администратора."
-)
+GROUP_ENTRY_TEXT = group_handlers.GROUP_MENU_TEXT
 
 # Use the topic for a question. The sign calculation has no context input.
 _QUICK_QUESTIONS: dict[CompatibilityContext, str] = {
@@ -54,10 +49,12 @@ _QUICK_QUESTIONS: dict[CompatibilityContext, str] = {
 
 
 def compact_group_menu() -> InlineKeyboardMarkup:
-    """Keep the first group decision to the two core multiplayer games."""
+    """Keep long labels on their own rows on narrow phones."""
 
     return InlineKeyboardMarkup(
         inline_keyboard=[
+            [InlineKeyboardButton(text="🕰 Прошлая жизнь чата", callback_data="gl:start")],
+            [InlineKeyboardButton(text="🃏 Колода чата", callback_data="gl:deck")],
             [InlineKeyboardButton(text="💞 Совместимость", callback_data="gcu:open")],
             [InlineKeyboardButton(text="⚔️ Астро-дуэль", callback_data="v:o:d")],
         ]

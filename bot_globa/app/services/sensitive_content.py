@@ -25,6 +25,7 @@ class ContentPurpose(StrEnum):
     BIRTH_PROFILE = "birth-profile"
     TELEGRAM_UPDATE = "telegram-update"
     TELEGRAM_FSM_DATA = "telegram-fsm-data"
+    GROUP_STORY = "group-story"
     DELETION_RECIPIENT = "deletion-renewal-recipient"
     PAYMENT_METHOD = "payment-method"
     FOLLOW_UP_QUESTION = "follow-up-question"
