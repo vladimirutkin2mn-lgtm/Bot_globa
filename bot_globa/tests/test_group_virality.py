@@ -165,7 +165,7 @@ def test_nested_group_results_can_return_to_their_picker() -> None:
     assert event.inline_keyboard[-1][0].text == "← К выбору события"
 
 
-def test_group_commands_match_help_one_to_one() -> None:
+def test_group_commands_match_help_except_hidden_story_commands() -> None:
     expected_commands = [
         "pastlife",
         "deck",
@@ -194,10 +194,11 @@ def test_group_commands_match_help_one_to_one() -> None:
         for line in command_block.splitlines()
         if (match := re.search(r"/(\w+)\s+—", line)) is not None
     ]
-    assert help_command_lines == expected_commands
-    assert "• /pastlife —" in GROUP_HELP
-    assert "• /deck —" in GROUP_HELP
-    assert "согласны все игроки" in GROUP_HELP
+    assert help_command_lines == [
+        command for command in expected_commands if command not in {"pastlife", "deck"}
+    ]
+    assert "/pastlife" not in GROUP_HELP
+    assert "/deck" not in GROUP_HELP
     assert "/event вечер —" not in GROUP_HELP
     assert "/event поездка —" not in GROUP_HELP
     assert "/event событие —" not in GROUP_HELP

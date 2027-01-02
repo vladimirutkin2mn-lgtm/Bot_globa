@@ -158,10 +158,11 @@ async def _exercise_dispatcher() -> None:
                     answer.assert_awaited_once()
                     assert answer.await_args is not None
                     assert "играем" in answer.await_args.args[0]
+                    assert "/grouphelp" in answer.await_args.args[0]
+                    assert "Прошл" not in answer.await_args.args[0]
+                    assert "Колод" not in answer.await_args.args[0]
                     menu = answer.await_args.kwargs["reply_markup"]
                     assert [row[0].callback_data for row in menu.inline_keyboard] == [
-                        "gl:start",
-                        "gl:deck",
                         "gcu:open",
                         "v:o:d",
                     ]
@@ -169,8 +170,10 @@ async def _exercise_dispatcher() -> None:
                 await send(message(kind, "/grouphelp"))
                 answer.assert_awaited_once()
                 assert answer.await_args is not None
-                assert "/pastlife" in answer.await_args.args[0]
-                assert "/deck" in answer.await_args.args[0]
+                assert "/pastlife" not in answer.await_args.args[0]
+                assert "/deck" not in answer.await_args.args[0]
+                assert "/compatibility" in answer.await_args.args[0]
+                assert "/duel" in answer.await_args.args[0]
                 assert runtime_signal(message(kind)) is None
 
             assert (

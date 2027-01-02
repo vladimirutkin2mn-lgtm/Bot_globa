@@ -22,6 +22,7 @@ from aiogram.methods import (
 from aiogram.types import (
     CallbackQuery,
     Chat,
+    InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
     Update,
@@ -190,18 +191,37 @@ async def _join(tg: _Telegram) -> tuple[Message, Message]:
     assert not tg.shown
     await tg.command("/start@numa_test_bot")
     menu = tg.shown[-1]
-    assert _button(menu, "start") == "gl:start"
-    assert _button(menu, "deck") == "gl:deck"
+    assert menu.reply_markup
+    assert [row[0].callback_data for row in menu.reply_markup.inline_keyboard] == [
+        "gcu:open",
+        "v:o:d",
+    ]
     tg.dp["group_stories"].clock = lambda: tg.now
-    await tg.tap(menu.model_copy(update={"reply_markup": None}), "gl:start")
-    assert menu.from_user
-    await tg.tap(
-        menu.model_copy(update={"from_user": menu.from_user.model_copy(update={"id": 91})}), "start"
+    # Newly rendered menus must reject invented story/deck buttons; old, genuine
+    # messages containing the previous menu's buttons still work.
+    await tg.tap(menu, "gl:start")
+    await tg.tap(menu, "gl:deck")
+    old_menu = menu.model_copy(
+        update={
+            "reply_markup": InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [InlineKeyboardButton(text="🕰 Прошлая жизнь чата", callback_data="gl:start")],
+                    [InlineKeyboardButton(text="🃏 Колода чата", callback_data="gl:deck")],
+                    *menu.reply_markup.inline_keyboard,
+                ]
+            )
+        }
     )
-    await tg.tap(menu, "start", is_bot=True)
+    await tg.tap(old_menu.model_copy(update={"reply_markup": None}), "gl:start")
+    assert old_menu.from_user
+    await tg.tap(
+        old_menu.model_copy(update={"from_user": old_menu.from_user.model_copy(update={"id": 91})}),
+        "start",
+    )
+    await tg.tap(old_menu, "start", is_bot=True)
     assert tg.shown == [menu]
 
-    replies = await asyncio.gather(tg.tap(menu, "start"), tg.tap(menu, "start", 92))
+    replies = await asyncio.gather(tg.tap(old_menu, "start"), tg.tap(old_menu, "start", 92))
     assert all(replies) and len(tg.shown) == 2
     game = tg.shown[-1]
     assert game.message_id != menu.message_id
@@ -232,7 +252,7 @@ async def _join(tg: _Telegram) -> tuple[Message, Message]:
     await tg.tap(active, "1")
     after = await tg.tap(active, "mine")
     assert after and after.text == before.text
-    return menu, active
+    return old_menu, active
 
 
 async def _finish_and_vote(tg: _Telegram, game: Message) -> StoryRoom:
