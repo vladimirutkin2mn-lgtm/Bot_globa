@@ -44,8 +44,8 @@ _STORY_COMMANDS = (
     BotCommand(command="deck", description="🃏 Колода чата"),
 )
 
-# Complete supported command registry. Secondary games remain valid when typed explicitly
-# and stay aligned with /grouphelp even though Telegram's visible menu is intentionally smaller.
+# Complete supported command registry. Secondary games remain valid when typed explicitly.
+# Two story commands are temporarily hidden from the discovery surfaces, including /grouphelp.
 GROUP_COMMANDS: tuple[BotCommand, ...] = (
     *_STORY_COMMANDS,
     BotCommand(command="card", description="🔮 Карта дня для всего чата"),
@@ -66,7 +66,6 @@ GROUP_COMMANDS: tuple[BotCommand, ...] = (
 
 # Match the primary group buttons, with one route to the rest of the catalogue.
 VISIBLE_GROUP_COMMANDS: tuple[BotCommand, ...] = (
-    *_STORY_COMMANDS,
     BotCommand(command="compatibility", description="💞 Совместимость", is_ephemeral=True),
     BotCommand(command="duel", description="⚔️ Астро-дуэль"),
     BotCommand(command="grouphelp", description="✨ Другие игры"),

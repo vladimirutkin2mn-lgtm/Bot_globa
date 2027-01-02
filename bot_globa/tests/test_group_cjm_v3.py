@@ -24,15 +24,13 @@ def _callbacks(keyboard: InlineKeyboardMarkup) -> list[str]:
     ]
 
 
-def test_primary_group_menu_has_native_story_deck_and_both_sign_games() -> None:
+def test_primary_group_menu_has_both_sign_games_without_story_or_deck() -> None:
     keyboard = compact_group_menu()
     buttons = [button for row in keyboard.inline_keyboard for button in row]
 
     assert all(len(row) == 1 for row in keyboard.inline_keyboard)
     assert all(button.web_app is None and button.url is None for button in buttons)
     assert [(button.text, button.callback_data) for button in buttons] == [
-        ("🕰 Прошлая жизнь чата", "gl:start"),
-        ("🃏 Колода чата", "gl:deck"),
         ("💞 Совместимость", "gcu:open"),
         ("⚔️ Астро-дуэль", "v:o:d"),
     ]

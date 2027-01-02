@@ -1,7 +1,7 @@
 """Task 06: compact group entry and context-preserving quick compatibility.
 
-Keep the story, its deck and both sign games in the primary menu.
-Legacy group commands remain available through the group help command.
+Keep both sign games in the primary menu.
+The story, its deck and other legacy commands remain available when typed explicitly.
 Compatibility keeps its selected context even when natal profiles are missing and moves
 straight into self-confirmed sun-sign selection instead of an intermediate upsell screen.
 """
@@ -53,8 +53,6 @@ def compact_group_menu() -> InlineKeyboardMarkup:
 
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="🕰 Прошлая жизнь чата", callback_data="gl:start")],
-            [InlineKeyboardButton(text="🃏 Колода чата", callback_data="gl:deck")],
             [InlineKeyboardButton(text="💞 Совместимость", callback_data="gcu:open")],
             [InlineKeyboardButton(text="⚔️ Астро-дуэль", callback_data="v:o:d")],
         ]

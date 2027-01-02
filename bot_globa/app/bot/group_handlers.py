@@ -1,7 +1,7 @@
 """Explicit, privacy-safe group party mechanics for organic sharing.
 
 These daily games do not use ordinary chat messages, member lists or the LLM.
-The shared menu also opens the group story and its separate, opt-in deck.
+The group story and its separate, opt-in deck remain available via explicit commands.
 """
 
 import hashlib
@@ -60,9 +60,9 @@ PARTY_VIBES = (
 
 GROUP_MENU_TEXT = (
     "🎉 <b>Во что играем?</b>\n\n"
-    "В «Прошлой жизни чата» у вас минута на три дела. "
-    "Выберите по одному, не сговариваясь. Играть можно уже вдвоём.\n\n"
-    "Сохранённые карты помогут в новой игре. Ищите их в «Колоде чата».\n\n"
+    "Выберите «Совместимость» или «Астро-дуэль». "
+    "Для игры достаточно знать свой знак зодиака.\n\n"
+    "Другие игры — /grouphelp.\n\n"
     "Играйте кнопками. Обычная переписка и права администратора Numa не нужны."
 )
 
