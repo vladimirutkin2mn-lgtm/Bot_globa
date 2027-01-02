@@ -20,6 +20,7 @@ from app.db.daily_horoscope_models import DailyHoroscopePreference  # noqa: F401
 from app.db.followups import FollowUpQuestion
 from app.db.free_preview_rescue_metadata import configure_free_preview_rescue_metadata
 from app.db.fsm_models import TelegramFSMState  # noqa: F401
+from app.db.group_story import StoryRoom  # noqa: F401
 from app.db.memory_models import OracleMemoryItem  # noqa: F401
 from app.db.models import User  # noqa: F401
 from app.db.reading_followups import ReadingFollowUp  # noqa: F401

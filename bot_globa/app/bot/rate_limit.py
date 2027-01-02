@@ -33,6 +33,9 @@ class RateLimitMiddleware(BaseMiddleware):
 
     def __init__(self, limiter: FixedWindowRateLimiter) -> None:
         self._limiter = limiter
+        # Looking through cards must not spend the budget for leaving a game or
+        # declining a save. Keep withdrawals rate-limited independently.
+        self._withdrawals = FixedWindowRateLimiter()
 
     async def __call__(
         self,
@@ -45,7 +48,12 @@ class RateLimitMiddleware(BaseMiddleware):
             user_id = event.from_user.id
         elif isinstance(event, Message) and event.text and event.text.split()[0] == "/start":
             user_id = event.from_user.id if event.from_user else None
-        if user_id is not None and not self._limiter.allow(user_id):
+        limiter = self._limiter
+        if isinstance(event, CallbackQuery) and (event.data or "").startswith(
+            ("gl:leave:", "gl:no:")
+        ):
+            limiter = self._withdrawals
+        if user_id is not None and not limiter.allow(user_id):
             if isinstance(event, CallbackQuery):
                 await event.answer(texts.RATE_LIMITED, show_alert=True)
             elif isinstance(event, Message):

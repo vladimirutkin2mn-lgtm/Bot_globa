@@ -1,8 +1,7 @@
 """Explicit, privacy-safe group party mechanics for organic sharing.
 
-The group layer deliberately does not read ordinary chat messages, enumerate members,
-persist chat/member data, or call the LLM. Results are deterministic games for one UTC
-date, so retries do not keep drawing until a more dramatic answer appears.
+These daily games do not use ordinary chat messages, member lists or the LLM.
+The shared menu also opens the group story and its separate, opt-in deck.
 """
 
 import hashlib
@@ -57,6 +56,14 @@ PARTY_VIBES = (
     ("Спонтанность", "Лучший момент дня может начаться со слов: «а давайте прямо сейчас»."),
     ("Примирение", "Сегодня проще обычного перестать спорить о том, кто был прав."),
     ("Плохие идеи", "Самые сомнительные предложения сегодня звучат подозрительно убедительно."),
+)
+
+GROUP_MENU_TEXT = (
+    "🎉 <b>Во что играем?</b>\n\n"
+    "В «Прошлой жизни чата» у вас минута на три дела. "
+    "Выберите по одному, не сговариваясь. Играть можно уже вдвоём.\n\n"
+    "Сохранённые карты помогут в новой игре. Ищите их в «Колоде чата».\n\n"
+    "Играйте кнопками. Обычная переписка и права администратора Numa не нужны."
 )
 
 GROUP_HELP = (
@@ -606,7 +613,7 @@ async def compatibility_duel(callback: CallbackQuery, bot: Bot) -> None:
 @router.message(_GROUP_CHAT, Command("party"))
 async def party_menu(message: Message) -> None:
     await message.answer(
-        "🎉 Во что играем?\n\nВыберите механику — Numa запустит её прямо в этом чате.",
+        GROUP_MENU_TEXT,
         reply_markup=_party_menu_keyboard(),
     )
 
@@ -623,7 +630,7 @@ async def party_action(callback: CallbackQuery, bot: Bot) -> None:
     await callback.answer()
     if action == "menu":
         await message.answer(
-            "🎉 Во что играем?\n\nВыберите механику — Numa запустит её прямо в этом чате.",
+            GROUP_MENU_TEXT,
             reply_markup=_party_menu_keyboard(),
         )
         return

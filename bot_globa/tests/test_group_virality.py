@@ -167,6 +167,8 @@ def test_nested_group_results_can_return_to_their_picker() -> None:
 
 def test_group_commands_match_help_one_to_one() -> None:
     expected_commands = [
+        "pastlife",
+        "deck",
         "card",
         "compatibility",
         "couple",
@@ -193,6 +195,9 @@ def test_group_commands_match_help_one_to_one() -> None:
         if (match := re.search(r"/(\w+)\s+—", line)) is not None
     ]
     assert help_command_lines == expected_commands
+    assert "• /pastlife —" in GROUP_HELP
+    assert "• /deck —" in GROUP_HELP
+    assert "согласны все игроки" in GROUP_HELP
     assert "/event вечер —" not in GROUP_HELP
     assert "/event поездка —" not in GROUP_HELP
     assert "/event событие —" not in GROUP_HELP

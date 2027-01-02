@@ -6,6 +6,7 @@ import os
 import signal
 import socket
 
+from app.bot.group_story_handlers import story_timer
 from app.bot.main import close_dispatcher, create_dispatcher, prepare_runtime
 from app.bot.typography import create_bot
 from app.config import Settings, get_settings
@@ -56,12 +57,15 @@ async def run(
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, stopped.set)
     try:
-        while not stopped.is_set():
-            worked = await worker.run_once(worker_id)
-            if worked:
-                continue
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(stopped.wait(), timeout=runtime.telegram_worker_idle_seconds)
+        async with story_timer(bot, dispatcher["group_stories"]):
+            while not stopped.is_set():
+                worked = await worker.run_once(worker_id)
+                if worked:
+                    continue
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(
+                        stopped.wait(), timeout=runtime.telegram_worker_idle_seconds
+                    )
     finally:
         try:
             await close_dispatcher(dispatcher)

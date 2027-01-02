@@ -144,11 +144,33 @@ async def _exercise_dispatcher() -> None:
                     )
                 lookup.assert_not_awaited()
                 screen.assert_not_awaited()
+                added = message(kind).model_copy(update={"new_chat_members": [me]})
+                back = CallbackQuery(
+                    id="back",
+                    from_user=actor,
+                    chat_instance="test",
+                    message=message(kind).model_copy(update={"from_user": me}),
+                    data="group:party:menu",
+                ).as_(bot)
+                for entry in (added, message(kind, "/start"), message(kind, "/party"), back):
+                    answer.reset_mock()
+                    await send(entry)
+                    answer.assert_awaited_once()
+                    assert answer.await_args is not None
+                    assert "играем" in answer.await_args.args[0]
+                    menu = answer.await_args.kwargs["reply_markup"]
+                    assert [row[0].callback_data for row in menu.inline_keyboard] == [
+                        "gl:start",
+                        "gl:deck",
+                        "gcu:open",
+                        "v:o:d",
+                    ]
                 answer.reset_mock()
-                await send(message(kind, "/party"))
+                await send(message(kind, "/grouphelp"))
                 answer.assert_awaited_once()
                 assert answer.await_args is not None
-                assert "играем" in answer.await_args.args[0]
+                assert "/pastlife" in answer.await_args.args[0]
+                assert "/deck" in answer.await_args.args[0]
                 assert runtime_signal(message(kind)) is None
 
             assert (
